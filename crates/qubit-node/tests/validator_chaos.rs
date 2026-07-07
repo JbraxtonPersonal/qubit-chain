@@ -177,7 +177,23 @@ fn assert_all_roots_match(label: &str, node_ids: &[u8]) {
     );
 }
 
-fn drive_equivocation_until_slashed(target: u8, node_ids: &[u8], timeout: Duration) {
+/// Drive an equivocation by delivering the raw conflicting votes to the nodes in
+/// `deliver_to` (by validator id) each tick, returning once `target` is slashed
+/// inactive on every node in `check_on`.
+///
+/// The live height/round is re-captured every tick because a node drops any vote
+/// whose height does not equal its current height (see `handle_vote`); a
+/// one-shot relay of a stale captured height is therefore unreliable. Delivery is
+/// restricted to `deliver_to` so callers can control exactly which validators
+/// personally observe the raw misbehavior versus learning of it only through
+/// finalized-block propagation.
+fn drive_equivocation_until_slashed(
+    target: u8,
+    deliver_to: &[u8],
+    check_on: &[u8],
+    timeout: Duration,
+) {
+    let peers: Vec<_> = deliver_to.iter().map(|id| rpc(*id)).collect();
     let start = Instant::now();
     while start.elapsed() < timeout {
         let d = rpc_get_consensus_debug(rpc(0)).unwrap();
@@ -196,30 +212,51 @@ fn drive_equivocation_until_slashed(target: u8, node_ids: &[u8], timeout: Durati
             validator: target,
         };
         relay_consensus_to_peers(
-            &[rpc(0), rpc(1), rpc(2), rpc(3)],
+            &peers,
             &ConsensusMessage::Vote(SignedVote {
                 vote: vote_a.clone(),
                 signature: sign_vote(&vote_a, &validator_keypair(target)),
             }),
         );
         relay_consensus_to_peers(
-            &[rpc(0), rpc(1), rpc(2), rpc(3)],
+            &peers,
             &ConsensusMessage::Vote(SignedVote {
                 vote: vote_b.clone(),
                 signature: sign_vote(&vote_b, &validator_keypair(target)),
             }),
         );
 
-        if node_ids.iter().all(|id| {
+        if check_on.iter().all(|id| {
             let (bonded, active) = rpc_get_validator_bond(rpc(*id), target).unwrap();
             bonded == 0 && !active
         }) {
-            assert_all_roots_match("equivocation slash finalized", node_ids);
+            assert_all_roots_match("equivocation slash finalized", check_on);
             return;
         }
         thread::sleep(Duration::from_millis(500));
     }
     panic!("timed out driving equivocation for validator {target}");
+}
+
+/// Passively wait until `target` is slashed inactive on every node in
+/// `node_ids`, WITHOUT delivering any consensus messages. Convergence here can
+/// only come from normal block propagation (gossip / RPC sync) carrying the
+/// finalized block whose embedded evidence each node re-verifies independently —
+/// i.e. it exercises `apply_external_finalized_block` / `catch_up_block` for
+/// validators that never personally observed the raw conflicting votes.
+fn wait_until_slashed(target: u8, node_ids: &[u8], timeout: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if node_ids
+            .iter()
+            .all(|id| matches!(rpc_get_validator_bond(rpc(*id), target), Ok((0, false))))
+        {
+            return;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    snapshot_validator_bond("wait_until_slashed timeout", target, node_ids);
+    panic!("validator {target} not slashed on nodes {node_ids:?} via block propagation within timeout");
 }
 
 #[test]
@@ -254,7 +291,7 @@ fn chaos_slashed_then_second_outage_halts_cleanly() {
     // Step 1: slash validator 2 by equivocation.
     let target = 2u8;
     snapshot_validator_bond("before equivocation", target, &all);
-    drive_equivocation_until_slashed(target, &all, Duration::from_secs(90));
+    drive_equivocation_until_slashed(target, &all, &all, Duration::from_secs(90));
     eprintln!("OK: validator 2 is slashed inactive on all nodes");
     snapshot_validator_bond("after equivocation", target, &all);
     assert_all_roots_match("after equivocation slash", &all);
@@ -438,7 +475,7 @@ fn chaos_halt_clears_and_resumes_after_validator_returns() {
     );
 
     // Slash validator 2 inactive first.
-    drive_equivocation_until_slashed(2, &all, Duration::from_secs(90));
+    drive_equivocation_until_slashed(2, &all, &all, Duration::from_secs(90));
     eprintln!("OK: validator 2 slashed inactive");
     snapshot_validator_bond("after slash before outage", 2, &all);
     assert_all_roots_match("after slash before outage", &all);
@@ -544,66 +581,41 @@ fn chaos_staggered_equivocation_converges_roots() {
     assert_all_roots_match("staggered test baseline", &all);
 
     let target = 2u8;
-    let d = rpc_get_consensus_debug(rpc(0)).unwrap();
-    let vote_a = Vote {
-        vote_type: VoteType::Prevote,
-        height: d.live_height,
-        round: d.round,
-        block_hash: [0x11u8; 32],
-        validator: target,
-    };
-    let vote_b = Vote {
-        vote_type: VoteType::Prevote,
-        height: d.live_height,
-        round: d.round,
-        block_hash: [0x22u8; 32],
-        validator: target,
-    };
 
-    eprintln!("phase 1: relay equivocation to validators 0,1 only");
-    for msg in [
-        ConsensusMessage::Vote(SignedVote {
-            vote: vote_a.clone(),
-            signature: sign_vote(&vote_a, &validator_keypair(target)),
-        }),
-        ConsensusMessage::Vote(SignedVote {
-            vote: vote_b.clone(),
-            signature: sign_vote(&vote_b, &validator_keypair(target)),
-        }),
-    ] {
-        relay_consensus_to_peers(&[rpc(0), rpc(1)], &msg);
-    }
-    thread::sleep(Duration::from_secs(3));
+    // Phase 1: deliver the raw conflicting votes ONLY to validators 0 and 1, and
+    // drive until BOTH have finalized the equivocation slash. Delivery is
+    // restricted to {0, 1}, so validators 2 and 3 never personally observe the
+    // raw misbehavior — their only possible source of truth is the finalized
+    // block(s) that 0/1 produce, which carry self-contained embedded evidence.
+    eprintln!("phase 1: drive equivocation to validators 0,1 ONLY");
+    drive_equivocation_until_slashed(target, &[0, 1], &[0, 1], Duration::from_secs(120));
+    eprintln!("OK: validators 0,1 finalized the equivocation slash");
+    snapshot_validator_bond("after phase 1 (0,1 slashed)", target, &all);
 
-    // Nodes that did NOT receive the equivocation must not have slashed yet.
-    // Nodes 0,1 may have queued evidence; a proposer may even finalize a block
-    // with it before others catch up (height lag), so we do NOT assert matching
-    // roots here — only that the uninformed side is untouched.
-    for id in [2u8, 3u8] {
-        let (bonded, active) = rpc_get_validator_bond(rpc(id), target).unwrap();
-        assert!(
-            bonded > 0 && active,
-            "validator {target} must remain active on uninformed node {id} after phase 1"
-        );
-    }
+    // Phase 2: do NOT re-deliver any raw votes. Validators 2 and 3 must converge
+    // purely by receiving and independently re-verifying 0/1's already-finalized
+    // block through normal propagation (gossip / RPC sync ->
+    // apply_external_finalized_block / catch_up_block), which re-runs evidence and
+    // commit-certificate verification. If convergence secretly depended on 2/3
+    // seeing the raw conflicting votes, this wait would time out instead.
+    eprintln!("phase 2: nodes 2,3 catch up via block propagation only (no raw votes)");
+    wait_until_slashed(target, &[2, 3], Duration::from_secs(120));
+    eprintln!("OK: validators 2,3 slashed via finalized-block propagation");
 
-    eprintln!("phase 2: relay equivocation to validators 2,3");
-    let sig_a = sign_vote(&vote_a, &validator_keypair(target));
-    let sig_b = sign_vote(&vote_b, &validator_keypair(target));
-    for msg in [
-        ConsensusMessage::Vote(SignedVote {
-            vote: vote_a,
-            signature: sig_a,
-        }),
-        ConsensusMessage::Vote(SignedVote {
-            vote: vote_b,
-            signature: sig_b,
-        }),
-    ] {
-        relay_consensus_to_peers(&[rpc(2), rpc(3)], &msg);
-    }
-
-    drive_equivocation_until_slashed(target, &all, Duration::from_secs(120));
+    // Final convergence: require ALL FOUR nodes to reach the same finalized
+    // height first (tolerating transient height lag), then assert identical state
+    // roots across every node — not a subset.
+    wait_until(
+        "all four nodes converge to a common finalized height",
+        || {
+            let hs: Vec<_> = all
+                .iter()
+                .filter_map(|id| rpc_get_status(rpc(*id)).ok().map(|(h, _)| h))
+                .collect();
+            hs.len() == 4 && hs.iter().all(|h| *h == hs[0])
+        },
+        Duration::from_secs(60),
+    );
     assert_all_roots_match("after staggered equivocation slash", &all);
 
     for child in nodes {
