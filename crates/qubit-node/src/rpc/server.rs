@@ -1,0 +1,191 @@
+//! The listening RPC server: accepts connections and handles each request
+//! against the shared consensus engine.
+
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent, ConsensusStep};
+use qubit_core::codec::Decode;
+use qubit_core::transaction::SignedTransaction;
+
+use super::client::relay_tx_to_peers;
+use super::protocol::{RpcRequest, RpcResponse};
+use super::wire::{read_frame, write_response};
+
+pub type TxBroadcast = (SignedTransaction, Vec<ConsensusEvent>);
+
+pub enum OutboundMsg {
+    /// Wallet / local RPC submit — gossip + relay to peers.
+    LocalSubmit(TxBroadcast),
+    /// Peer PushTx ingest — dispatch consensus follow-up only.
+    IngestEvents(Vec<ConsensusEvent>),
+}
+
+pub fn spawn_rpc_server(
+    addr: SocketAddr,
+    consensus: Arc<Mutex<ConsensusEngine>>,
+    peer_rpcs: Vec<SocketAddr>,
+    outbound: Sender<OutboundMsg>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let listener = match TcpListener::bind(addr) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("rpc bind failed on {addr}: {e}");
+                return;
+            }
+        };
+        eprintln!("rpc listening on {addr}");
+
+        for stream in listener.incoming().flatten() {
+            let consensus = Arc::clone(&consensus);
+            let peer_rpcs = peer_rpcs.clone();
+            let outbound = outbound.clone();
+            thread::spawn(move || {
+                if let Err(e) = handle_client(stream, consensus, peer_rpcs, outbound) {
+                    eprintln!("rpc client error: {e}");
+                }
+            });
+        }
+    })
+}
+
+fn handle_client(
+    mut stream: TcpStream,
+    consensus: Arc<Mutex<ConsensusEngine>>,
+    peer_rpcs: Vec<SocketAddr>,
+    outbound: Sender<OutboundMsg>,
+) -> std::io::Result<()> {
+    let payload = read_frame(&mut stream)?;
+    let (req, _) = RpcRequest::decode(&payload).map_err(|e| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}"))
+    })?;
+
+    let resp = match req {
+        RpcRequest::GetBalance(addr) => {
+            let engine = consensus.lock().unwrap();
+            let balance = engine
+                .state()
+                .account(&addr)
+                .map(|a| a.balance)
+                .unwrap_or(0);
+            RpcResponse::Balance(balance)
+        }
+        RpcRequest::GetAccount(addr) => {
+            let engine = consensus.lock().unwrap();
+            let acct = engine.state().account(&addr);
+            let (balance, nonce) = acct.map(|a| (a.balance, a.nonce)).unwrap_or((0, 0));
+            RpcResponse::Account { balance, nonce }
+        }
+        RpcRequest::SubmitTx(tx) => {
+            let mut engine = consensus.lock().unwrap();
+            if engine.has_tx(&tx.hash()) {
+                RpcResponse::SubmitOk
+            } else {
+                match engine.ingest_transaction(tx.clone()) {
+                    Ok(events) => {
+                        drop(engine);
+                        let _ = outbound.send(OutboundMsg::LocalSubmit((tx.clone(), events)));
+                        let peers = peer_rpcs.clone();
+                        std::thread::spawn(move || relay_tx_to_peers(&peers, &tx));
+                        RpcResponse::SubmitOk
+                    }
+                    Err(e) => RpcResponse::Error(format!("{e:?}")),
+                }
+            }
+        }
+        RpcRequest::PushTx(tx) => {
+            let mut engine = consensus.lock().unwrap();
+            if engine.has_tx(&tx.hash()) {
+                RpcResponse::SubmitOk
+            } else {
+                match engine.ingest_transaction(tx) {
+                    Ok(events) => {
+                        if !events.is_empty() {
+                            let _ = outbound.send(OutboundMsg::IngestEvents(events));
+                        }
+                        RpcResponse::SubmitOk
+                    }
+                    Err(e) => RpcResponse::Error(format!("{e:?}")),
+                }
+            }
+        }
+        RpcRequest::GetStatus => {
+            let engine = consensus.lock().unwrap();
+            let (finalized_height, state_root) = engine.status();
+            RpcResponse::Status {
+                finalized_height,
+                state_root,
+            }
+        }
+        RpcRequest::GetBlock(height) => {
+            let engine = consensus.lock().unwrap();
+            match engine.finalized_block(height) {
+                Some(block) => RpcResponse::Block(block.clone()),
+                None => RpcResponse::BlockNotFound,
+            }
+        }
+        RpcRequest::GetValidatorBond(id) => {
+            let engine = consensus.lock().unwrap();
+            let bonded = engine
+                .state()
+                .validator_bonded_stake(id)
+                .unwrap_or(0);
+            let active = engine.state().validator_active(id).unwrap_or(false);
+            RpcResponse::ValidatorBond { bonded, active }
+        }
+        RpcRequest::GetHaltStatus => {
+            let engine = consensus.lock().unwrap();
+            let d = engine.debug_view();
+            RpcResponse::HaltStatus {
+                halted_insufficient_validators: d.halted_insufficient_validators,
+                active_count: d.active_count,
+                min_active_floor: d.min_active_floor,
+            }
+        }
+        RpcRequest::GetConsensusDebug => {
+            let engine = consensus.lock().unwrap();
+            let d = engine.debug_view();
+            let step = match d.step {
+                ConsensusStep::Propose => 0u8,
+                ConsensusStep::Prevote => 1,
+                ConsensusStep::Precommit => 2,
+                ConsensusStep::Commit => 3,
+            };
+            RpcResponse::ConsensusDebug {
+                live_height: d.live_height,
+                round: d.round,
+                step,
+                mempool_len: d.mempool_len,
+                finalized_height: d.finalized_height,
+                has_proposal: d.has_proposal,
+                proposal_txs: d.proposal_txs,
+                prevote_count: d.prevote_count,
+                precommit_count: d.precommit_count,
+                block_prevotes: d.block_prevotes,
+                nil_prevotes: d.nil_prevotes,
+                block_precommits: d.block_precommits,
+                nil_precommits: d.nil_precommits,
+                absent_count: d.absent_count,
+                active_count: d.active_count,
+                min_active_floor: d.min_active_floor,
+                halted_insufficient_validators: d.halted_insufficient_validators,
+                quorum: d.quorum,
+                expected_proposer: d.expected_proposer,
+            }
+        }
+        RpcRequest::PushConsensus(msg) => {
+            let mut engine = consensus.lock().unwrap();
+            let events = engine.handle_message(msg);
+            drop(engine);
+            if !events.is_empty() {
+                let _ = outbound.send(OutboundMsg::IngestEvents(events));
+            }
+            RpcResponse::SubmitOk
+        }
+    };
+
+    write_response(&mut stream, &resp)
+}
