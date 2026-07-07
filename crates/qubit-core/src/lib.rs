@@ -21,7 +21,7 @@ pub use consensus_vote::{SignedVote, Vote, VoteType};
 pub use error::CoreError;
 pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 pub use genesis::{dev_genesis, dev_keypair, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE};
-pub use state::StateMachine;
+pub use state::{StateMachine, StateSnapshot};
 pub use transaction::{SignedTransaction, Transaction};
 pub use validator::{ValidatorId, VALIDATOR_COUNT};
 pub use validator::{

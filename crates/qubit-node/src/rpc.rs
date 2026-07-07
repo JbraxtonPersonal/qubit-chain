@@ -817,8 +817,17 @@ pub fn sync_from_peer_rpcs(
             if engine.finalized_height() == before {
                 let validator = engine.validator_id();
                 let mempool = engine.pending_mempool_txs();
+                // Preserve the durable store across the rebuild so persistence
+                // does not silently stop after divergence recovery. Re-record
+                // genesis so the store's snapshot matches the reset in-memory
+                // state; subsequent catch-up blocks re-persist as they apply.
+                let store = engine.take_store();
                 drop(engine);
                 let mut rebuilt = ConsensusEngine::rebuild_from_genesis(validator);
+                if let Some(store) = store {
+                    rebuilt.attach_store(store);
+                    rebuilt.persist_head();
+                }
                 for tx in mempool {
                     let _ = rebuilt.ingest_transaction(tx);
                 }

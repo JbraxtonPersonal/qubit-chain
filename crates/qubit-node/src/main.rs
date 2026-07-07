@@ -5,6 +5,7 @@ use qubit_node::rpc;
 
 use std::env;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -18,11 +19,23 @@ use qubit_core::dev_genesis;
 use qubit_core::dev_keypair;
 use qubit_core::transaction::{SignedTransaction, Transaction};
 use qubit_network::{peers_for_testnet, GossipIdentity, GossipNode};
+use qubit_storage::ChainStore;
+
+/// Default parent directory for per-validator durable state.
+///
+/// A concrete default (rather than requiring `--data-dir`) is deliberate: a
+/// missing flag must NOT silently disable persistence, or a node would "just
+/// work" in dev and quietly lose all state on restart in production. Each
+/// validator gets its own file under this directory so multiple local nodes do
+/// not collide.
+const DEFAULT_DATA_DIR: &str = "qubit-data";
+
 struct NodeConfig {
     validator_id: u8,
     listen: SocketAddr,
     rpc: SocketAddr,
     peers: Vec<SocketAddr>,
+    data_dir: PathBuf,
 }
 
 fn parse_node_config() -> Result<NodeConfig, String> {
@@ -30,6 +43,7 @@ fn parse_node_config() -> Result<NodeConfig, String> {
     let mut listen = "127.0.0.1:9000".to_string();
     let mut rpc: Option<SocketAddr> = None;
     let mut peers = Vec::new();
+    let mut data_dir: Option<PathBuf> = None;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -66,6 +80,11 @@ fn parse_node_config() -> Result<NodeConfig, String> {
                     }
                 }
             }
+            "--data-dir" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --data-dir value")?;
+                data_dir = Some(PathBuf::from(raw));
+            }
             "--help" | "-h" => {
                 print_node_help();
                 std::process::exit(0);
@@ -92,6 +111,7 @@ fn parse_node_config() -> Result<NodeConfig, String> {
         listen,
         rpc,
         peers,
+        data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
     })
 }
 
@@ -105,7 +125,8 @@ fn print_node_help() {
          --id       Validator index (0-3)\n  \
          --listen   TCP gossip listen address (default 127.0.0.1:9000)\n  \
          --rpc      TCP RPC listen address (default listen port + 1000)\n  \
-         --peers    Comma-separated peer gossip addresses\n\n\
+         --peers    Comma-separated peer gossip addresses\n  \
+         --data-dir Durable state directory (default ./qubit-data)\n\n\
          Wallet subcommands:\n  \
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \
@@ -245,6 +266,49 @@ fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Build the consensus engine, resuming from durable state when available.
+///
+/// - If the store holds a snapshot, rebuild the engine from disk at the exact
+///   persisted height (no genesis reset, no history replay). This is what lets a
+///   node — including a full-cluster restart with no peers yet reachable —
+///   resume from its own local data.
+/// - Otherwise (first run) apply dev genesis and immediately persist it so the
+///   store is never empty after startup.
+fn bootstrap_engine(validator_id: u8, data_dir: &std::path::Path) -> Result<ConsensusEngine, String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
+    let db_path = data_dir.join(format!("validator-{validator_id}.redb"));
+    let store = ChainStore::open(&db_path).map_err(|e| format!("open store: {e}"))?;
+
+    match store.load_snapshot().map_err(|e| format!("load snapshot: {e}"))? {
+        Some(snapshot) => {
+            let height = snapshot.finalized_height;
+            let chain = store
+                .load_chain(height)
+                .map_err(|e| format!("load chain 0..={height}: {e}"))?;
+            eprintln!(
+                "resuming validator {validator_id} from durable state at finalized height {height} ({})",
+                db_path.display()
+            );
+            let mut engine = ConsensusEngine::from_snapshot(validator_id, snapshot, chain);
+            engine.attach_store(store);
+            Ok(engine)
+        }
+        None => {
+            eprintln!(
+                "no durable state found; initializing validator {validator_id} from genesis ({})",
+                db_path.display()
+            );
+            let (state, genesis_block) = dev_genesis();
+            let mut engine = ConsensusEngine::with_genesis(validator_id, state, &genesis_block);
+            engine.attach_store(store);
+            // Record genesis so the store is never empty after first startup.
+            engine.persist_head();
+            Ok(engine)
+        }
+    }
+}
+
 fn run_node() {
     let config = match parse_node_config() {
         Ok(c) => c,
@@ -283,12 +347,14 @@ fn run_node() {
     };
     let (outbound_tx, outbound_rx) = mpsc::channel();
 
-    let (state, genesis_block) = dev_genesis();
-    let consensus = Arc::new(Mutex::new(ConsensusEngine::with_genesis(
-        config.validator_id,
-        state,
-        &genesis_block,
-    )));
+    let engine = match bootstrap_engine(config.validator_id, &config.data_dir) {
+        Ok(engine) => engine,
+        Err(e) => {
+            eprintln!("failed to initialize durable storage: {e}");
+            std::process::exit(1);
+        }
+    };
+    let consensus = Arc::new(Mutex::new(engine));
 
     rpc::spawn_rpc_server(config.rpc, Arc::clone(&consensus), peer_rpcs.clone(), outbound_tx);
 

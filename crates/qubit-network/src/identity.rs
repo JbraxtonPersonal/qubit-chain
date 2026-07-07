@@ -32,11 +32,17 @@ pub struct PeerInfo {
 /// Map peer gossip addresses to validator ids for the standard 4-validator testnet
 /// (ascending id, excluding `validator_id`).
 pub fn peers_for_testnet(validator_id: u8, peer_addrs: Vec<SocketAddr>) -> Vec<PeerInfo> {
+    // Isolated startup with zero peers is legitimate: a node recovering from its
+    // own durable state must be able to boot and serve that state even when no
+    // peers are reachable yet (crash recovery, cold start of the first node).
+    if peer_addrs.is_empty() {
+        return Vec::new();
+    }
     let ids: Vec<u8> = (0..4u8).filter(|&id| id != validator_id).collect();
     assert_eq!(
         ids.len(),
         peer_addrs.len(),
-        "peer address count must match validator set"
+        "peer address count must match validator set (or be empty for isolated start)"
     );
     ids.into_iter()
         .zip(peer_addrs)

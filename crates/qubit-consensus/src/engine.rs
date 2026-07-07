@@ -79,6 +79,11 @@ pub struct ConsensusEngine {
     pending_evidence: Vec<EquivocationEvidence>,
     pending_evidence_hashes: HashSet<[u8; 32]>,
     halted_insufficient_validators: bool,
+    /// Optional durable store. When present, every finalization is persisted
+    /// atomically (block + state snapshot in one transaction) before the engine
+    /// advances to the next height. `None` keeps the engine purely in-memory,
+    /// which is the mode all unit tests use.
+    store: Option<qubit_storage::ChainStore>,
 }
 
 /// Main-loop ticks before non-proposers nil-vote (caller should tick every ~2s).
@@ -124,6 +129,7 @@ impl ConsensusEngine {
             pending_evidence: Vec::new(),
             pending_evidence_hashes: HashSet::new(),
             halted_insufficient_validators: false,
+            store: None,
         }
     }
 
@@ -137,6 +143,78 @@ impl ConsensusEngine {
         engine.last_finalized_hash = genesis.hash();
         engine.finalized_chain.push(genesis.clone());
         engine
+    }
+
+    /// Rebuild an engine directly from a durable snapshot loaded off disk.
+    ///
+    /// `chain` must be the contiguous finalized blocks `0..=finalized_height`
+    /// (used to serve peers and confirm linkage). The reconstructed engine
+    /// resumes at the persisted `finalized_height` with the exact prior state,
+    /// pending evidence, and mempool — no genesis reset, no history replay.
+    pub fn from_snapshot(
+        validator: ValidatorId,
+        snapshot: qubit_storage::ChainSnapshot,
+        chain: Vec<Block>,
+    ) -> Self {
+        let state = StateMachine::from_snapshot(snapshot.state);
+        let mut engine = Self::new(validator, state);
+        engine.finalized_height = snapshot.finalized_height;
+        engine.last_finalized_hash = snapshot.last_finalized_hash;
+        engine.finalized_chain = chain;
+        engine.mempool = snapshot.mempool;
+        engine.seen_tx_hashes = engine.mempool.iter().map(|tx| tx.hash()).collect();
+        engine.pending_evidence_hashes =
+            snapshot.pending_evidence.iter().map(|e| e.evidence_hash()).collect();
+        engine.pending_evidence = snapshot.pending_evidence;
+        engine
+    }
+
+    /// Attach a durable store so subsequent finalizations persist. Existing
+    /// in-memory finalized state is not re-persisted here; callers that start
+    /// from genesis should call [`ConsensusEngine::persist_head`] once after
+    /// attaching to record the genesis block.
+    pub fn attach_store(&mut self, store: qubit_storage::ChainStore) {
+        self.store = Some(store);
+    }
+
+    /// Detach and return the durable store, if any. Used when an engine is
+    /// discarded and rebuilt (e.g. divergence recovery) so the same store can be
+    /// re-attached to the replacement engine — otherwise persistence would
+    /// silently stop after a rebuild.
+    pub fn take_store(&mut self) -> Option<qubit_storage::ChainStore> {
+        self.store.take()
+    }
+
+    /// Persist the current finalized head (block at `finalized_height`) plus the
+    /// current state snapshot. Used once on first-run to record genesis; the
+    /// normal finalization path persists automatically.
+    pub fn persist_head(&self) {
+        if let Some(block) = self.finalized_chain.get(self.finalized_height as usize) {
+            self.persist_finalized(&block.clone());
+        }
+    }
+
+    /// Atomically persist a finalized block together with the resulting state
+    /// snapshot. A persistence failure is logged but does not panic: in-memory
+    /// state has already advanced, and on the next restart the node recovers the
+    /// missing tail from peers rather than serving corrupt local state.
+    fn persist_finalized(&self, block: &Block) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let snapshot = qubit_storage::ChainSnapshot::new(
+            self.finalized_height,
+            self.last_finalized_hash,
+            self.state.export_snapshot(),
+            self.pending_evidence.clone(),
+            self.mempool.clone(),
+        );
+        if let Err(e) = store.commit_block(block, &snapshot) {
+            eprintln!(
+                "PERSIST ERROR: failed to durably store finalized height {}: {e}",
+                block.header.height
+            );
+        }
     }
 
     pub fn height(&self) -> u64 {
@@ -558,6 +636,7 @@ impl ConsensusEngine {
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
         self.finalized_chain.push(block.clone());
+        self.persist_finalized(block);
         Ok(())
     }
 
@@ -1101,6 +1180,11 @@ impl ConsensusEngine {
         self.last_finalized_hash = block.hash();
         self.finalized_chain.push(block.clone());
         self.step = ConsensusStep::Commit;
+
+        // Persist BEFORE advancing: start_height may drain pending_evidence into
+        // this proposer's next proposal, so the snapshot must be taken while the
+        // finalized state (including queued evidence) is still intact.
+        self.persist_finalized(&block);
 
         let mut events = self.start_height(self.height + 1);
         events.push(ConsensusEvent::Finalized {

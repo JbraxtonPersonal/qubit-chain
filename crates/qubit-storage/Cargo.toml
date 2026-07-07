@@ -1,0 +1,13 @@
+[package]
+name = "qubit-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Crash-safe durable chain state storage for qubit-chain (redb-backed)"
+
+[dependencies]
+qubit-core.workspace = true
+redb.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

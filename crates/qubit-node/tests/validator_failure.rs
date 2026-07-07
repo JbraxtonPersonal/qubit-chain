@@ -39,6 +39,12 @@ fn peers_except(id: u8) -> String {
         .join(",")
 }
 
+/// Per-process durable-state dir, wiped at each test boundary so persistence
+/// never leaks state between runs (fresh genesis, as before persistence).
+fn data_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("qubit-failure-{}", std::process::id()))
+}
+
 fn spawn_node(id: u8) -> Child {
     let bin = env!("CARGO_BIN_EXE_qubit-node");
     Command::new(bin)
@@ -51,6 +57,8 @@ fn spawn_node(id: u8) -> Child {
             &rpc(id).to_string(),
             "--peers",
             &peers_except(id),
+            "--data-dir",
+            data_dir().to_str().unwrap(),
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -65,6 +73,7 @@ fn cleanup_old_nodes() {
         .stderr(Stdio::null())
         .status();
     thread::sleep(Duration::from_secs(1));
+    let _ = std::fs::remove_dir_all(data_dir());
 }
 
 fn wait_rpc_ready(addr: SocketAddr, timeout: Duration) {
@@ -342,10 +351,24 @@ fn validator_failure_bft_liveness_and_catchup() {
 
     nodes.push(spawn_node(3));
     wait_rpc_ready(rpc(3), Duration::from_secs(30));
-    eprintln!("Validator 3 restarted");
+    let (v3h0, v3r0) = rpc_get_status(rpc(3)).unwrap_or((0, [0u8; 32]));
+    let (s0h, _) = rpc_get_status(rpc(0)).unwrap_or((0, [0u8; 32]));
+    eprintln!(
+        "Validator 3 restarted: v3 fin={v3h0} root={:02x}{:02x}{:02x}{:02x} | survivor0 fin={s0h} target_root={:02x}{:02x}{:02x}{:02x}",
+        v3r0[0], v3r0[1], v3r0[2], v3r0[3], root0[0], root0[1], root0[2], root0[3]
+    );
 
-    wait_until(
+    wait_until_with_diag(
         "restarted validator catches up",
+        Duration::from_secs(90),
+        |_| {
+            let (h, r) = rpc_get_status(rpc(3)).unwrap_or((0, [0u8; 32]));
+            let b1 = rpc_get_balance(rpc(3), addr1).unwrap_or(0);
+            eprintln!(
+                "  v3 catch-up: fin={h} root={:02x}{:02x}{:02x}{:02x} bal1={b1} (want bal1={bal1_final})",
+                r[0], r[1], r[2], r[3]
+            );
+        },
         || {
             rpc_get_balance(rpc(3), addr1)
                 .map(|b| b == bal1_final)
@@ -354,7 +377,6 @@ fn validator_failure_bft_liveness_and_catchup() {
                     .map(|(_, r)| r == root0)
                     .unwrap_or(false)
         },
-        Duration::from_secs(90),
     );
 
     assert_eq!(rpc_get_balance(rpc(3), addr0).unwrap(), bal0_final);

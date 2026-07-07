@@ -41,6 +41,13 @@ fn peers_except(id: u8) -> String {
         .join(",")
 }
 
+/// Per-process durable-state dir. Wiped at each test boundary so persistence
+/// (now on by default) never leaks state between chaos runs — every test starts
+/// from a clean genesis, matching pre-persistence behavior.
+fn data_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("qubit-chaos-{}", std::process::id()))
+}
+
 fn spawn_node(id: u8) -> Child {
     let bin = env!("CARGO_BIN_EXE_qubit-node");
     Command::new(bin)
@@ -53,6 +60,8 @@ fn spawn_node(id: u8) -> Child {
             &rpc(id).to_string(),
             "--peers",
             &peers_except(id),
+            "--data-dir",
+            data_dir().to_str().unwrap(),
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -67,6 +76,8 @@ fn cleanup_old_nodes() {
         .stderr(Stdio::null())
         .status();
     thread::sleep(Duration::from_secs(1));
+    // Called only at test start/end, so wiping here guarantees a fresh chain.
+    let _ = std::fs::remove_dir_all(data_dir());
 }
 
 fn stop_child(mut child: Child) {

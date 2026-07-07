@@ -4,7 +4,7 @@ use qubit_crypto::hash256;
 
 use crate::account::{Account, Address};
 use crate::block::Block;
-use crate::codec::Encode;
+use crate::codec::{Decode, Encode};
 use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::VoteType;
 use crate::error::CoreError;
@@ -354,6 +354,125 @@ impl StateMachine {
             return Err(CoreError::InvalidValidator { id });
         }
         Ok(self.consecutive_absent_blocks[id as usize])
+    }
+
+    /// Export the complete, deterministic application state for durable storage.
+    ///
+    /// This captures every field that contributes to `state_root` (accounts,
+    /// validator bonds) plus the two fields that are deterministic-but-not-hashed
+    /// and would otherwise have to be re-derived by replaying blocks
+    /// (`applied_evidence_hashes` for replay protection, `consecutive_absent_blocks`
+    /// for downtime accounting). Persisting them directly lets a restarted node
+    /// resume without re-applying its entire local history.
+    pub fn export_snapshot(&self) -> StateSnapshot {
+        let mut accounts: Vec<(Address, Account)> =
+            self.accounts.iter().map(|(a, acc)| (*a, acc.clone())).collect();
+        accounts.sort_by_key(|(a, _)| a.0);
+        let mut applied_evidence_hashes: Vec<[u8; 32]> =
+            self.applied_evidence_hashes.iter().copied().collect();
+        applied_evidence_hashes.sort();
+        StateSnapshot {
+            accounts,
+            validator_bonds: self.validator_bonds,
+            applied_evidence_hashes,
+            consecutive_absent_blocks: self.consecutive_absent_blocks,
+        }
+    }
+
+    /// Reconstruct a `StateMachine` from a previously exported snapshot.
+    pub fn from_snapshot(snapshot: StateSnapshot) -> Self {
+        let mut accounts = BTreeMap::new();
+        for (addr, acct) in snapshot.accounts {
+            accounts.insert(addr, acct);
+        }
+        Self {
+            accounts,
+            validator_bonds: snapshot.validator_bonds,
+            applied_evidence_hashes: snapshot.applied_evidence_hashes.into_iter().collect(),
+            consecutive_absent_blocks: snapshot.consecutive_absent_blocks,
+        }
+    }
+}
+
+/// Serializable, deterministic snapshot of `StateMachine`.
+///
+/// Field ordering in the encoding is fixed; changing it is a breaking on-disk
+/// format change and must be gated behind the storage schema version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateSnapshot {
+    pub accounts: Vec<(Address, Account)>,
+    pub validator_bonds: [u64; VALIDATOR_COUNT],
+    pub applied_evidence_hashes: Vec<[u8; 32]>,
+    pub consecutive_absent_blocks: [u32; VALIDATOR_COUNT],
+}
+
+impl Encode for StateSnapshot {
+    fn encode(&self, out: &mut Vec<u8>) {
+        (self.accounts.len() as u32).encode(out);
+        for (addr, acct) in &self.accounts {
+            addr.0.encode(out);
+            acct.balance.encode(out);
+            acct.nonce.encode(out);
+        }
+        for bond in &self.validator_bonds {
+            bond.encode(out);
+        }
+        (self.applied_evidence_hashes.len() as u32).encode(out);
+        for hash in &self.applied_evidence_hashes {
+            hash.encode(out);
+        }
+        for counter in &self.consecutive_absent_blocks {
+            counter.encode(out);
+        }
+    }
+}
+
+impl Decode for StateSnapshot {
+    fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        let (account_len, mut off) = u32::decode(buf)?;
+        let mut accounts = Vec::with_capacity(account_len as usize);
+        for _ in 0..account_len {
+            let (addr_bytes, n) = <[u8; 32]>::decode(&buf[off..])?;
+            off += n;
+            let (balance, n) = u64::decode(&buf[off..])?;
+            off += n;
+            let (nonce, n) = u64::decode(&buf[off..])?;
+            off += n;
+            accounts.push((Address(addr_bytes), Account { balance, nonce }));
+        }
+
+        let mut validator_bonds = [0u64; VALIDATOR_COUNT];
+        for bond in validator_bonds.iter_mut() {
+            let (v, n) = u64::decode(&buf[off..])?;
+            off += n;
+            *bond = v;
+        }
+
+        let (evidence_len, n) = u32::decode(&buf[off..])?;
+        off += n;
+        let mut applied_evidence_hashes = Vec::with_capacity(evidence_len as usize);
+        for _ in 0..evidence_len {
+            let (hash, n) = <[u8; 32]>::decode(&buf[off..])?;
+            off += n;
+            applied_evidence_hashes.push(hash);
+        }
+
+        let mut consecutive_absent_blocks = [0u32; VALIDATOR_COUNT];
+        for counter in consecutive_absent_blocks.iter_mut() {
+            let (v, n) = u32::decode(&buf[off..])?;
+            off += n;
+            *counter = v;
+        }
+
+        Ok((
+            StateSnapshot {
+                accounts,
+                validator_bonds,
+                applied_evidence_hashes,
+                consecutive_absent_blocks,
+            },
+            off,
+        ))
     }
 }
 

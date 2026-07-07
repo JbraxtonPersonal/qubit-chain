@@ -18,3 +18,4 @@ qubit-consensus.workspace = true
 qubit-core.workspace = true
 qubit-crypto.workspace = true
 qubit-network.workspace = true
+qubit-storage.workspace = true
