@@ -1,10 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
+use qubit_crypto::DsaKeypair;
+
 use qubit_core::block::Block;
 use qubit_core::state::StateMachine;
 use qubit_core::transaction::SignedTransaction;
 
-use crate::message::{ConsensusMessage, Proposal, Vote, VoteType};
+use crate::keys;
+use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
+use crate::signing;
 use crate::validator::{ValidatorId, ValidatorSet, QUORUM, VALIDATOR_COUNT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +29,7 @@ pub enum ConsensusEvent {
 /// Simplified Tendermint-style BFT state machine for Milestone 1.
 pub struct ConsensusEngine {
     pub validator: ValidatorId,
+    signing_key: DsaKeypair,
     height: u64,
     round: u32,
     step: ConsensusStep,
@@ -52,6 +57,7 @@ impl ConsensusEngine {
         assert!(ValidatorSet::is_valid(validator));
         Self {
             validator,
+            signing_key: keys::validator_keypair(validator),
             height: 0,
             round: 0,
             step: ConsensusStep::Propose,
@@ -112,6 +118,14 @@ impl ConsensusEngine {
         self.last_finalized_hash
     }
 
+    pub fn finalized_block(&self, height: u64) -> Option<&Block> {
+        self.finalized_chain.get(height as usize)
+    }
+
+    pub fn status(&self) -> (u64, [u8; 32]) {
+        (self.finalized_height, self.state.state_root())
+    }
+
     pub fn prevote_count(&self) -> usize {
         self.prevotes.len()
     }
@@ -132,26 +146,42 @@ impl ConsensusEngine {
         Vec::new()
     }
 
-    /// Re-gossip the current round's messages (helps after slow peer connect).
+    /// Re-gossip the current round's signed messages (helps after slow peer connect).
+    /// Does not rebuild proposals — changing the block hash mid-round desyncs votes.
     pub fn rebroadcast_pending(&self) -> Vec<ConsensusEvent> {
         let mut events = Vec::new();
         if let Some(block) = &self.proposal {
             events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
-                Proposal {
-                    height: self.height,
-                    round: self.round,
-                    proposer: self.validator,
-                    block: block.clone(),
-                },
+                self.sign_proposal(block.clone()),
             )));
         }
         if let Some(vote) = self.prevotes.get(&self.validator) {
-            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(vote.clone())));
+            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(SignedVote {
+                vote: vote.clone(),
+                signature: signing::sign_vote(vote, &self.signing_key),
+            })));
         }
         if let Some(vote) = self.precommits.get(&self.validator) {
-            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(vote.clone())));
+            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(SignedVote {
+                vote: vote.clone(),
+                signature: signing::sign_vote(vote, &self.signing_key),
+            })));
         }
         events
+    }
+
+    pub fn pending_mempool_txs(&self) -> Vec<SignedTransaction> {
+        self.mempool.clone()
+    }
+
+    /// Rebuild engine state from dev genesis (used when peer chain diverged).
+    pub fn rebuild_from_genesis(validator: ValidatorId) -> Self {
+        let (state, genesis) = qubit_core::dev_genesis();
+        Self::with_genesis(validator, state, &genesis)
+    }
+
+    pub fn validator_id(&self) -> ValidatorId {
+        self.validator
     }
 
     pub fn has_tx(&self, hash: &[u8; 32]) -> bool {
@@ -183,6 +213,56 @@ impl ConsensusEngine {
         self.enter_round(0)
     }
 
+    /// Apply a finalized block received from peers (catch-up after downtime).
+    pub fn apply_catch_up_block(&mut self, block: &Block) -> Result<(), qubit_core::CoreError> {
+        let expected = self.finalized_height + 1;
+        if block.header.height != expected {
+            return Err(qubit_core::CoreError::InvalidEncoding);
+        }
+        if block.header.prev_hash != self.last_finalized_hash {
+            return Err(qubit_core::CoreError::InvalidEncoding);
+        }
+        self.state.apply_block(block)?;
+        let applied_hashes: HashSet<_> = block.transactions.iter().map(|tx| tx.hash()).collect();
+        self.mempool.retain(|tx| !applied_hashes.contains(&tx.hash()));
+        self.finalized_height = block.header.height;
+        self.last_finalized_hash = block.hash();
+        self.finalized_chain.push(block.clone());
+        Ok(())
+    }
+
+    /// Catch up and rejoin live consensus at the next height.
+    pub fn catch_up_block(&mut self, block: Block) -> Vec<ConsensusEvent> {
+        if self.apply_catch_up_block(&block).is_err() {
+            return Vec::new();
+        }
+        self.start_height(self.finalized_height + 1)
+    }
+
+    /// Apply a finalized block from gossip only when behind or confirming the same block.
+    pub fn try_apply_gossip_finalized(&mut self, block: Block) -> Vec<ConsensusEvent> {
+        if block.header.height <= self.finalized_height {
+            return Vec::new();
+        }
+        if block.header.height != self.finalized_height + 1 {
+            return Vec::new();
+        }
+        if block.header.prev_hash != self.last_finalized_hash {
+            return Vec::new();
+        }
+        if self.height == block.header.height {
+            if let Some(local) = &self.proposal {
+                if local.hash() != block.hash() && !self.prevotes.is_empty() {
+                    return Vec::new();
+                }
+            }
+        }
+        if self.height > block.header.height {
+            return Vec::new();
+        }
+        self.catch_up_block(block)
+    }
+
     fn enter_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
         self.round = round;
         self.step = ConsensusStep::Propose;
@@ -198,20 +278,35 @@ impl ConsensusEngine {
 
         if ValidatorSet::proposer(self.height, self.round) == self.validator {
             if let Some(block) = self.build_proposal_block() {
-                let proposal = Proposal {
-                    height: self.height,
-                    round: self.round,
-                    proposer: self.validator,
-                    block: block.clone(),
-                };
+                let signed = self.sign_proposal(block.clone());
                 self.proposal = Some(block);
                 self.step = ConsensusStep::Prevote;
-                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(proposal)));
+                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
+                    signed,
+                )));
                 events.extend(self.cast_prevote());
             }
         }
 
         events
+    }
+
+    fn sign_proposal(&self, block: Block) -> SignedProposal {
+        let proposer = self.validator;
+        let signature = signing::sign_proposal(
+            self.height,
+            self.round,
+            proposer,
+            &block.hash(),
+            &self.signing_key,
+        );
+        SignedProposal {
+            height: self.height,
+            round: self.round,
+            proposer,
+            block,
+            signature,
+        }
     }
 
     pub fn build_proposal_block(&mut self) -> Option<Block> {
@@ -241,11 +336,14 @@ impl ConsensusEngine {
         }
     }
 
-    fn handle_proposal(&mut self, proposal: Proposal) -> Vec<ConsensusEvent> {
+    fn handle_proposal(&mut self, proposal: SignedProposal) -> Vec<ConsensusEvent> {
         if proposal.height != self.height || proposal.round != self.round {
             return Vec::new();
         }
         if ValidatorSet::proposer(proposal.height, proposal.round) != proposal.proposer {
+            return Vec::new();
+        }
+        if !proposal.verify() {
             return Vec::new();
         }
         if proposal.block.header.prev_hash != self.last_finalized_hash {
@@ -273,8 +371,9 @@ impl ConsensusEngine {
             block_hash,
             validator: self.validator,
         };
-        self.record_prevote(vote.clone());
-        let mut events = vec![ConsensusEvent::Broadcast(ConsensusMessage::Vote(vote))];
+        let signed = self.sign_vote(&vote);
+        self.record_prevote(vote);
+        let mut events = vec![ConsensusEvent::Broadcast(ConsensusMessage::Vote(signed))];
         events.extend(self.try_precommit());
         events
     }
@@ -287,27 +386,38 @@ impl ConsensusEngine {
             block_hash,
             validator: self.validator,
         };
-        self.record_precommit(vote.clone());
-        let mut events = vec![ConsensusEvent::Broadcast(ConsensusMessage::Vote(vote))];
+        let signed = self.sign_vote(&vote);
+        self.record_precommit(vote);
+        let mut events = vec![ConsensusEvent::Broadcast(ConsensusMessage::Vote(signed))];
         events.extend(self.try_commit());
         events
     }
 
-    fn handle_vote(&mut self, vote: Vote) -> Vec<ConsensusEvent> {
-        if vote.height != self.height || vote.round != self.round {
+    fn sign_vote(&self, vote: &Vote) -> SignedVote {
+        SignedVote {
+            vote: vote.clone(),
+            signature: signing::sign_vote(vote, &self.signing_key),
+        }
+    }
+
+    fn handle_vote(&mut self, signed: SignedVote) -> Vec<ConsensusEvent> {
+        if signed.vote.height != self.height || signed.vote.round != self.round {
             return Vec::new();
         }
-        if !ValidatorSet::is_valid(vote.validator) {
+        if !ValidatorSet::is_valid(signed.vote.validator) {
+            return Vec::new();
+        }
+        if !signed.verify() {
             return Vec::new();
         }
 
-        match vote.vote_type {
+        match signed.vote.vote_type {
             VoteType::Prevote => {
-                self.record_prevote(vote);
+                self.record_prevote(signed.vote);
                 self.try_precommit()
             }
             VoteType::Precommit => {
-                self.record_precommit(vote);
+                self.record_precommit(signed.vote);
                 self.try_commit()
             }
         }
@@ -592,5 +702,108 @@ mod tests {
         let block = engine.build_proposal_block().unwrap();
         assert_eq!(block.transactions.len(), 1);
         assert_eq!(block.header.prev_hash, genesis.hash());
+    }
+
+    #[test]
+    fn forged_vote_is_rejected_and_does_not_count() {
+        let (state, genesis) = dev_genesis();
+        // Validator 2 is not proposer at height 1 round 0.
+        let mut engine = ConsensusEngine::with_genesis(2, state, &genesis);
+        engine.start_height(1);
+
+        let vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: [9u8; 32],
+            validator: 0,
+        };
+        let forged = SignedVote {
+            vote,
+            signature: [0u8; qubit_crypto::DSA_SIG_LEN],
+        };
+        assert!(!forged.verify());
+
+        engine.handle_message(ConsensusMessage::Vote(forged));
+        assert_eq!(engine.prevote_count(), 0);
+    }
+
+    #[test]
+    fn wrong_validator_signature_does_not_count_toward_quorum() {
+        let (state, genesis) = dev_genesis();
+        let mut proposer = ConsensusEngine::with_genesis(1, state.clone(), &genesis);
+        let mut observer = ConsensusEngine::with_genesis(2, state, &genesis);
+        observer.start_height(1);
+
+        let pending = collect_broadcasts(proposer.start_height(1));
+        let proposal_msg = pending
+            .into_iter()
+            .find(|m| matches!(m, ConsensusMessage::Proposal(_)))
+            .expect("signed proposal");
+
+        observer.handle_message(proposal_msg);
+        assert_eq!(observer.prevote_count(), 1, "observer self-prevote only");
+
+        let proposal_hash = observer.proposal.as_ref().unwrap().hash();
+
+        for vid in [1u8] {
+            let vote = Vote {
+                vote_type: VoteType::Prevote,
+                height: 1,
+                round: 0,
+                block_hash: proposal_hash,
+                validator: vid,
+            };
+            let sig = signing::sign_vote(&vote, &keys::validator_keypair(vid));
+            observer.handle_message(ConsensusMessage::Vote(SignedVote {
+                vote,
+                signature: sig,
+            }));
+        }
+
+        let forged_vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: proposal_hash,
+            validator: 3,
+        };
+        let bad_sig = signing::sign_vote(&forged_vote, &keys::validator_keypair(0));
+        observer.handle_message(ConsensusMessage::Vote(SignedVote {
+            vote: forged_vote,
+            signature: bad_sig,
+        }));
+
+        assert_eq!(
+            observer.prevote_count(),
+            2,
+            "forged vote must not be counted toward quorum"
+        );
+        assert!(
+            observer.step() != ConsensusStep::Precommit,
+            "quorum must not be reached with a forged vote substituting for validator 3"
+        );
+    }
+
+    #[test]
+    fn unsigned_proposal_is_rejected() {
+        let (state, genesis) = dev_genesis();
+        // Validator 2 is not proposer at height 1 round 0.
+        let mut engine = ConsensusEngine::with_genesis(2, state, &genesis);
+        engine.start_height(1);
+
+        let mut block = genesis;
+        block.header.height = 1;
+        block.header.proposer = 0;
+        let unsigned = SignedProposal {
+            height: 1,
+            round: 0,
+            proposer: 0,
+            block,
+            signature: [0u8; qubit_crypto::DSA_SIG_LEN],
+        };
+        assert!(!unsigned.verify());
+        engine.handle_message(ConsensusMessage::Proposal(unsigned));
+        assert!(engine.proposal.is_none());
     }
 }

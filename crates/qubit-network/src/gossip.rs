@@ -133,6 +133,10 @@ impl GossipNode {
         self.broadcast(&NetworkMessage::Transaction(tx.clone()));
     }
 
+    pub fn broadcast_finalized(&self, block: &qubit_core::block::Block) {
+        self.broadcast(&NetworkMessage::Finalized(block.clone()));
+    }
+
     pub fn connected_peer_count(&self) -> usize {
         self.peers.lock().map(|p| p.len()).unwrap_or(0)
     }
