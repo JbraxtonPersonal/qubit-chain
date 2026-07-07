@@ -1,0 +1,217 @@
+//! Liveness: periodic ticking, step timeouts, validator presence, and the
+//! active-validator halt floor plus the participation-derived quorum helpers.
+
+use super::*;
+
+impl ConsensusEngine {
+    /// Called periodically (~2s) from the node main loop.
+    pub fn periodic_tick(&mut self) -> Vec<ConsensusEvent> {
+        self.refresh_halt_state();
+        if self.halted_insufficient_validators {
+            return Vec::new();
+        }
+
+        if self.step == ConsensusStep::Propose && self.proposal.is_some() {
+            self.step = ConsensusStep::Prevote;
+        }
+
+        self.round_waiting_ticks = self.round_waiting_ticks.saturating_add(1);
+
+        if self.step == ConsensusStep::Propose && self.proposal.is_none() {
+            let proposer = ValidatorSet::proposer(self.height, self.round);
+            if !self.is_participating(proposer) {
+                self.round_waiting_ticks = 0;
+                self.step = ConsensusStep::Prevote;
+                return self.cast_prevote();
+            }
+            if self.round_waiting_ticks >= self.propose_grace_ticks() {
+                self.round_waiting_ticks = 0;
+                self.step = ConsensusStep::Prevote;
+                return self.cast_prevote();
+            }
+            return Vec::new();
+        }
+
+        if self.round_waiting_ticks < self.propose_grace_ticks() {
+            return Vec::new();
+        }
+
+        self.round_waiting_ticks = 0;
+
+        if self.step == ConsensusStep::Precommit && !self.precommits.contains_key(&self.validator) {
+            let events = self.ensure_own_precommit();
+            if !events.is_empty() {
+                return events;
+            }
+        }
+
+        match self.step {
+            ConsensusStep::Prevote => self.timeout_prevote(),
+            ConsensusStep::Precommit => self.timeout_precommit(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Abandon a block without +2/3 prevotes and move toward nil precommit.
+    pub(crate) fn timeout_prevote(&mut self) -> Vec<ConsensusEvent> {
+        let quorum = self.effective_quorum();
+        let nil = [0u8; 32];
+
+        // Only wait for more block prevotes when we hold the proposal and quorum is still reachable.
+        if let Some(block) = &self.proposal {
+            let hash = block.proposal_hash();
+            if self.prevote_quorum_for(hash) >= quorum {
+                return Vec::new();
+            }
+            if self.block_prevote_can_still_reach_quorum(hash) {
+                return Vec::new();
+            }
+            self.proposal = None;
+        }
+
+        let my_prevote = self.prevotes.get(&self.validator).map(|v| v.block_hash);
+        if my_prevote != Some(nil) {
+            return self.cast_prevote();
+        }
+
+        if self.nil_prevote_quorum() >= quorum {
+            self.step = ConsensusStep::Precommit;
+            return self.cast_precommit(nil);
+        }
+
+        Vec::new()
+    }
+
+    /// Advance round when precommits cannot reach quorum (e.g. proposer died).
+    pub(crate) fn timeout_precommit(&mut self) -> Vec<ConsensusEvent> {
+        let quorum = self.effective_quorum();
+        let nil = [0u8; 32];
+
+        if let Some(block) = &self.proposal {
+            let hash = block.proposal_hash();
+            if self.precommit_quorum_for(hash) >= quorum {
+                return Vec::new();
+            }
+            if self.block_precommit_can_still_reach_quorum(hash) {
+                return Vec::new();
+            }
+        } else {
+            for hash in self
+                .precommits
+                .values()
+                .filter(|v| self.is_participating(v.validator))
+                .map(|v| v.block_hash)
+                .filter(|h| *h != nil)
+                .collect::<HashSet<_>>()
+            {
+                if self.precommit_quorum_for(hash) >= quorum {
+                    return Vec::new();
+                }
+                if self.block_precommit_can_still_reach_quorum(hash) {
+                    return Vec::new();
+                }
+            }
+        }
+
+        if self.precommit_quorum_for(nil) >= quorum {
+            let next = self.round + 1;
+            if next < VALIDATOR_COUNT as u32 * 10 {
+                return self.enter_round(next);
+            }
+            return Vec::new();
+        }
+
+        if !self.precommits.contains_key(&self.validator) {
+            return self.ensure_own_precommit();
+        }
+
+        Vec::new()
+    }
+
+    /// Mark a validator unreachable; purge its votes so dead peers cannot fake quorum.
+    pub fn mark_validator_absent(&mut self, id: ValidatorId) -> Vec<ConsensusEvent> {
+        if !self.absent_validators.insert(id) {
+            return Vec::new();
+        }
+        self.prevotes.remove(&id);
+        self.precommits.remove(&id);
+        self.refresh_halt_state();
+        if ValidatorSet::proposer(self.height, self.round) == id {
+            return self.enter_round(self.round + 1);
+        }
+        Vec::new()
+    }
+
+    pub fn mark_validator_present(&mut self, id: ValidatorId) -> Vec<ConsensusEvent> {
+        let was_halted = self.halted_insufficient_validators;
+        if !self.absent_validators.remove(&id) {
+            self.refresh_halt_state();
+            return Vec::new();
+        }
+        self.refresh_halt_state();
+        if was_halted && !self.halted_insufficient_validators {
+            // Phase-1 recovery policy: resume automatically once validator floor
+            // is restored, restarting from the next live height.
+            return self.start_height(self.finalized_height + 1);
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn participating_count(&self) -> usize {
+        (0..VALIDATOR_COUNT as u8)
+            .filter(|&id| self.is_participating(id))
+            .count()
+    }
+
+    pub(crate) fn min_active_floor(&self) -> usize {
+        min_active_validator_floor(VALIDATOR_COUNT)
+    }
+
+    pub(crate) fn has_min_active_validators(&self) -> bool {
+        self.participating_count() >= self.min_active_floor()
+    }
+
+    pub(crate) fn effective_quorum(&self) -> usize {
+        if !self.has_min_active_validators() {
+            return usize::MAX / 2;
+        }
+        let n = self.participating_count();
+        if n == 0 {
+            return QUORUM;
+        }
+        ((2 * n) / 3 + 1).min(n)
+    }
+
+    pub(crate) fn is_participating(&self, id: ValidatorId) -> bool {
+        if self.absent_validators.contains(&id) {
+            return false;
+        }
+        self.state.validator_active(id).unwrap_or(false)
+    }
+
+    pub(crate) fn refresh_halt_state(&mut self) {
+        let active = self.participating_count();
+        let floor = self.min_active_floor();
+        let should_halt = active < floor;
+        if should_halt != self.halted_insufficient_validators {
+            self.halted_insufficient_validators = should_halt;
+            if should_halt {
+                eprintln!(
+                    "CONSENSUS HALT: insufficient validators (active={active}, floor={floor})"
+                );
+            } else {
+                eprintln!(
+                    "CONSENSUS RESUME: validator floor restored (active={active}, floor={floor})"
+                );
+            }
+        }
+    }
+
+    pub(crate) fn propose_grace_ticks(&self) -> u32 {
+        if self.mempool.is_empty() {
+            PROPOSE_GRACE_TICKS
+        } else {
+            MEMPOOL_PROPOSE_GRACE_TICKS
+        }
+    }
+}

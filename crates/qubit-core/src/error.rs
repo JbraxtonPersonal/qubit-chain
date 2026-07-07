@@ -11,4 +11,7 @@ pub enum CoreError {
     EvidenceReplay { hash: [u8; 32] },
     TooMuchEvidence { max: usize, got: usize },
     InvalidCommitCertificate(String),
+    /// A persisted snapshot was written with a schema version this build does
+    /// not understand. Fail loudly rather than misinterpret bytes (migration hook).
+    UnsupportedSchema { found: u32, supported: u32 },
 }

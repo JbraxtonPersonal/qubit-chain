@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
 use qubit_network::{GossipNode, NetworkMessage};
+use qubit_storage::ChainStore;
 
+use crate::persistence::persist_finalized;
 use crate::rpc::OutboundMsg;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -19,6 +21,9 @@ pub struct NodeRuntime {
     pub gossip: GossipNode,
     pub consensus: Arc<Mutex<ConsensusEngine>>,
     pub peer_rpcs: Vec<SocketAddr>,
+    /// Durable chain store. The node — not the consensus engine — owns
+    /// persistence: finalized blocks and their snapshots are written here.
+    store: ChainStore,
     outbound: Receiver<OutboundMsg>,
     tick_count: std::cell::Cell<u32>,
     peer_rpc_failures: std::cell::RefCell<Vec<u8>>,
@@ -29,12 +34,14 @@ impl NodeRuntime {
         gossip: GossipNode,
         consensus: Arc<Mutex<ConsensusEngine>>,
         peer_rpcs: Vec<SocketAddr>,
+        store: ChainStore,
         outbound: Receiver<OutboundMsg>,
     ) -> Self {
         Self {
             gossip,
             consensus,
             peer_rpcs: peer_rpcs.clone(),
+            store,
             outbound,
             tick_count: std::cell::Cell::new(0),
             peer_rpc_failures: std::cell::RefCell::new(vec![0; peer_rpcs.len()]),
@@ -45,15 +52,16 @@ impl NodeRuntime {
         let mut last_tick = Instant::now();
 
         // Catch up blocks missed while offline before joining live consensus.
-        let startup_events = crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs);
-        dispatch_events(&self.gossip, &self.peer_rpcs, startup_events);
+        let startup_events =
+            crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs, &self.store);
+        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, startup_events);
 
         let start_events = {
             let mut engine = self.consensus.lock().unwrap();
             let next = engine.finalized_height() + 1;
             engine.start_height(next)
         };
-        dispatch_events(&self.gossip, &self.peer_rpcs, start_events);
+        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, start_events);
 
         loop {
             self.drain_outbound();
@@ -72,11 +80,11 @@ impl NodeRuntime {
         while let Ok(msg) = self.outbound.try_recv() {
             match msg {
                 OutboundMsg::LocalSubmit((tx, events)) => {
-                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
                     self.gossip.broadcast_transaction(&tx);
                 }
                 OutboundMsg::IngestEvents(events) => {
-                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
                 }
             }
         }
@@ -89,7 +97,7 @@ impl NodeRuntime {
                     let mut engine = self.consensus.lock().unwrap();
                     let events = engine.handle_message(cm);
                     drop(engine);
-                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
                 }
                 NetworkMessage::Transaction(tx) => {
                     let mut events = Vec::new();
@@ -107,13 +115,13 @@ impl NodeRuntime {
                     if accepted {
                         self.gossip.broadcast_transaction(&tx);
                     }
-                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
                 }
                 NetworkMessage::Finalized(block) => {
                     let mut engine = self.consensus.lock().unwrap();
                     let events = engine.try_apply_gossip_finalized(block);
                     drop(engine);
-                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
                 }
                 NetworkMessage::Ping => self.gossip.broadcast(&NetworkMessage::Pong),
                 NetworkMessage::Pong => {}
@@ -125,7 +133,8 @@ impl NodeRuntime {
         let tick = self.tick_count.get().wrapping_add(1);
         self.tick_count.set(tick);
 
-        let mut events = crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs);
+        let mut events =
+            crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs, &self.store);
 
         if tick % REBROADCAST_EVERY == 0 {
             events.extend(self.converge_rounds_with_peers());
@@ -141,11 +150,11 @@ impl NodeRuntime {
         drop(engine);
 
         if has_mempool && is_proposer || tick % REBROADCAST_EVERY == 0 {
-            let mut engine = self.consensus.lock().unwrap();
+            let engine = self.consensus.lock().unwrap();
             events.extend(engine.rebroadcast_pending());
         }
 
-        dispatch_events(&self.gossip, &self.peer_rpcs, events);
+        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
     }
 
     /// Pull lagging validators up to the maximum round observed at the same live height.
@@ -203,6 +212,7 @@ impl NodeRuntime {
 pub fn dispatch_events(
     gossip: &GossipNode,
     peer_rpcs: &[SocketAddr],
+    store: &ChainStore,
     events: Vec<ConsensusEvent>,
 ) {
     for event in events {
@@ -211,7 +221,10 @@ pub fn dispatch_events(
                 gossip.broadcast_consensus(&msg);
                 crate::rpc::relay_consensus_to_peers(peer_rpcs, &msg);
             }
-            ConsensusEvent::Finalized { height, block } => {
+            ConsensusEvent::Finalized { height, block, snapshot } => {
+                // Persist before broadcasting: durability of our own finalized
+                // head should not depend on peers receiving the gossip.
+                persist_finalized(store, &block, &snapshot);
                 eprintln!(
                     "finalized block height={} hash={:02x}{:02x}{:02x}{:02x}...",
                     height,

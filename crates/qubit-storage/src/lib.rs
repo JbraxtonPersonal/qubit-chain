@@ -23,16 +23,14 @@ use std::path::Path;
 
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
-use qubit_core::evidence::EquivocationEvidence;
-use qubit_core::state::StateSnapshot;
-use qubit_core::transaction::SignedTransaction;
 use qubit_core::CoreError;
 
 use redb::{Database, ReadableDatabase, TableDefinition};
 
-/// On-disk format version. Bump on any breaking change to [`ChainSnapshot`]'s
-/// encoding and add a migration path in [`ChainSnapshot::decode`].
-pub const SCHEMA_VERSION: u32 = 1;
+/// The canonical snapshot format lives in `qubit-core`; storage is a pure
+/// persistence mechanism operating on it. Re-exported so existing callers can
+/// keep referring to `qubit_storage::{ChainSnapshot, SCHEMA_VERSION}`.
+pub use qubit_core::{ChainSnapshot, SCHEMA_VERSION};
 
 /// Metadata table: fixed keys -> encoded blobs. Holds the single current
 /// [`ChainSnapshot`] under [`SNAPSHOT_KEY`].
@@ -47,10 +45,10 @@ const SNAPSHOT_KEY: &str = "chain_snapshot";
 pub enum StorageError {
     /// Underlying redb failure (I/O, corruption, lock contention).
     Db(String),
-    /// A persisted blob failed to decode into the expected type.
+    /// A persisted blob failed to decode into the expected type. This also
+    /// carries an unsupported-schema failure surfaced by [`ChainSnapshot::decode`]
+    /// (via [`CoreError::UnsupportedSchema`]).
     Decode(CoreError),
-    /// On-disk schema version is not understood by this build.
-    UnsupportedSchema { found: u32, supported: u32 },
     /// Snapshot references a block height whose body is missing (torn write
     /// that should be impossible given the atomic commit — treated as fatal).
     InconsistentStore(String),
@@ -61,10 +59,6 @@ impl std::fmt::Display for StorageError {
         match self {
             StorageError::Db(e) => write!(f, "storage db error: {e}"),
             StorageError::Decode(e) => write!(f, "storage decode error: {e:?}"),
-            StorageError::UnsupportedSchema { found, supported } => write!(
-                f,
-                "unsupported on-disk schema version {found} (this build supports {supported})"
-            ),
             StorageError::InconsistentStore(e) => write!(f, "inconsistent store: {e}"),
         }
     }
@@ -76,116 +70,6 @@ macro_rules! db_err {
     ($e:expr) => {
         |err| StorageError::Db(format!("{}: {err}", $e))
     };
-}
-
-/// Full durable snapshot of a node's chain state at a finalized height.
-///
-/// Everything needed to resume WITHOUT replaying history or resyncing from
-/// peers for data already held locally. The block bodies themselves are stored
-/// separately (keyed by height) so they can be served to peers and replayed;
-/// this snapshot carries the derived/auxiliary state that is expensive or
-/// impossible to reconstruct without full replay.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChainSnapshot {
-    /// Schema version this snapshot was written with. Always [`SCHEMA_VERSION`]
-    /// for freshly created snapshots.
-    pub schema_version: u32,
-    pub finalized_height: u64,
-    pub last_finalized_hash: [u8; 32],
-    pub state: StateSnapshot,
-    /// Equivocation evidence observed but not yet included in a finalized block.
-    pub pending_evidence: Vec<EquivocationEvidence>,
-    /// Mempool transactions not yet finalized (best-effort resume; also
-    /// recoverable via gossip, but persisting avoids silent loss on crash).
-    pub mempool: Vec<SignedTransaction>,
-}
-
-impl ChainSnapshot {
-    /// Construct a snapshot tagged with the current schema version.
-    pub fn new(
-        finalized_height: u64,
-        last_finalized_hash: [u8; 32],
-        state: StateSnapshot,
-        pending_evidence: Vec<EquivocationEvidence>,
-        mempool: Vec<SignedTransaction>,
-    ) -> Self {
-        Self {
-            schema_version: SCHEMA_VERSION,
-            finalized_height,
-            last_finalized_hash,
-            state,
-            pending_evidence,
-            mempool,
-        }
-    }
-}
-
-impl Encode for ChainSnapshot {
-    fn encode(&self, out: &mut Vec<u8>) {
-        // Version MUST be first so a decoder can branch before touching the rest.
-        self.schema_version.encode(out);
-        self.finalized_height.encode(out);
-        self.last_finalized_hash.encode(out);
-        self.state.encode(out);
-        (self.pending_evidence.len() as u32).encode(out);
-        for ev in &self.pending_evidence {
-            ev.encode(out);
-        }
-        (self.mempool.len() as u32).encode(out);
-        for tx in &self.mempool {
-            tx.encode(out);
-        }
-    }
-}
-
-impl ChainSnapshot {
-    /// Decode a snapshot, enforcing the schema version before interpreting the
-    /// remainder. Unknown versions fail loudly (migration hook).
-    pub fn decode(buf: &[u8]) -> Result<Self, StorageError> {
-        let (schema_version, mut off) = u32::decode(buf).map_err(StorageError::Decode)?;
-        if schema_version != SCHEMA_VERSION {
-            return Err(StorageError::UnsupportedSchema {
-                found: schema_version,
-                supported: SCHEMA_VERSION,
-            });
-        }
-        let (finalized_height, n) = u64::decode(&buf[off..]).map_err(StorageError::Decode)?;
-        off += n;
-        let (last_finalized_hash, n) =
-            <[u8; 32]>::decode(&buf[off..]).map_err(StorageError::Decode)?;
-        off += n;
-        let (state, n) = StateSnapshot::decode(&buf[off..]).map_err(StorageError::Decode)?;
-        off += n;
-
-        let (ev_len, n) = u32::decode(&buf[off..]).map_err(StorageError::Decode)?;
-        off += n;
-        let mut pending_evidence = Vec::with_capacity(ev_len as usize);
-        for _ in 0..ev_len {
-            let (ev, n) =
-                EquivocationEvidence::decode(&buf[off..]).map_err(StorageError::Decode)?;
-            off += n;
-            pending_evidence.push(ev);
-        }
-
-        let (tx_len, n) = u32::decode(&buf[off..]).map_err(StorageError::Decode)?;
-        off += n;
-        let mut mempool = Vec::with_capacity(tx_len as usize);
-        for _ in 0..tx_len {
-            let (tx, n) =
-                SignedTransaction::decode(&buf[off..]).map_err(StorageError::Decode)?;
-            off += n;
-            mempool.push(tx);
-        }
-
-        Ok(ChainSnapshot {
-            schema_version,
-            finalized_height,
-            last_finalized_hash,
-            state,
-            pending_evidence,
-            mempool,
-        })
-    }
 }
 
 /// Crash-safe, redb-backed chain store.
@@ -255,7 +139,9 @@ impl ChainStore {
             .open_table(META_TABLE)
             .map_err(db_err!("open meta table"))?;
         match meta.get(SNAPSHOT_KEY).map_err(db_err!("get snapshot"))? {
-            Some(v) => Ok(Some(ChainSnapshot::decode(v.value())?)),
+            Some(v) => Ok(Some(
+                ChainSnapshot::decode(v.value()).map_err(StorageError::Decode)?,
+            )),
             None => Ok(None),
         }
     }
@@ -358,17 +244,8 @@ mod tests {
         assert_eq!(store.load_chain(0).unwrap(), vec![genesis]);
     }
 
-    #[test]
-    fn unsupported_schema_version_is_rejected() {
-        let (_, mut snap) = genesis_snapshot();
-        snap.schema_version = 999;
-        let mut bytes = Vec::new();
-        snap.encode(&mut bytes);
-        match ChainSnapshot::decode(&bytes) {
-            Err(StorageError::UnsupportedSchema { found: 999, .. }) => {}
-            other => panic!("expected UnsupportedSchema, got {other:?}"),
-        }
-    }
+    // Schema-version rejection is owned by `qubit_core::snapshot` and covered by
+    // its unit test; the store surfaces it as `StorageError::Decode`.
 
     #[test]
     fn load_chain_detects_missing_block() {

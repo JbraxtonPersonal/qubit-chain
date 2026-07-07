@@ -1,0 +1,327 @@
+//! BFT consensus engine, split into focused submodules.
+//!
+//! The engine is a simplified Tendermint-style state machine. To keep any one
+//! file from becoming a god file, its behavior is partitioned by concern while
+//! all state lives in the single [`ConsensusEngine`] struct defined here:
+//!
+//! - [`liveness`]  — periodic tick, timeouts, validator presence, halt floor.
+//! - [`mempool`]   — transaction intake and block-body assembly.
+//! - [`rounds`]    — round/height transitions, proposal signing, rebroadcast.
+//! - [`proposal`]  — inbound message routing, proposal handling, vote casting.
+//! - [`voting`]    — vote recording, equivocation evidence, quorum accounting.
+//! - [`finalize`]  — precommit/commit, finalization, catch-up application.
+//!
+//! Persistence is deliberately NOT a consensus concern: the engine emits a
+//! finalized [`ChainSnapshot`] with each finalization event and the node layer
+//! (which owns the durable store) writes it. This keeps consensus free of any
+//! storage dependency.
+//!
+//! Child modules can access the struct's private fields (Rust makes ancestor
+//! private items visible to descendants); cross-module helper methods are
+//! `pub(crate)` so siblings can call them without widening the public API.
+
+mod finalize;
+mod liveness;
+mod mempool;
+mod proposal;
+mod rounds;
+mod voting;
+
+#[cfg(test)]
+mod tests;
+
+// Re-exported for use across the engine submodules (and tests) via `use super::*`.
+pub(crate) use std::collections::{HashMap, HashSet};
+
+pub(crate) use qubit_crypto::DsaKeypair;
+
+pub(crate) use qubit_core::block::{Block, BlockHeader};
+pub(crate) use qubit_core::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
+pub(crate) use qubit_core::snapshot::ChainSnapshot;
+pub(crate) use qubit_core::state::StateMachine;
+pub(crate) use qubit_core::transaction::SignedTransaction;
+
+pub(crate) use qubit_core::validator::min_active_validator_floor;
+pub(crate) use qubit_core::validator_keys as keys;
+
+pub(crate) use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
+pub(crate) use crate::signing;
+pub(crate) use crate::validator::{ValidatorId, ValidatorSet, QUORUM, VALIDATOR_COUNT};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsensusStep {
+    Propose,
+    Prevote,
+    Precommit,
+    Commit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DebugView {
+    pub live_height: u64,
+    pub round: u32,
+    pub step: ConsensusStep,
+    pub mempool_len: u32,
+    pub finalized_height: u64,
+    pub has_proposal: bool,
+    pub proposal_txs: u32,
+    pub prevote_count: u32,
+    pub precommit_count: u32,
+    pub block_prevotes: u32,
+    pub nil_prevotes: u32,
+    pub block_precommits: u32,
+    pub nil_precommits: u32,
+    pub absent_count: u8,
+    pub active_count: u8,
+    pub min_active_floor: u8,
+    pub halted_insufficient_validators: bool,
+    pub quorum: u8,
+    pub expected_proposer: ValidatorId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConsensusEvent {
+    Broadcast(ConsensusMessage),
+    /// A block was finalized. Carries the durable [`ChainSnapshot`] captured at
+    /// finalization (before any evidence is drained into the next proposal) so
+    /// the node layer can persist block + snapshot atomically without the engine
+    /// depending on storage.
+    Finalized {
+        height: u64,
+        block: Block,
+        snapshot: ChainSnapshot,
+    },
+    EnterRound { height: u64, round: u32 },
+}
+
+/// Simplified Tendermint-style BFT state machine for Milestone 1.
+pub struct ConsensusEngine {
+    pub validator: ValidatorId,
+    signing_key: DsaKeypair,
+    height: u64,
+    round: u32,
+    step: ConsensusStep,
+    locked_round: Option<u32>,
+    locked_block_hash: Option<[u8; 32]>,
+    valid_block_hash: Option<[u8; 32]>,
+    proposal: Option<Block>,
+    prevotes: HashMap<ValidatorId, Vote>,
+    precommits: HashMap<ValidatorId, Vote>,
+    state: StateMachine,
+    finalized_height: u64,
+    last_finalized_hash: [u8; 32],
+    mempool: Vec<SignedTransaction>,
+    seen_tx_hashes: HashSet<[u8; 32]>,
+    finalized_chain: Vec<Block>,
+    /// Ticks spent waiting for a proposal this round (incremented by periodic_tick).
+    round_waiting_ticks: u32,
+    /// Peers confirmed unreachable (e.g. killed validator); votes do not count toward quorum.
+    absent_validators: HashSet<ValidatorId>,
+
+    signed_prevotes: HashMap<ValidatorId, SignedVote>,
+    signed_precommits: HashMap<ValidatorId, SignedVote>,
+    pending_evidence: Vec<EquivocationEvidence>,
+    pending_evidence_hashes: HashSet<[u8; 32]>,
+    halted_insufficient_validators: bool,
+}
+
+/// Main-loop ticks before non-proposers nil-vote (caller should tick every ~2s).
+pub const PROPOSE_GRACE_TICKS: u32 = 4;
+/// Extra patience while mempools hold txs waiting for the proposer's block.
+pub(crate) const MEMPOOL_PROPOSE_GRACE_TICKS: u32 = 12;
+
+impl ConsensusEngine {
+    pub fn new(validator: ValidatorId, state: StateMachine) -> Self {
+        assert!(ValidatorSet::is_valid(validator));
+        Self {
+            validator,
+            signing_key: keys::validator_keypair(validator),
+            height: 0,
+            round: 0,
+            step: ConsensusStep::Propose,
+            locked_round: None,
+            locked_block_hash: None,
+            valid_block_hash: None,
+            proposal: None,
+            prevotes: HashMap::new(),
+            precommits: HashMap::new(),
+            state,
+            finalized_height: 0,
+            last_finalized_hash: [0u8; 32],
+            mempool: Vec::new(),
+            seen_tx_hashes: HashSet::new(),
+            finalized_chain: Vec::new(),
+            round_waiting_ticks: 0,
+            absent_validators: HashSet::new(),
+
+            signed_prevotes: HashMap::new(),
+            signed_precommits: HashMap::new(),
+            pending_evidence: Vec::new(),
+            pending_evidence_hashes: HashSet::new(),
+            halted_insufficient_validators: false,
+        }
+    }
+
+    /// Initialize engine after applying dev genesis (height 0 already committed).
+    pub fn with_genesis(validator: ValidatorId, mut state: StateMachine, genesis: &Block) -> Self {
+        let _ = state
+            .apply_block(genesis)
+            .expect("genesis block must apply cleanly");
+        let mut engine = Self::new(validator, state);
+        engine.finalized_height = genesis.header.height;
+        engine.last_finalized_hash = genesis.hash();
+        engine.finalized_chain.push(genesis.clone());
+        engine
+    }
+
+    /// Rebuild an engine directly from a durable snapshot loaded off disk.
+    ///
+    /// `chain` must be the contiguous finalized blocks `0..=finalized_height`
+    /// (used to serve peers and confirm linkage). The reconstructed engine
+    /// resumes at the persisted `finalized_height` with the exact prior state,
+    /// pending evidence, and mempool — no genesis reset, no history replay.
+    pub fn from_snapshot(
+        validator: ValidatorId,
+        snapshot: ChainSnapshot,
+        chain: Vec<Block>,
+    ) -> Self {
+        let state = StateMachine::from_snapshot(snapshot.state);
+        let mut engine = Self::new(validator, state);
+        engine.finalized_height = snapshot.finalized_height;
+        engine.last_finalized_hash = snapshot.last_finalized_hash;
+        engine.finalized_chain = chain;
+        engine.mempool = snapshot.mempool;
+        engine.seen_tx_hashes = engine.mempool.iter().map(|tx| tx.hash()).collect();
+        engine.pending_evidence_hashes =
+            snapshot.pending_evidence.iter().map(|e| e.evidence_hash()).collect();
+        engine.pending_evidence = snapshot.pending_evidence;
+        engine
+    }
+
+    /// Rebuild engine state from dev genesis (used when peer chain diverged).
+    pub fn rebuild_from_genesis(validator: ValidatorId) -> Self {
+        let (state, genesis) = qubit_core::dev_genesis();
+        Self::with_genesis(validator, state, &genesis)
+    }
+
+    pub fn height(&self) -> u64 {
+        self.height
+    }
+
+    pub fn finalized_height(&self) -> u64 {
+        self.finalized_height
+    }
+
+    pub fn round(&self) -> u32 {
+        self.round
+    }
+
+    pub fn step(&self) -> ConsensusStep {
+        self.step
+    }
+
+    pub fn state(&self) -> &StateMachine {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut StateMachine {
+        &mut self.state
+    }
+
+    pub fn mempool(&self) -> &[SignedTransaction] {
+        &self.mempool
+    }
+
+    pub fn last_finalized_hash(&self) -> [u8; 32] {
+        self.last_finalized_hash
+    }
+
+    pub fn finalized_block(&self, height: u64) -> Option<&Block> {
+        self.finalized_chain.get(height as usize)
+    }
+
+    pub fn status(&self) -> (u64, [u8; 32]) {
+        (self.finalized_height, self.state.state_root())
+    }
+
+    /// Build the durable snapshot describing the current finalized head.
+    ///
+    /// Read-only; returns a `qubit-core` value so the node layer can persist it
+    /// without the engine knowing anything about storage. Used both for the
+    /// per-finalization snapshot and to record the genesis/head after a cold
+    /// start or divergence rebuild.
+    pub fn chain_snapshot(&self) -> ChainSnapshot {
+        ChainSnapshot::new(
+            self.finalized_height,
+            self.last_finalized_hash,
+            self.state.export_snapshot(),
+            self.pending_evidence.clone(),
+            self.mempool.clone(),
+        )
+    }
+
+    pub fn halted_insufficient_validators(&self) -> bool {
+        self.halted_insufficient_validators
+    }
+
+    pub fn prevote_count(&self) -> usize {
+        self.prevotes.len()
+    }
+
+    pub fn precommit_count(&self) -> usize {
+        self.precommits.len()
+    }
+
+    pub fn validator_id(&self) -> ValidatorId {
+        self.validator
+    }
+
+    /// True when this validator should be actively proposing for the current round.
+    pub fn is_current_proposer(&self) -> bool {
+        ValidatorSet::proposer(self.height, self.round) == self.validator
+    }
+
+    /// Snapshot for integration-test diagnostics.
+    pub fn debug_view(&self) -> DebugView {
+        let nil = [0u8; 32];
+        let proposal_hash = self.proposal.as_ref().map(|b| b.proposal_hash());
+        let block_prevotes = proposal_hash
+            .map(|h| self.prevote_quorum_for(h))
+            .unwrap_or(0);
+        let block_precommits = proposal_hash
+            .map(|h| self.precommit_quorum_for(h))
+            .unwrap_or(0);
+        let active_count = self.participating_count();
+        let min_active_floor = self.min_active_floor();
+        let quorum_display = if self.has_min_active_validators() {
+            self.effective_quorum()
+        } else {
+            0
+        };
+        DebugView {
+            live_height: self.height,
+            round: self.round,
+            step: self.step,
+            mempool_len: self.mempool.len() as u32,
+            finalized_height: self.finalized_height,
+            has_proposal: self.proposal.is_some(),
+            proposal_txs: self.proposal.as_ref().map(|b| b.transactions.len()).unwrap_or(0) as u32,
+            prevote_count: self.prevotes.len() as u32,
+            precommit_count: self.precommits.len() as u32,
+            block_prevotes: block_prevotes as u32,
+            nil_prevotes: self.nil_prevote_quorum() as u32,
+            block_precommits: block_precommits as u32,
+            nil_precommits: self
+                .precommits
+                .values()
+                .filter(|v| v.block_hash == nil && self.is_participating(v.validator))
+                .count() as u32,
+            absent_count: self.absent_validators.len() as u8,
+            active_count: active_count as u8,
+            min_active_floor: min_active_floor as u8,
+            halted_insufficient_validators: self.halted_insufficient_validators,
+            quorum: quorum_display as u8,
+            expected_proposer: ValidatorSet::proposer(self.height, self.round),
+        }
+    }
+}

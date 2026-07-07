@@ -1,0 +1,204 @@
+//! Vote intake, equivocation-evidence queuing, and quorum accounting.
+
+use super::*;
+
+impl ConsensusEngine {
+    pub(crate) fn handle_vote(&mut self, signed: SignedVote) -> Vec<ConsensusEvent> {
+        if signed.vote.height != self.height {
+            return Vec::new();
+        }
+        if signed.vote.round > self.round {
+            let mut events = self.enter_round(signed.vote.round);
+            events.extend(self.handle_vote(signed));
+            return events;
+        }
+        if signed.vote.round < self.round {
+            return Vec::new();
+        }
+        if !ValidatorSet::is_valid(signed.vote.validator) {
+            return Vec::new();
+        }
+        if !self.is_participating(signed.vote.validator) {
+            return Vec::new();
+        }
+        if !signing::verify_vote(&signed.vote, &signed.signature) {
+            return Vec::new();
+        }
+
+        match signed.vote.vote_type {
+            VoteType::Prevote => {
+                self.record_prevote(signed);
+                self.try_precommit()
+            }
+            VoteType::Precommit => {
+                if self.step == ConsensusStep::Prevote {
+                    self.step = ConsensusStep::Precommit;
+                }
+                self.record_precommit(signed);
+                let mut events = self.try_commit();
+                events.extend(self.ensure_own_precommit());
+                events
+            }
+        }
+    }
+
+    /// Cast our precommit when peers moved us to Precommit before we voted.
+    pub(crate) fn ensure_own_precommit(&mut self) -> Vec<ConsensusEvent> {
+        if self.precommits.contains_key(&self.validator) {
+            return Vec::new();
+        }
+        let quorum = self.effective_quorum();
+        let nil = [0u8; 32];
+
+        if let Some(block) = &self.proposal {
+            let hash = block.proposal_hash();
+            let my_pv = self.prevotes.get(&self.validator).map(|v| v.block_hash);
+            if my_pv == Some(hash) || self.prevote_quorum_for(hash) >= quorum {
+                self.step = ConsensusStep::Precommit;
+                return self.cast_precommit(hash);
+            }
+        }
+
+        let my_pv = self.prevotes.get(&self.validator).map(|v| v.block_hash);
+        if my_pv == Some(nil) || self.nil_prevote_quorum() >= quorum {
+            self.step = ConsensusStep::Precommit;
+            return self.cast_precommit(nil);
+        }
+
+        Vec::new()
+    }
+
+    pub(crate) fn queue_equivocation_evidence(&mut self, vote_a: SignedVote, vote_b: SignedVote) {
+        let evidence = EquivocationEvidence { vote_a, vote_b };
+        if evidence.verify().is_err() {
+            return;
+        }
+        let hash = evidence.evidence_hash();
+        if !self.pending_evidence_hashes.insert(hash) {
+            return;
+        }
+        self.pending_evidence.push(evidence);
+    }
+
+    pub(crate) fn record_prevote(&mut self, signed: SignedVote) {
+        let vote = signed.vote.clone();
+        if !self.is_participating(vote.validator) {
+            return;
+        }
+
+        if let Some(existing) = self.signed_prevotes.get(&vote.validator) {
+            if existing.vote.height == vote.height
+                && existing.vote.round == vote.round
+                && existing.vote.block_hash != vote.block_hash
+            {
+                let vid = vote.validator;
+                self.queue_equivocation_evidence(existing.clone(), signed);
+                self.prevotes.remove(&vid);
+                self.signed_prevotes.remove(&vid);
+                self.precommits.remove(&vid);
+                self.signed_precommits.remove(&vid);
+                self.refresh_halt_state();
+                return;
+            }
+        }
+
+        self.prevotes.insert(vote.validator, vote);
+        self.signed_prevotes.insert(signed.vote.validator, signed);
+    }
+
+    pub(crate) fn record_precommit(&mut self, signed: SignedVote) {
+        let vote = signed.vote.clone();
+        if !self.is_participating(vote.validator) {
+            return;
+        }
+
+        if let Some(existing) = self.signed_precommits.get(&vote.validator) {
+            if existing.vote.height == vote.height
+                && existing.vote.round == vote.round
+                && existing.vote.block_hash != vote.block_hash
+            {
+                let vid = vote.validator;
+                self.queue_equivocation_evidence(existing.clone(), signed);
+                self.prevotes.remove(&vid);
+                self.signed_prevotes.remove(&vid);
+                self.precommits.remove(&vid);
+                self.signed_precommits.remove(&vid);
+                self.refresh_halt_state();
+                return;
+            }
+        }
+
+        self.precommits.insert(vote.validator, vote);
+        self.signed_precommits.insert(signed.vote.validator, signed);
+    }
+
+    /// Assemble the signed precommit certificate justifying finalization of
+    /// `proposal_hash`, plus the matching participation bitmask. Iterates in
+    /// validator-id order for deterministic byte output. Only the round proposer
+    /// calls this (it alone assembles and broadcasts the canonical block).
+    pub(crate) fn build_commit_certificate(&self, proposal_hash: [u8; 32]) -> (u8, Vec<SignedVote>) {
+        let mut mask = 0u8;
+        let mut certificate = Vec::new();
+        for vid in 0..VALIDATOR_COUNT as u8 {
+            if let Some(signed) = self.signed_precommits.get(&vid) {
+                if signed.vote.block_hash == proposal_hash && self.is_participating(vid) {
+                    mask |= 1 << vid;
+                    certificate.push(signed.clone());
+                }
+            }
+        }
+        (mask, certificate)
+    }
+
+    pub(crate) fn nil_prevote_quorum(&self) -> usize {
+        self.prevotes
+            .values()
+            .filter(|v| v.block_hash == [0u8; 32] && self.is_participating(v.validator))
+            .count()
+    }
+
+    pub(crate) fn prevote_quorum_for(&self, hash: [u8; 32]) -> usize {
+        self.prevotes
+            .values()
+            .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
+            .count()
+    }
+
+    /// True if +2/3 prevotes for `hash` are still achievable given current votes.
+    pub(crate) fn block_prevote_can_still_reach_quorum(&self, hash: [u8; 32]) -> bool {
+        let quorum = self.effective_quorum();
+        let have = self.prevote_quorum_for(hash);
+        if have >= quorum {
+            return false;
+        }
+        let voted = self
+            .prevotes
+            .keys()
+            .filter(|id| self.is_participating(**id))
+            .count();
+        let remaining = self.participating_count().saturating_sub(voted);
+        have + remaining >= quorum
+    }
+
+    pub(crate) fn block_precommit_can_still_reach_quorum(&self, hash: [u8; 32]) -> bool {
+        let quorum = self.effective_quorum();
+        let have = self.precommit_quorum_for(hash);
+        if have >= quorum {
+            return false;
+        }
+        let voted = self
+            .precommits
+            .keys()
+            .filter(|id| self.is_participating(**id))
+            .count();
+        let remaining = self.participating_count().saturating_sub(voted);
+        have + remaining >= quorum
+    }
+
+    pub(crate) fn precommit_quorum_for(&self, hash: [u8; 32]) -> usize {
+        self.precommits
+            .values()
+            .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
+            .count()
+    }
+}

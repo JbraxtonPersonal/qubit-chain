@@ -244,7 +244,17 @@ fn boot_and_advance(base: &Path, target_height: u64) -> (Vec<Child>, u64, [u8; 3
         "transfer did not finalize"
     );
 
-    let (before_height, before_root) = rpc_get_status(rpc(0)).unwrap();
+    // Use the cluster-wide MINIMUM finalized height as the durability floor.
+    // Validators can legitimately sit one empty block apart at any instant
+    // (a proposer finalizes and moves on before followers catch that block);
+    // those empty blocks don't change state, so every node's root/balances stay
+    // identical. Anchoring on the min avoids a false failure when one node has
+    // raced a block ahead, while still proving each node persisted real progress.
+    let (_, before_root) = rpc_get_status(rpc(0)).unwrap();
+    let before_height = (0..4u8)
+        .filter_map(|id| rpc_get_status(rpc(id)).ok().map(|(h, _)| h))
+        .min()
+        .expect("at least one validator reachable for height floor");
     (nodes, before_height, before_root, expected_bal0, expected_bal1)
 }
 

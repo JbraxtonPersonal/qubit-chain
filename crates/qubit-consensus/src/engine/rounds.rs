@@ -1,0 +1,108 @@
+//! Round and height transitions, proposal signing, and message rebroadcast.
+
+use super::*;
+
+impl ConsensusEngine {
+    pub fn start_height(&mut self, height: u64) -> Vec<ConsensusEvent> {
+        self.height = height;
+        self.enter_round(0)
+    }
+
+    /// Catch up to a higher round observed on peers (same live height).
+    pub fn sync_to_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
+        if round > self.round {
+            self.enter_round(round)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Reset live round to match peers (clears votes; used when validators desync).
+    pub fn reset_to_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
+        if round != self.round {
+            self.enter_round(round)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Re-gossip the current round's signed messages (helps after slow peer connect).
+    /// Does not rebuild proposals — changing the block hash mid-round desyncs votes.
+    pub fn rebroadcast_pending(&self) -> Vec<ConsensusEvent> {
+        let mut events = Vec::new();
+        if let Some(block) = &self.proposal {
+            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
+                self.sign_proposal(block.clone()),
+            )));
+        }
+        if let Some(vote) = self.prevotes.get(&self.validator) {
+            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(SignedVote {
+                vote: vote.clone(),
+                signature: signing::sign_vote(vote, &self.signing_key),
+            })));
+        }
+        if let Some(vote) = self.precommits.get(&self.validator) {
+            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(SignedVote {
+                vote: vote.clone(),
+                signature: signing::sign_vote(vote, &self.signing_key),
+            })));
+        }
+        events
+    }
+
+    pub(crate) fn enter_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
+        self.round = round;
+        self.step = ConsensusStep::Propose;
+        self.proposal = None;
+        self.prevotes.clear();
+        self.precommits.clear();
+        self.signed_prevotes.clear();
+        self.signed_precommits.clear();
+        self.round_waiting_ticks = 0;
+
+        let proposer = ValidatorSet::proposer(self.height, self.round);
+        if !self.is_participating(proposer) {
+            let next = self.round + 1;
+            if next < VALIDATOR_COUNT as u32 * 10 {
+                return self.enter_round(next);
+            }
+        }
+
+        let mut events = vec![ConsensusEvent::EnterRound {
+            height: self.height,
+            round: self.round,
+        }];
+
+        if proposer == self.validator {
+            if let Some(block) = self.build_proposal_block() {
+                let signed = self.sign_proposal(block.clone());
+                self.proposal = Some(block);
+                self.step = ConsensusStep::Prevote;
+                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
+                    signed,
+                )));
+                events.extend(self.cast_prevote());
+            }
+        }
+
+        events
+    }
+
+    pub(crate) fn sign_proposal(&self, block: Block) -> SignedProposal {
+        let proposer = self.validator;
+        let signature = signing::sign_proposal(
+            self.height,
+            self.round,
+            proposer,
+            &block.proposal_hash(),
+            &self.signing_key,
+        );
+        SignedProposal {
+            height: self.height,
+            round: self.round,
+            proposer,
+            block,
+            signature,
+        }
+    }
+}

@@ -8,6 +8,7 @@ pub mod consensus_vote;
 pub mod error;
 pub mod evidence;
 pub mod genesis;
+pub mod snapshot;
 pub mod state;
 pub mod transaction;
 pub mod validator;
@@ -21,6 +22,7 @@ pub use consensus_vote::{SignedVote, Vote, VoteType};
 pub use error::CoreError;
 pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 pub use genesis::{dev_genesis, dev_keypair, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE};
+pub use snapshot::{ChainSnapshot, SCHEMA_VERSION};
 pub use state::{StateMachine, StateSnapshot};
 pub use transaction::{SignedTransaction, Transaction};
 pub use validator::{ValidatorId, VALIDATOR_COUNT};
@@ -28,4 +30,8 @@ pub use validator::{
     DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_BOND_AMOUNT, DEV_TESTNET_MIN_ACTIVE_STAKE,
     DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
 };
-pub use validator_keys::{validator_keypair, validator_public_key};
+pub use validator::min_active_validator_floor;
+pub use validator_keys::{
+    validator_kem_keypair, validator_kem_public_key, validator_keypair, validator_public_key,
+    verify_validator_signature,
+};

@@ -1,3 +1,8 @@
 /target
 **/*.rs.bk
 Cargo.lock
+
+# Node durable state (default --data-dir) and local test/diagnostic artifacts
+**/qubit-data/
+*.log
+err*.txt

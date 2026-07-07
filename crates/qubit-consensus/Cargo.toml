@@ -8,4 +8,3 @@ description = "BFT consensus for qubit-chain (4 validators, round-robin proposer
 [dependencies]
 qubit-core.workspace = true
 qubit-crypto.workspace = true
-qubit-storage.workspace = true

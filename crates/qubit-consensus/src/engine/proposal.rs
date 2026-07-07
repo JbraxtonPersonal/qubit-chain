@@ -1,0 +1,131 @@
+//! Inbound message routing, proposal validation, and prevote/precommit casting.
+
+use super::*;
+
+impl ConsensusEngine {
+    pub fn handle_message(&mut self, msg: ConsensusMessage) -> Vec<ConsensusEvent> {
+        self.refresh_halt_state();
+        if self.halted_insufficient_validators {
+            return Vec::new();
+        }
+        match msg {
+            ConsensusMessage::Proposal(proposal) => self.handle_proposal(proposal),
+            ConsensusMessage::Vote(vote) => self.handle_vote(vote),
+        }
+    }
+
+    pub(crate) fn handle_proposal(&mut self, proposal: SignedProposal) -> Vec<ConsensusEvent> {
+        if proposal.height != self.height {
+            return Vec::new();
+        }
+        if proposal.round > self.round {
+            let mut events = self.enter_round(proposal.round);
+            events.extend(self.handle_proposal(proposal));
+            return events;
+        }
+        if proposal.round < self.round {
+            return Vec::new();
+        }
+        if ValidatorSet::proposer(proposal.height, proposal.round) != proposal.proposer {
+            return Vec::new();
+        }
+        if !self.is_participating(proposal.proposer) {
+            return Vec::new();
+        }
+        if !proposal.verify() {
+            return Vec::new();
+        }
+        if proposal.block.header.prev_hash != self.last_finalized_hash {
+            return Vec::new();
+        }
+        if proposal.block.evidence.len() > MAX_EVIDENCE_PER_BLOCK {
+            return Vec::new();
+        }
+        for evidence in &proposal.block.evidence {
+            if evidence.verify().is_err() {
+                return Vec::new();
+            }
+        }
+        let expected_root = self
+            .state
+            .preview_state_root_after_proposal(&proposal.block)
+            .ok();
+        if expected_root != Some(proposal.block.header.state_root) {
+            return Vec::new();
+        }
+
+        self.proposal = Some(proposal.block);
+        if self.step == ConsensusStep::Propose {
+            self.step = ConsensusStep::Prevote;
+            return self.cast_prevote();
+        }
+        if self.step == ConsensusStep::Prevote {
+            let hash = self
+                .proposal
+                .as_ref()
+                .map(|b| b.proposal_hash())
+                .unwrap_or([0u8; 32]);
+            let my_vote = self.prevotes.get(&self.validator).map(|v| v.block_hash);
+            if my_vote != Some(hash) {
+                return self.cast_prevote();
+            }
+        }
+        if self.step == ConsensusStep::Precommit {
+            let hash = self
+                .proposal
+                .as_ref()
+                .map(|b| b.proposal_hash())
+                .unwrap_or([0u8; 32]);
+            let my_pc = self.precommits.get(&self.validator).map(|v| v.block_hash);
+            if my_pc != Some(hash) {
+                return self.cast_precommit(hash);
+            }
+            return self.try_commit();
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn cast_prevote(&mut self) -> Vec<ConsensusEvent> {
+        self.round_waiting_ticks = 0;
+        let block_hash = self
+            .proposal
+            .as_ref()
+            .map(|b| b.proposal_hash())
+            .unwrap_or([0u8; 32]);
+        let vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: self.height,
+            round: self.round,
+            block_hash,
+            validator: self.validator,
+        };
+        let signed = self.sign_vote(&vote);
+        self.record_prevote(signed.clone());
+        let mut events = vec![ConsensusEvent::Broadcast(ConsensusMessage::Vote(signed))];
+        events.extend(self.try_precommit());
+        events
+    }
+
+    pub(crate) fn cast_precommit(&mut self, block_hash: [u8; 32]) -> Vec<ConsensusEvent> {
+        self.round_waiting_ticks = 0;
+        let vote = Vote {
+            vote_type: VoteType::Precommit,
+            height: self.height,
+            round: self.round,
+            block_hash,
+            validator: self.validator,
+        };
+        let signed = self.sign_vote(&vote);
+        self.record_precommit(signed.clone());
+        let mut events = vec![ConsensusEvent::Broadcast(ConsensusMessage::Vote(signed))];
+        events.extend(self.try_commit());
+        events
+    }
+
+    pub(crate) fn sign_vote(&self, vote: &Vote) -> SignedVote {
+        SignedVote {
+            vote: vote.clone(),
+            signature: signing::sign_vote(vote, &self.signing_key),
+        }
+    }
+}
