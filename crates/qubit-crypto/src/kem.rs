@@ -35,6 +35,16 @@ impl KemKeypair {
         }
     }
 
+    pub fn from_seed(seed: [u8; KEM_SEED_LEN]) -> Self {
+        let kem_seed: Seed = seed.into();
+        let dk = DecapsulationKey768::from_seed(kem_seed);
+        let ek = dk.encapsulation_key();
+        Self {
+            public: KemPublicKey(ek.to_bytes().into()),
+            secret: KemSecretKey(seed),
+        }
+    }
+
     pub fn decapsulate(&self, ct: &KemCiphertext) -> KemSharedSecret {
         let seed: Seed = self.secret.0.into();
         let dk = DecapsulationKey768::from_seed(seed);
@@ -63,5 +73,13 @@ mod tests {
         let (ct, send) = kp.public.encapsulate();
         let recv = kp.decapsulate(&ct);
         assert_eq!(send, recv);
+    }
+
+    #[test]
+    fn kem_from_seed_is_stable() {
+        let seed = [0x42u8; KEM_SEED_LEN];
+        let a = KemKeypair::from_seed(seed);
+        let b = KemKeypair::from_seed(seed);
+        assert_eq!(a.public.0, b.public.0);
     }
 }

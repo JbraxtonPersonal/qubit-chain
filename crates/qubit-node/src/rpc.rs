@@ -5,8 +5,17 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
-use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
+const RPC_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn tcp_connect(addr: SocketAddr) -> Result<TcpStream, String> {
+    TcpStream::connect_timeout(&addr, RPC_CONNECT_TIMEOUT)
+        .map_err(|e| format!("connect {addr}: {e}"))
+}
+
+use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent, ConsensusStep};
+use qubit_consensus::message::ConsensusMessage;
 use qubit_core::account::Address;
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
@@ -22,6 +31,10 @@ enum RpcRequest {
     GetBlock(u64),
     /// Ingest a transaction from a peer validator (no re-relay).
     PushTx(SignedTransaction),
+    /// Live consensus view (integration diagnostics).
+    GetConsensusDebug,
+    /// Ingest a signed proposal or vote from a peer validator (no re-relay).
+    PushConsensus(ConsensusMessage),
 }
 
 impl Encode for RpcRequest {
@@ -47,6 +60,11 @@ impl Encode for RpcRequest {
             RpcRequest::PushTx(tx) => {
                 out.push(5);
                 tx.encode(out);
+            }
+            RpcRequest::GetConsensusDebug => out.push(6),
+            RpcRequest::PushConsensus(msg) => {
+                out.push(7);
+                msg.encode(out);
             }
         }
     }
@@ -82,6 +100,11 @@ impl Decode for RpcRequest {
                 off += n;
                 Ok((RpcRequest::PushTx(tx), off))
             }
+            6 => Ok((RpcRequest::GetConsensusDebug, 1)),
+            7 => {
+                let (msg, n) = ConsensusMessage::decode(&buf[off..])?;
+                Ok((RpcRequest::PushConsensus(msg), off + n))
+            }
             _ => Err(CoreError::InvalidEncoding),
         }
     }
@@ -95,6 +118,24 @@ enum RpcResponse {
     Status { finalized_height: u64, state_root: [u8; 32] },
     Block(Block),
     BlockNotFound,
+    ConsensusDebug {
+        live_height: u64,
+        round: u32,
+        step: u8,
+        mempool_len: u32,
+        finalized_height: u64,
+        has_proposal: bool,
+        proposal_txs: u32,
+        prevote_count: u32,
+        precommit_count: u32,
+        block_prevotes: u32,
+        nil_prevotes: u32,
+        block_precommits: u32,
+        nil_precommits: u32,
+        absent_count: u8,
+        quorum: u8,
+        expected_proposer: u8,
+    },
     Error(String),
 }
 
@@ -129,6 +170,42 @@ impl Encode for RpcResponse {
                 block.encode(out);
             }
             RpcResponse::BlockNotFound => out.push(6),
+            RpcResponse::ConsensusDebug {
+                live_height,
+                round,
+                step,
+                mempool_len,
+                finalized_height,
+                has_proposal,
+                proposal_txs,
+                prevote_count,
+                precommit_count,
+                block_prevotes,
+                nil_prevotes,
+                block_precommits,
+                nil_precommits,
+                absent_count,
+                quorum,
+                expected_proposer,
+            } => {
+                out.push(7);
+                live_height.encode(out);
+                round.encode(out);
+                step.encode(out);
+                mempool_len.encode(out);
+                finalized_height.encode(out);
+                (*has_proposal as u8).encode(out);
+                proposal_txs.encode(out);
+                prevote_count.encode(out);
+                precommit_count.encode(out);
+                block_prevotes.encode(out);
+                nil_prevotes.encode(out);
+                block_precommits.encode(out);
+                nil_precommits.encode(out);
+                absent_count.encode(out);
+                quorum.encode(out);
+                expected_proposer.encode(out);
+            }
         }
     }
 }
@@ -270,13 +347,50 @@ fn handle_client(
                 None => RpcResponse::BlockNotFound,
             }
         }
+        RpcRequest::GetConsensusDebug => {
+            let engine = consensus.lock().unwrap();
+            let d = engine.debug_view();
+            let step = match d.step {
+                ConsensusStep::Propose => 0u8,
+                ConsensusStep::Prevote => 1,
+                ConsensusStep::Precommit => 2,
+                ConsensusStep::Commit => 3,
+            };
+            RpcResponse::ConsensusDebug {
+                live_height: d.live_height,
+                round: d.round,
+                step,
+                mempool_len: d.mempool_len,
+                finalized_height: d.finalized_height,
+                has_proposal: d.has_proposal,
+                proposal_txs: d.proposal_txs,
+                prevote_count: d.prevote_count,
+                precommit_count: d.precommit_count,
+                block_prevotes: d.block_prevotes,
+                nil_prevotes: d.nil_prevotes,
+                block_precommits: d.block_precommits,
+                nil_precommits: d.nil_precommits,
+                absent_count: d.absent_count,
+                quorum: d.quorum,
+                expected_proposer: d.expected_proposer,
+            }
+        }
+        RpcRequest::PushConsensus(msg) => {
+            let mut engine = consensus.lock().unwrap();
+            let events = engine.handle_message(msg);
+            drop(engine);
+            if !events.is_empty() {
+                let _ = outbound.send(OutboundMsg::IngestEvents(events));
+            }
+            RpcResponse::SubmitOk
+        }
     };
 
     write_response(&mut stream, &resp)
 }
 
 pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(u64, u64), String> {
-    let mut stream = TcpStream::connect(rpc).map_err(|e| format!("connect: {e}"))?;
+    let mut stream = tcp_connect(rpc)?;
     let req = RpcRequest::GetAccount(addr);
     let mut payload = Vec::new();
     req.encode(&mut payload);
@@ -307,7 +421,7 @@ pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(u64, u64), Str
 }
 
 pub fn rpc_get_balance(rpc: SocketAddr, addr: Address) -> Result<u64, String> {
-    let mut stream = TcpStream::connect(rpc).map_err(|e| format!("connect: {e}"))?;
+    let mut stream = tcp_connect(rpc)?;
     let req = RpcRequest::GetBalance(addr);
     let mut payload = Vec::new();
     req.encode(&mut payload);
@@ -334,15 +448,50 @@ pub fn rpc_get_balance(rpc: SocketAddr, addr: Address) -> Result<u64, String> {
     }
 }
 
+/// Push a signed proposal or vote to peer validators via PushConsensus.
+pub fn relay_consensus_to_peers(peer_rpcs: &[SocketAddr], msg: &ConsensusMessage) {
+    for peer in peer_rpcs {
+        let msg = msg.clone();
+        let peer = *peer;
+        thread::spawn(move || {
+            let _ = rpc_push_consensus(peer, &msg);
+        });
+    }
+}
+
+fn rpc_push_consensus(rpc: SocketAddr, msg: &ConsensusMessage) -> Result<(), String> {
+    let mut stream = tcp_connect(rpc)?;
+    let req = RpcRequest::PushConsensus(msg.clone());
+    let mut payload = Vec::new();
+    req.encode(&mut payload);
+    let len = (payload.len() as u32).to_le_bytes();
+    stream
+        .write_all(&len)
+        .and_then(|_| stream.write_all(&payload))
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("write: {e}"))?;
+
+    let resp_payload = read_frame(&mut stream).map_err(|e| format!("read: {e}"))?;
+    match resp_payload.first() {
+        Some(1) => Ok(()),
+        Some(2) => Err(decode_error(&resp_payload)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
 /// Push a transaction to peer validators via PushTx (ingest only — no relay loop).
 pub fn relay_tx_to_peers(peer_rpcs: &[SocketAddr], tx: &SignedTransaction) {
     for peer in peer_rpcs {
-        let _ = rpc_push_tx(*peer, tx);
+        let tx = tx.clone();
+        let peer = *peer;
+        thread::spawn(move || {
+            let _ = rpc_push_tx(peer, &tx);
+        });
     }
 }
 
 fn rpc_push_tx(rpc: SocketAddr, tx: &SignedTransaction) -> Result<(), String> {
-    let mut stream = TcpStream::connect(rpc).map_err(|e| format!("connect: {e}"))?;
+    let mut stream = tcp_connect(rpc)?;
     let req = RpcRequest::PushTx(tx.clone());
     let mut payload = Vec::new();
     req.encode(&mut payload);
@@ -362,7 +511,7 @@ fn rpc_push_tx(rpc: SocketAddr, tx: &SignedTransaction) -> Result<(), String> {
 }
 
 pub fn rpc_submit_tx(rpc: SocketAddr, tx: &SignedTransaction) -> Result<(), String> {
-    let mut stream = TcpStream::connect(rpc).map_err(|e| format!("connect: {e}"))?;
+    let mut stream = tcp_connect(rpc)?;
     let req = RpcRequest::SubmitTx(tx.clone());
     let mut payload = Vec::new();
     req.encode(&mut payload);
@@ -387,7 +536,7 @@ pub fn rpc_submit_tx(rpc: SocketAddr, tx: &SignedTransaction) -> Result<(), Stri
 }
 
 fn rpc_call(rpc: SocketAddr, req: &RpcRequest) -> Result<Vec<u8>, String> {
-    let mut stream = TcpStream::connect(rpc).map_err(|e| format!("connect: {e}"))?;
+    let mut stream = tcp_connect(rpc)?;
     let mut payload = Vec::new();
     req.encode(&mut payload);
     let len = (payload.len() as u32).to_le_bytes();
@@ -421,6 +570,96 @@ pub fn rpc_get_block(rpc: SocketAddr, height: u64) -> Result<Option<Block>, Stri
             Ok(Some(block))
         }
         Some(6) => Ok(None),
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConsensusDebugView {
+    pub live_height: u64,
+    pub round: u32,
+    pub step: u8,
+    pub mempool_len: u32,
+    pub finalized_height: u64,
+    pub has_proposal: bool,
+    pub proposal_txs: u32,
+    pub prevote_count: u32,
+    pub precommit_count: u32,
+    pub block_prevotes: u32,
+    pub nil_prevotes: u32,
+    pub block_precommits: u32,
+    pub nil_precommits: u32,
+    pub absent_count: u8,
+    pub quorum: u8,
+    pub expected_proposer: u8,
+}
+
+pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetConsensusDebug)?;
+    match resp.first() {
+        Some(7) => {
+            let mut off = 1;
+            let (live_height, n) = u64::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (round, n) = u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (step, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (mempool_len, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (finalized_height, n) =
+                u64::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (has_proposal, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (proposal_txs, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (prevote_count, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (precommit_count, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (block_prevotes, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (nil_prevotes, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (block_precommits, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (nil_precommits, n) =
+                u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (absent_count, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (quorum, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (expected_proposer, _) =
+                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            Ok(ConsensusDebugView {
+                live_height,
+                round,
+                step,
+                mempool_len,
+                finalized_height,
+                has_proposal: has_proposal != 0,
+                proposal_txs,
+                prevote_count,
+                precommit_count,
+                block_prevotes,
+                nil_prevotes,
+                block_precommits,
+                nil_precommits,
+                absent_count,
+                quorum,
+                expected_proposer,
+            })
+        }
         Some(2) => Err(decode_error(&resp)),
         _ => Err("unexpected rpc response".into()),
     }

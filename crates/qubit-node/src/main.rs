@@ -17,7 +17,7 @@ use qubit_core::account::Address;
 use qubit_core::dev_genesis;
 use qubit_core::dev_keypair;
 use qubit_core::transaction::{SignedTransaction, Transaction};
-use qubit_network::GossipNode;
+use qubit_network::{peers_for_testnet, GossipIdentity, GossipNode};
 struct NodeConfig {
     validator_id: u8,
     listen: SocketAddr,
@@ -270,7 +270,11 @@ fn run_node() {
         .map(|p| SocketAddr::new(p.ip(), p.port().saturating_add(peer_rpc_offset)))
         .collect();
 
-    let gossip = match GossipNode::bind(config.listen, config.peers) {
+    let gossip = match GossipNode::bind(
+        GossipIdentity::from_validator(config.validator_id),
+        config.listen,
+        peers_for_testnet(config.validator_id, config.peers),
+    ) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("failed to bind network: {e:?}");

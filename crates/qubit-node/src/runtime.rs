@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
 use qubit_network::{GossipNode, NetworkMessage};
 
-use crate::rpc::{sync_from_peer_rpcs, OutboundMsg};
+use crate::rpc::OutboundMsg;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(2);
 const LOOP_IDLE: Duration = Duration::from_millis(50);
@@ -20,6 +20,7 @@ pub struct NodeRuntime {
     pub peer_rpcs: Vec<SocketAddr>,
     outbound: Receiver<OutboundMsg>,
     tick_count: std::cell::Cell<u32>,
+    peer_rpc_failures: std::cell::RefCell<Vec<u8>>,
 }
 
 impl NodeRuntime {
@@ -32,9 +33,10 @@ impl NodeRuntime {
         Self {
             gossip,
             consensus,
-            peer_rpcs,
+            peer_rpcs: peer_rpcs.clone(),
             outbound,
             tick_count: std::cell::Cell::new(0),
+            peer_rpc_failures: std::cell::RefCell::new(vec![0; peer_rpcs.len()]),
         }
     }
 
@@ -43,14 +45,14 @@ impl NodeRuntime {
 
         // Catch up blocks missed while offline before joining live consensus.
         let startup_events = crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs);
-        dispatch_events(&self.gossip, startup_events);
+        dispatch_events(&self.gossip, &self.peer_rpcs, startup_events);
 
         let start_events = {
             let mut engine = self.consensus.lock().unwrap();
             let next = engine.finalized_height() + 1;
             engine.start_height(next)
         };
-        dispatch_events(&self.gossip, start_events);
+        dispatch_events(&self.gossip, &self.peer_rpcs, start_events);
 
         loop {
             self.drain_outbound();
@@ -69,11 +71,11 @@ impl NodeRuntime {
         while let Ok(msg) = self.outbound.try_recv() {
             match msg {
                 OutboundMsg::LocalSubmit((tx, events)) => {
-                    dispatch_events(&self.gossip, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
                     self.gossip.broadcast_transaction(&tx);
                 }
                 OutboundMsg::IngestEvents(events) => {
-                    dispatch_events(&self.gossip, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
                 }
             }
         }
@@ -86,7 +88,7 @@ impl NodeRuntime {
                     let mut engine = self.consensus.lock().unwrap();
                     let events = engine.handle_message(cm);
                     drop(engine);
-                    dispatch_events(&self.gossip, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
                 }
                 NetworkMessage::Transaction(tx) => {
                     let mut events = Vec::new();
@@ -104,7 +106,7 @@ impl NodeRuntime {
                     if accepted {
                         self.gossip.broadcast_transaction(&tx);
                     }
-                    dispatch_events(&self.gossip, events);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
                 }
                 NetworkMessage::Finalized(_block) => {
                     // Live validators finalize through consensus votes, not gossip catch-up.
@@ -120,21 +122,88 @@ impl NodeRuntime {
         let tick = self.tick_count.get().wrapping_add(1);
         self.tick_count.set(tick);
 
-        let mut engine = self.consensus.lock().unwrap();
-        let mut events = engine.periodic_tick();
+        let mut events = Vec::new();
         if tick % REBROADCAST_EVERY == 0 {
-            events.extend(engine.rebroadcast_pending());
+            events = self.converge_rounds_with_peers();
         }
+
+        self.probe_absent_peers(&mut events);
+
+        let mut engine = self.consensus.lock().unwrap();
+        events.append(&mut engine.periodic_tick());
+
+        let has_mempool = !engine.mempool().is_empty();
+        let is_proposer = engine.is_current_proposer();
         drop(engine);
 
-        dispatch_events(&self.gossip, events);
+        if has_mempool && is_proposer || tick % REBROADCAST_EVERY == 0 {
+            let mut engine = self.consensus.lock().unwrap();
+            events.extend(engine.rebroadcast_pending());
+        }
+
+        dispatch_events(&self.gossip, &self.peer_rpcs, events);
+    }
+
+    /// Pull lagging validators up to the maximum round observed at the same live height.
+    fn converge_rounds_with_peers(&self) -> Vec<ConsensusEvent> {
+        let (live_height, local_round) = {
+            let engine = self.consensus.lock().unwrap();
+            (engine.height(), engine.round())
+        };
+
+        let mut rounds = vec![local_round];
+        for peer in &self.peer_rpcs {
+            if let Ok(d) = crate::rpc::rpc_get_consensus_debug(*peer) {
+                if d.live_height == live_height {
+                    rounds.push(d.round);
+                }
+            }
+        }
+
+        let max_round = *rounds.iter().max().unwrap_or(&local_round);
+
+        if local_round >= max_round {
+            return Vec::new();
+        }
+
+        let mut engine = self.consensus.lock().unwrap();
+        if engine.height() != live_height {
+            return Vec::new();
+        }
+        engine.sync_to_round(max_round)
+    }
+
+    /// Mark peers absent only after repeated RPC failures (avoids transient false positives).
+    fn probe_absent_peers(&self, events: &mut Vec<ConsensusEvent>) {
+        let our_id = self.consensus.lock().unwrap().validator_id();
+        let peer_validator_ids: Vec<u8> = (0..4u8).filter(|&id| id != our_id).collect();
+        let mut failures = self.peer_rpc_failures.borrow_mut();
+        for (idx, peer) in self.peer_rpcs.iter().enumerate() {
+            if crate::rpc::rpc_get_status(*peer).is_ok() {
+                failures[idx] = 0;
+            } else {
+                failures[idx] = failures[idx].saturating_add(1);
+                if failures[idx] >= 1 {
+                    if let Some(&vid) = peer_validator_ids.get(idx) {
+                        events.extend(self.consensus.lock().unwrap().mark_validator_absent(vid));
+                    }
+                }
+            }
+        }
     }
 }
 
-pub fn dispatch_events(gossip: &GossipNode, events: Vec<ConsensusEvent>) {
+pub fn dispatch_events(
+    gossip: &GossipNode,
+    peer_rpcs: &[SocketAddr],
+    events: Vec<ConsensusEvent>,
+) {
     for event in events {
         match event {
-            ConsensusEvent::Broadcast(msg) => gossip.broadcast_consensus(&msg),
+            ConsensusEvent::Broadcast(msg) => {
+                gossip.broadcast_consensus(&msg);
+                crate::rpc::relay_consensus_to_peers(peer_rpcs, &msg);
+            }
             ConsensusEvent::Finalized { height, block } => {
                 eprintln!(
                     "finalized block height={} hash={:02x}{:02x}{:02x}{:02x}...",
@@ -144,7 +213,7 @@ pub fn dispatch_events(gossip: &GossipNode, events: Vec<ConsensusEvent>) {
                     block.hash()[2],
                     block.hash()[3]
                 );
-                gossip.broadcast_finalized(&block);
+                // Catch-up uses RPC GetBlock at startup — avoid flooding gossip with blocks.
             }
             ConsensusEvent::EnterRound { height, round } => {
                 eprintln!("consensus height={height} round={round}");

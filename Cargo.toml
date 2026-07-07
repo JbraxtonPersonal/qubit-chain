@@ -18,6 +18,9 @@ repository = "https://github.com/Qubit/qubit-chain"
 ml-dsa = { version = "0.1", features = ["getrandom"] }
 ml-kem = { version = "0.3", features = ["getrandom", "alloc"] }
 sha3 = "0.10"
+sha2 = "0.10"
+hkdf = "0.12"
+chacha20poly1305 = "0.10"
 qubit-crypto = { path = "crates/qubit-crypto" }
 qubit-core = { path = "crates/qubit-core" }
 qubit-consensus = { path = "crates/qubit-consensus" }

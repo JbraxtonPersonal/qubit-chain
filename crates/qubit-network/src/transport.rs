@@ -9,6 +9,8 @@ use std::net::SocketAddr;
 pub enum TransportError {
     Io(io::Error),
     Decode(String),
+    Handshake(String),
+    Crypto(String),
 }
 
 impl From<io::Error> for TransportError {

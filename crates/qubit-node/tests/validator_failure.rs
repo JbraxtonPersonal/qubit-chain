@@ -12,7 +12,9 @@ use qubit_core::account::Address;
 use qubit_core::dev_keypair;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
 use qubit_core::transaction::{SignedTransaction, Transaction};
-use qubit_node::rpc::{rpc_get_account, rpc_get_balance, rpc_get_status, rpc_submit_tx};
+use qubit_node::rpc::{
+    rpc_get_account, rpc_get_balance, rpc_get_consensus_debug, rpc_get_status, rpc_submit_tx,
+};
 
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -80,6 +82,14 @@ fn wait_until<F>(desc: &str, mut condition: F, timeout: Duration)
 where
     F: FnMut() -> bool,
 {
+    wait_until_with_diag(desc, timeout, |_| {}, condition);
+}
+
+fn wait_until_with_diag<F, D>(desc: &str, timeout: Duration, mut on_poll: D, mut condition: F)
+where
+    F: FnMut() -> bool,
+    D: FnMut(f64),
+{
     let start = Instant::now();
     let mut last_log = Instant::now();
     while start.elapsed() < timeout {
@@ -87,13 +97,124 @@ where
             eprintln!("OK: {desc}");
             return;
         }
-        if last_log.elapsed() >= Duration::from_secs(10) {
+        if last_log.elapsed() >= Duration::from_secs(5) {
             eprintln!("  still waiting: {desc} ({:.0}s)", start.elapsed().as_secs_f64());
+            on_poll(start.elapsed().as_secs_f64());
             last_log = Instant::now();
         }
         thread::sleep(Duration::from_millis(500));
     }
+    on_poll(timeout.as_secs_f64());
     panic!("timed out waiting for: {desc} after {:?}", timeout);
+}
+
+fn step_name(step: u8) -> &'static str {
+    match step {
+        0 => "Propose",
+        1 => "Prevote",
+        2 => "Precommit",
+        3 => "Commit",
+        _ => "?",
+    }
+}
+
+fn diagnose_phase2(d: &qubit_node::rpc::ConsensusDebugView, id: u8) -> String {
+    let mut issues: Vec<String> = Vec::new();
+    if d.absent_count == 0 {
+        issues.push("v3 not marked absent".into());
+    }
+    if !d.has_proposal && d.step >= 1 {
+        issues.push("no local proposal".into());
+    }
+    if d.mempool_len > 0 && d.has_proposal && d.proposal_txs == 0 {
+        issues.push("proposal missing mempool txs".into());
+    }
+    if d.precommit_count < d.quorum as u32 && d.step >= 2 {
+        issues.push(format!(
+            "missing precommits (have {} need {})",
+            d.precommit_count, d.quorum
+        ));
+    }
+    if d.block_precommits >= d.quorum as u32 && !d.has_proposal {
+        issues.push("BLOCK PRECOMMIT QUORUM but no proposal (cannot finalize)".into());
+    }
+    if d.block_precommits >= d.quorum as u32 && d.has_proposal && d.proposal_txs == 0 {
+        issues.push("block precommit quorum on empty proposal".into());
+    }
+    if d.nil_precommits >= d.quorum as u32 && d.block_precommits > 0 {
+        issues.push("split precommits (nil + block)".into());
+    }
+    if d.block_prevotes > 0 && d.nil_prevotes > 0 && d.block_prevotes < d.quorum as u32 {
+        issues.push("split prevotes (block + nil)".into());
+    }
+    if id != d.expected_proposer && d.step == 0 && d.mempool_len > 0 {
+        issues.push("waiting on proposer".into());
+    }
+    if issues.is_empty() {
+        format!("v{id}: no obvious stall signature")
+    } else {
+        format!("v{id}: {}", issues.join("; "))
+    }
+}
+
+fn snapshot_survivors(label: &str, addr0: Address, addr1: Address) {
+    eprintln!("\n--- {label} ---");
+    let mut roots = Vec::new();
+    let mut views = Vec::new();
+    for id in 0..3u8 {
+        let (fin_h, root) = rpc_get_status(rpc(id)).unwrap_or((0, [0u8; 32]));
+        roots.push(root);
+        let b0 = rpc_get_balance(rpc(id), addr0).unwrap_or(0);
+        let b1 = rpc_get_balance(rpc(id), addr1).unwrap_or(0);
+        let (_, nonce) = rpc_get_account(rpc(id), addr0).unwrap_or((0, 0));
+        let dbg = rpc_get_consensus_debug(rpc(id)).ok();
+        if let Some(d) = dbg {
+            views.push((id, d));
+            eprintln!(
+                "  v{id}: fin={fin_h} live={} round={} step={}({}) proposer=v{} absent={} quorum={}",
+                d.live_height,
+                d.round,
+                d.step,
+                step_name(d.step),
+                d.expected_proposer,
+                d.absent_count,
+                d.quorum,
+            );
+            eprintln!(
+                "        mempool={} proposal={} prop_txs={} prevotes={}/{} nil_pv={} precommits={}/{} nil_pc={}",
+                d.mempool_len,
+                d.has_proposal,
+                d.proposal_txs,
+                d.block_prevotes,
+                d.prevote_count,
+                d.nil_prevotes,
+                d.block_precommits,
+                d.precommit_count,
+                d.nil_precommits,
+            );
+            eprintln!("        bal0={b0} bal1={b1} nonce={nonce} root={:02x}{:02x}{:02x}{:02x}", root[0], root[1], root[2], root[3]);
+            eprintln!("        >> {}", diagnose_phase2(&d, id));
+        } else {
+            eprintln!("  v{id}: RPC debug unavailable");
+        }
+    }
+    let roots_match = roots.windows(2).all(|w| w[0] == w[1]);
+    eprintln!(
+        "  state_roots_match={roots_match} heights={:?}",
+        (0..3u8)
+            .filter_map(|id| rpc_get_status(rpc(id)).ok().map(|(h, _)| h))
+            .collect::<Vec<_>>()
+    );
+    if views.len() == 3 {
+        let rounds: Vec<_> = views.iter().map(|(_, d)| d.round).collect();
+        let steps: Vec<_> = views.iter().map(|(_, d)| d.step).collect();
+        if rounds[0] != rounds[1] || rounds[1] != rounds[2] {
+            eprintln!("  ** ROUND DESYNC: {rounds:?}");
+        }
+        if steps[0] != steps[1] || steps[1] != steps[2] {
+            eprintln!("  ** STEP DESYNC: {:?} (names: {:?})", steps, steps.iter().map(|s| step_name(*s)).collect::<Vec<_>>());
+        }
+    }
 }
 
 fn submit_transfer(from_seed: u8, to_seed: u8, value: u64, via_rpc: SocketAddr) {
@@ -194,16 +315,18 @@ fn validator_failure_bft_liveness_and_catchup() {
     submit_transfer(0, 1, 50, rpc(0));
     let bal0_final = bal0_after_tx1 - 50;
     let bal1_final = bal1_after_tx1 + 50;
+    snapshot_survivors("after tx2 submit", addr0, addr1);
 
-    wait_until(
+    wait_until_with_diag(
         "second transfer finalizes on surviving quorum",
+        Duration::from_secs(120),
+        |_| snapshot_survivors("phase2 poll", addr0, addr1),
         || {
             (0..3u8).all(|id| {
                 rpc_get_balance(rpc(id), addr0).ok() == Some(bal0_final)
                     && rpc_get_balance(rpc(id), addr1).ok() == Some(bal1_final)
             })
         },
-        Duration::from_secs(120),
     );
 
     let (_, root0) = rpc_get_status(rpc(0)).unwrap();

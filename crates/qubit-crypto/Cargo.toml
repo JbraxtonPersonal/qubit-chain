@@ -9,6 +9,9 @@ description = "Post-quantum cryptography for qubit-chain (ML-DSA-65, ML-KEM-768,
 ml-dsa.workspace = true
 ml-kem.workspace = true
 sha3.workspace = true
+sha2.workspace = true
+hkdf.workspace = true
+chacha20poly1305.workspace = true
 
 [dev-dependencies]
 rand = "0.8"
