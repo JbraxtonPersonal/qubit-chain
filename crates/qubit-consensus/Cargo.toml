@@ -1,0 +1,9 @@
+[package]
+name = "qubit-consensus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BFT consensus for qubit-chain (4 validators, round-robin proposer)"
+
+[dependencies]
+qubit-core.workspace = true

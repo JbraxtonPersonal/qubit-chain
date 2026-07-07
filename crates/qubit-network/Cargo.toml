@@ -1,0 +1,10 @@
+[package]
+name = "qubit-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TCP gossip transport for qubit-chain"
+
+[dependencies]
+qubit-consensus.workspace = true
+qubit-core.workspace = true

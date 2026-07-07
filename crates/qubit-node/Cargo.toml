@@ -1,0 +1,20 @@
+[package]
+name = "qubit-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "qubit-chain full node binary"
+
+[lib]
+name = "qubit_node"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qubit-node"
+path = "src/main.rs"
+
+[dependencies]
+qubit-consensus.workspace = true
+qubit-core.workspace = true
+qubit-crypto.workspace = true
+qubit-network.workspace = true

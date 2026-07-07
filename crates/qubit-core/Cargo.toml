@@ -1,0 +1,9 @@
+[package]
+name = "qubit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core types, account model, transactions, and state machine for qubit-chain"
+
+[dependencies]
+qubit-crypto.workspace = true
