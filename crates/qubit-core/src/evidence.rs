@@ -1,0 +1,139 @@
+//! Slashing evidence carried in blocks and applied deterministically at block processing time.
+
+use qubit_crypto::hash256;
+
+use crate::codec::{Decode, Encode};
+use crate::consensus_signing::verify_signed_vote;
+use crate::consensus_vote::{SignedVote, VoteType};
+use crate::error::CoreError;
+use crate::validator::{is_valid_validator, ValidatorId};
+
+/// Phase-1 cap on evidence items per block to bound block growth from spam.
+///
+/// Reasoning: with 4 validators, one equivocation per validator per height/round
+/// is the practical upper bound for meaningful evidence in a single block.
+pub const MAX_EVIDENCE_PER_BLOCK: usize = 4;
+
+/// Two conflicting signed votes from the same validator at the same height/round.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EquivocationEvidence {
+    pub vote_a: SignedVote,
+    pub vote_b: SignedVote,
+}
+
+impl EquivocationEvidence {
+    /// Stable identity for replay protection.
+    pub fn evidence_hash(&self) -> [u8; 32] {
+        let mut buf = Vec::new();
+        self.encode(&mut buf);
+        hash256(&buf)
+    }
+
+    /// Independent verification: both signatures valid and votes truly conflict.
+    pub fn verify(&self) -> Result<(), CoreError> {
+        if !verify_signed_vote(&self.vote_a.vote, &self.vote_a.signature) {
+            return Err(CoreError::InvalidEvidence(
+                "equivocation vote_a signature invalid".into(),
+            ));
+        }
+        if !verify_signed_vote(&self.vote_b.vote, &self.vote_b.signature) {
+            return Err(CoreError::InvalidEvidence(
+                "equivocation vote_b signature invalid".into(),
+            ));
+        }
+
+        let a = &self.vote_a.vote;
+        let b = &self.vote_b.vote;
+        if a.validator != b.validator {
+            return Err(CoreError::InvalidEvidence(
+                "equivocation votes must be from same validator".into(),
+            ));
+        }
+        if !is_valid_validator(a.validator) {
+            return Err(CoreError::InvalidValidator { id: a.validator });
+        }
+        if a.vote_type != b.vote_type {
+            return Err(CoreError::InvalidEvidence(
+                "equivocation votes must be same vote type".into(),
+            ));
+        }
+        if a.height != b.height || a.round != b.round {
+            return Err(CoreError::InvalidEvidence(
+                "equivocation votes must share height and round".into(),
+            ));
+        }
+        if a.block_hash == b.block_hash {
+            return Err(CoreError::InvalidEvidence(
+                "equivocation votes must have different block hashes".into(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub fn validator(&self) -> ValidatorId {
+        self.vote_a.vote.validator
+    }
+
+    pub fn vote_type(&self) -> VoteType {
+        self.vote_a.vote.vote_type
+    }
+}
+
+impl Encode for EquivocationEvidence {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.vote_a.encode(out);
+        self.vote_b.encode(out);
+    }
+}
+
+impl Decode for EquivocationEvidence {
+    fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        let (vote_a, mut off) = SignedVote::decode(buf)?;
+        let (vote_b, n) = SignedVote::decode(&buf[off..])?;
+        off += n;
+        Ok((EquivocationEvidence { vote_a, vote_b }, off))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consensus_signing::vote_signing_bytes;
+    use crate::consensus_vote::Vote;
+    use crate::validator_keys::validator_keypair;
+
+    fn signed(vote: Vote) -> SignedVote {
+        let sig = validator_keypair(vote.validator)
+            .sign(&vote_signing_bytes(&vote))
+            .0;
+        SignedVote {
+            vote,
+            signature: sig,
+        }
+    }
+
+    #[test]
+    fn equivocation_evidence_roundtrip_and_verify() {
+        let vote_a = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: [1u8; 32],
+            validator: 2,
+        };
+        let vote_b = Vote {
+            block_hash: [2u8; 32],
+            ..vote_a
+        };
+        let ev = EquivocationEvidence {
+            vote_a: signed(vote_a),
+            vote_b: signed(vote_b),
+        };
+        let mut buf = Vec::new();
+        ev.encode(&mut buf);
+        let (decoded, _) = EquivocationEvidence::decode(&buf).unwrap();
+        assert_eq!(decoded, ev);
+        assert!(ev.verify().is_ok());
+    }
+}

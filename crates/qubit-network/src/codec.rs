@@ -91,7 +91,7 @@ mod tests {
         let mut block = genesis.clone();
         block.header.height = 1;
         block.header.proposer = 0;
-        let sig = sign_proposal(1, 0, 0, &block.hash(), &validator_keypair(0));
+        let sig = sign_proposal(1, 0, 0, &block.proposal_hash(), &validator_keypair(0));
         let msg = NetworkMessage::Consensus(ConsensusMessage::Proposal(SignedProposal {
             height: 1,
             round: 0,

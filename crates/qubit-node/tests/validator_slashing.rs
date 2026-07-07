@@ -1,0 +1,214 @@
+//! Phase 1 slashing: equivocation slashes the equivocating validator.
+//!
+//! This is an integration test (spawns a local 4-validator testnet).
+//! Run explicitly:
+//!
+//!   cargo test -p qubit-node --release --test validator_slashing -- --ignored --nocapture
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use qubit_consensus::{sign_vote, validator_keypair, ConsensusMessage, SignedVote, Vote, VoteType};
+use qubit_node::rpc::{
+    relay_consensus_to_peers, rpc_get_consensus_debug, rpc_get_status, rpc_get_validator_bond,
+};
+
+const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+fn port_base() -> u16 {
+    25000 + ((std::process::id() % 700) as u16)
+}
+
+fn rpc(id: u8) -> SocketAddr {
+    SocketAddr::new(LOCALHOST, port_base() + 100 + id as u16)
+}
+
+fn gossip_addr(id: u8) -> SocketAddr {
+    SocketAddr::new(LOCALHOST, port_base() + id as u16)
+}
+
+fn peers_except(id: u8) -> String {
+    (0..4u8)
+        .filter(|&p| p != id)
+        .map(|p| gossip_addr(p).to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn spawn_node(id: u8) -> Child {
+    let bin = env!("CARGO_BIN_EXE_qubit-node");
+    Command::new(bin)
+        .args([
+            "--id",
+            &id.to_string(),
+            "--listen",
+            &gossip_addr(id).to_string(),
+            "--rpc",
+            &rpc(id).to_string(),
+            "--peers",
+            &peers_except(id),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("failed to spawn validator {id}: {e}"))
+}
+
+fn cleanup_old_nodes() {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "qubit-node.exe", "/T"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    thread::sleep(Duration::from_secs(1));
+}
+
+fn stop_child(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn wait_rpc_ready(addr: SocketAddr, timeout: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if rpc_get_status(addr).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    panic!("rpc {addr} not ready within {timeout:?}");
+}
+
+fn wait_until<F>(desc: &str, mut condition: F, timeout: Duration)
+where
+    F: FnMut() -> bool,
+{
+    let start = Instant::now();
+    let mut last_log = Instant::now();
+    while start.elapsed() < timeout {
+        if condition() {
+            eprintln!("OK: {desc}");
+            return;
+        }
+        if last_log.elapsed() >= Duration::from_secs(5) {
+            eprintln!("  still waiting: {desc} ({:.0}s)", start.elapsed().as_secs_f64());
+            last_log = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    panic!("timed out waiting for: {desc} after {:?}", timeout);
+}
+
+fn snapshot_bond(label: &str, validator_id: u8, node_ids: &[u8]) {
+    eprintln!("\n--- {label} (validator {validator_id}) ---");
+    for nid in node_ids {
+        let addr = rpc(*nid);
+        let (bonded, active) = rpc_get_validator_bond(addr, validator_id).unwrap();
+        eprintln!("  node v{nid}: bonded={bonded} active={active}");
+    }
+}
+
+#[test]
+#[ignore]
+fn slashing_equivocation_is_detected_and_agreed() {
+    cleanup_old_nodes();
+
+    let mut nodes: Vec<Child> = Vec::new();
+    for id in 0..4u8 {
+        nodes.push(spawn_node(id));
+        wait_rpc_ready(rpc(id), Duration::from_secs(30));
+    }
+
+    // Wait until all nodes have produced at least one finalized height.
+    wait_until(
+        "consensus produces first finalized height",
+        || {
+            let h0 = rpc_get_status(rpc(0)).ok().map(|(h, _)| h).unwrap_or(0);
+            let h1 = rpc_get_status(rpc(1)).ok().map(|(h, _)| h).unwrap_or(0);
+            let h2 = rpc_get_status(rpc(2)).ok().map(|(h, _)| h).unwrap_or(0);
+            let h3 = rpc_get_status(rpc(3)).ok().map(|(h, _)| h).unwrap_or(0);
+            h0 > 0 && h1 == h0 && h2 == h0 && h3 == h0
+        },
+        Duration::from_secs(60),
+    );
+
+    let target = 2u8;
+    let node_ids = [0u8, 1u8, 2u8, 3u8];
+
+    // Determine a height/round that the network is currently on.
+    let (height, round) = loop {
+        let d = rpc_get_consensus_debug(rpc(0)).unwrap();
+        if d.live_height >= 1 {
+            break (d.live_height, d.round);
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
+    eprintln!("equivocation at height={height} round={round}");
+
+    snapshot_bond("before equivocation", target, &node_ids);
+
+    // Craft equivocation evidence: same validator signs prevotes for two
+    // different block hashes at the same height/round.
+    let h_a = [1u8; 32];
+    let h_b = [2u8; 32];
+
+    let vote_a = Vote {
+        vote_type: VoteType::Prevote,
+        height,
+        round,
+        block_hash: h_a,
+        validator: target,
+    };
+    let sig_a = sign_vote(&vote_a, &validator_keypair(target));
+
+    let vote_b = Vote {
+        vote_type: VoteType::Prevote,
+        height,
+        round,
+        block_hash: h_b,
+        validator: target,
+    };
+    let sig_b = sign_vote(&vote_b, &validator_keypair(target));
+
+    let msg_a = ConsensusMessage::Vote(SignedVote {
+        vote: vote_a,
+        signature: sig_a,
+    });
+    let msg_b = ConsensusMessage::Vote(SignedVote {
+        vote: vote_b,
+        signature: sig_b,
+    });
+
+    let all_rpcs: Vec<SocketAddr> = node_ids.iter().map(|&i| rpc(i)).collect();
+
+    relay_consensus_to_peers(&all_rpcs, &msg_a);
+    relay_consensus_to_peers(&all_rpcs, &msg_b);
+
+    wait_until(
+        "equivocating validator bond slashed to 0 across all nodes",
+        || {
+            node_ids.iter().all(|&nid| {
+                let (bonded, active) = rpc_get_validator_bond(rpc(nid), target).unwrap();
+                bonded == 0 && !active
+            })
+        },
+        Duration::from_secs(90),
+    );
+
+    snapshot_bond("after equivocation", target, &node_ids);
+
+    // Extra agreement check: state roots should match for all validators.
+    let roots: Vec<[u8; 32]> = node_ids
+        .iter()
+        .map(|&nid| rpc_get_status(rpc(nid)).unwrap().1)
+        .collect();
+    assert!(roots.iter().all(|r| r == &roots[0]));
+
+    for child in nodes {
+        stop_child(child);
+    }
+    cleanup_old_nodes();
+}
+

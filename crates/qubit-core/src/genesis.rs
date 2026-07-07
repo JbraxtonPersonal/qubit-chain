@@ -3,6 +3,7 @@ use qubit_crypto::DsaKeypair;
 use crate::account::{Account, Address};
 use crate::block::{Block, BlockHeader};
 use crate::state::StateMachine;
+use crate::validator::{ValidatorId, DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
 
 pub const DEV_ACCOUNT_COUNT: usize = 8;
 pub const DEV_GENESIS_BALANCE: u64 = 1_000_000;
@@ -15,6 +16,15 @@ pub fn dev_keypair(index: u8) -> DsaKeypair {
 /// Dev genesis state: 8 accounts (seeds 0..7) each with 1_000_000 balance.
 pub fn dev_genesis() -> (StateMachine, Block) {
     let mut state = StateMachine::new();
+
+    // Test-only devnet placeholder bonds for validators 0..3.
+    //
+    // IMPORTANT: placeholder values for Phase 1 slashing tests only.
+    // Do not confuse with real tokenomics decisions from Phase 4.
+    for vid in 0..VALIDATOR_COUNT {
+        let _ = state.set_validator_bonded_stake(vid as ValidatorId, DEV_TESTNET_BOND_AMOUNT);
+    }
+
     for i in 0..DEV_ACCOUNT_COUNT as u8 {
         let kp = dev_keypair(i);
         let addr = Address::from_public_key(&kp.public.0);
@@ -31,6 +41,9 @@ pub fn dev_genesis() -> (StateMachine, Block) {
             timestamp: 1,
         },
         transactions: Vec::new(),
+        evidence: Vec::new(),
+        commit_participants: 0,
+        commit_precommits: Vec::new(),
     };
 
     (state, block)

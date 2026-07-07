@@ -29,6 +29,8 @@ enum RpcRequest {
     SubmitTx(SignedTransaction),
     GetStatus,
     GetBlock(u64),
+    GetValidatorBond(u8),
+    GetHaltStatus,
     /// Ingest a transaction from a peer validator (no re-relay).
     PushTx(SignedTransaction),
     /// Live consensus view (integration diagnostics).
@@ -57,6 +59,11 @@ impl Encode for RpcRequest {
                 out.push(4);
                 height.encode(out);
             }
+            RpcRequest::GetValidatorBond(id) => {
+                out.push(8);
+                id.encode(out);
+            }
+            RpcRequest::GetHaltStatus => out.push(9),
             RpcRequest::PushTx(tx) => {
                 out.push(5);
                 tx.encode(out);
@@ -105,6 +112,11 @@ impl Decode for RpcRequest {
                 let (msg, n) = ConsensusMessage::decode(&buf[off..])?;
                 Ok((RpcRequest::PushConsensus(msg), off + n))
             }
+            8 => {
+                let (id, n) = u8::decode(&buf[off..])?;
+                Ok((RpcRequest::GetValidatorBond(id), off + n))
+            }
+            9 => Ok((RpcRequest::GetHaltStatus, 1)),
             _ => Err(CoreError::InvalidEncoding),
         }
     }
@@ -118,6 +130,12 @@ enum RpcResponse {
     Status { finalized_height: u64, state_root: [u8; 32] },
     Block(Block),
     BlockNotFound,
+    ValidatorBond { bonded: u64, active: bool },
+    HaltStatus {
+        halted_insufficient_validators: bool,
+        active_count: u8,
+        min_active_floor: u8,
+    },
     ConsensusDebug {
         live_height: u64,
         round: u32,
@@ -133,6 +151,9 @@ enum RpcResponse {
         block_precommits: u32,
         nil_precommits: u32,
         absent_count: u8,
+        active_count: u8,
+        min_active_floor: u8,
+        halted_insufficient_validators: bool,
         quorum: u8,
         expected_proposer: u8,
     },
@@ -170,6 +191,21 @@ impl Encode for RpcResponse {
                 block.encode(out);
             }
             RpcResponse::BlockNotFound => out.push(6),
+            RpcResponse::ValidatorBond { bonded, active } => {
+                out.push(8);
+                bonded.encode(out);
+                (*active as u8).encode(out);
+            }
+            RpcResponse::HaltStatus {
+                halted_insufficient_validators,
+                active_count,
+                min_active_floor,
+            } => {
+                out.push(9);
+                (*halted_insufficient_validators as u8).encode(out);
+                active_count.encode(out);
+                min_active_floor.encode(out);
+            }
             RpcResponse::ConsensusDebug {
                 live_height,
                 round,
@@ -185,6 +221,9 @@ impl Encode for RpcResponse {
                 block_precommits,
                 nil_precommits,
                 absent_count,
+                active_count,
+                min_active_floor,
+                halted_insufficient_validators,
                 quorum,
                 expected_proposer,
             } => {
@@ -203,6 +242,9 @@ impl Encode for RpcResponse {
                 block_precommits.encode(out);
                 nil_precommits.encode(out);
                 absent_count.encode(out);
+                active_count.encode(out);
+                min_active_floor.encode(out);
+                (*halted_insufficient_validators as u8).encode(out);
                 quorum.encode(out);
                 expected_proposer.encode(out);
             }
@@ -347,6 +389,24 @@ fn handle_client(
                 None => RpcResponse::BlockNotFound,
             }
         }
+        RpcRequest::GetValidatorBond(id) => {
+            let engine = consensus.lock().unwrap();
+            let bonded = engine
+                .state()
+                .validator_bonded_stake(id)
+                .unwrap_or(0);
+            let active = engine.state().validator_active(id).unwrap_or(false);
+            RpcResponse::ValidatorBond { bonded, active }
+        }
+        RpcRequest::GetHaltStatus => {
+            let engine = consensus.lock().unwrap();
+            let d = engine.debug_view();
+            RpcResponse::HaltStatus {
+                halted_insufficient_validators: d.halted_insufficient_validators,
+                active_count: d.active_count,
+                min_active_floor: d.min_active_floor,
+            }
+        }
         RpcRequest::GetConsensusDebug => {
             let engine = consensus.lock().unwrap();
             let d = engine.debug_view();
@@ -371,6 +431,9 @@ fn handle_client(
                 block_precommits: d.block_precommits,
                 nil_precommits: d.nil_precommits,
                 absent_count: d.absent_count,
+                active_count: d.active_count,
+                min_active_floor: d.min_active_floor,
+                halted_insufficient_validators: d.halted_insufficient_validators,
                 quorum: d.quorum,
                 expected_proposer: d.expected_proposer,
             }
@@ -562,6 +625,22 @@ pub fn rpc_get_status(rpc: SocketAddr) -> Result<(u64, [u8; 32]), String> {
     }
 }
 
+pub fn rpc_get_validator_bond(
+    rpc: SocketAddr,
+    id: u8,
+) -> Result<(u64, bool), String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetValidatorBond(id))?;
+    match resp.first() {
+        Some(8) => {
+            let (bonded, off) = u64::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (active, _) = u8::decode(&resp[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
+            Ok((bonded, active != 0))
+        }
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
 pub fn rpc_get_block(rpc: SocketAddr, height: u64) -> Result<Option<Block>, String> {
     let resp = rpc_call(rpc, &RpcRequest::GetBlock(height))?;
     match resp.first() {
@@ -591,8 +670,18 @@ pub struct ConsensusDebugView {
     pub block_precommits: u32,
     pub nil_precommits: u32,
     pub absent_count: u8,
+    pub active_count: u8,
+    pub min_active_floor: u8,
+    pub halted_insufficient_validators: bool,
     pub quorum: u8,
     pub expected_proposer: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HaltStatusView {
+    pub halted_insufficient_validators: bool,
+    pub active_count: u8,
+    pub min_active_floor: u8,
 }
 
 pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, String> {
@@ -637,6 +726,14 @@ pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, St
             off += n;
             let (absent_count, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
+            let (active_count, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (min_active_floor, n) =
+                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (halted_insufficient_validators, n) =
+                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
             let (quorum, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (expected_proposer, _) =
@@ -656,8 +753,31 @@ pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, St
                 block_precommits,
                 nil_precommits,
                 absent_count,
+                active_count,
+                min_active_floor,
+                halted_insufficient_validators: halted_insufficient_validators != 0,
                 quorum,
                 expected_proposer,
+            })
+        }
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
+pub fn rpc_get_halt_status(rpc: SocketAddr) -> Result<HaltStatusView, String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetHaltStatus)?;
+    match resp.first() {
+        Some(9) => {
+            let (halted, off) = u8::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (active_count, off2) =
+                u8::decode(&resp[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (min_active_floor, _) = u8::decode(&resp[1 + off + off2..])
+                .map_err(|e| format!("decode: {e:?}"))?;
+            Ok(HaltStatusView {
+                halted_insufficient_validators: halted != 0,
+                active_count,
+                min_active_floor,
             })
         }
         Some(2) => Err(decode_error(&resp)),

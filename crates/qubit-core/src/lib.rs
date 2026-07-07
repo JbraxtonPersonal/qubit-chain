@@ -3,15 +3,29 @@
 pub mod account;
 pub mod block;
 pub mod codec;
+pub mod consensus_signing;
+pub mod consensus_vote;
 pub mod error;
+pub mod evidence;
 pub mod genesis;
 pub mod state;
 pub mod transaction;
+pub mod validator;
+pub mod validator_keys;
 
 pub use account::{Account, AccountId, Address, ADDRESS_LEN};
 pub use block::{Block, BlockHeader, GenesisConfig};
 pub use codec::{Decode, Encode};
+pub use consensus_signing::{verify_signed_vote, vote_signing_bytes};
+pub use consensus_vote::{SignedVote, Vote, VoteType};
 pub use error::CoreError;
+pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 pub use genesis::{dev_genesis, dev_keypair, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE};
 pub use state::StateMachine;
 pub use transaction::{SignedTransaction, Transaction};
+pub use validator::{ValidatorId, VALIDATOR_COUNT};
+pub use validator::{
+    DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_BOND_AMOUNT, DEV_TESTNET_MIN_ACTIVE_STAKE,
+    DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
+};
+pub use validator_keys::{validator_keypair, validator_public_key};

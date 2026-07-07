@@ -13,6 +13,7 @@ use crate::rpc::OutboundMsg;
 const TICK_INTERVAL: Duration = Duration::from_secs(2);
 const LOOP_IDLE: Duration = Duration::from_millis(50);
 const REBROADCAST_EVERY: u32 = 4;
+const ABSENCE_FAILURE_THRESHOLD: u8 = 3;
 
 pub struct NodeRuntime {
     pub gossip: GossipNode,
@@ -108,9 +109,11 @@ impl NodeRuntime {
                     }
                     dispatch_events(&self.gossip, &self.peer_rpcs, events);
                 }
-                NetworkMessage::Finalized(_block) => {
-                    // Live validators finalize through consensus votes, not gossip catch-up.
-                    // Restarted nodes catch up via sync_from_peer_rpcs() at startup.
+                NetworkMessage::Finalized(block) => {
+                    let mut engine = self.consensus.lock().unwrap();
+                    let events = engine.try_apply_gossip_finalized(block);
+                    drop(engine);
+                    dispatch_events(&self.gossip, &self.peer_rpcs, events);
                 }
                 NetworkMessage::Ping => self.gossip.broadcast(&NetworkMessage::Pong),
                 NetworkMessage::Pong => {}
@@ -122,9 +125,10 @@ impl NodeRuntime {
         let tick = self.tick_count.get().wrapping_add(1);
         self.tick_count.set(tick);
 
-        let mut events = Vec::new();
+        let mut events = crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs);
+
         if tick % REBROADCAST_EVERY == 0 {
-            events = self.converge_rounds_with_peers();
+            events.extend(self.converge_rounds_with_peers());
         }
 
         self.probe_absent_peers(&mut events);
@@ -181,9 +185,12 @@ impl NodeRuntime {
         for (idx, peer) in self.peer_rpcs.iter().enumerate() {
             if crate::rpc::rpc_get_status(*peer).is_ok() {
                 failures[idx] = 0;
+                if let Some(&vid) = peer_validator_ids.get(idx) {
+                    events.extend(self.consensus.lock().unwrap().mark_validator_present(vid));
+                }
             } else {
                 failures[idx] = failures[idx].saturating_add(1);
-                if failures[idx] >= 1 {
+                if failures[idx] >= ABSENCE_FAILURE_THRESHOLD {
                     if let Some(&vid) = peer_validator_ids.get(idx) {
                         events.extend(self.consensus.lock().unwrap().mark_validator_absent(vid));
                     }
@@ -213,7 +220,7 @@ pub fn dispatch_events(
                     block.hash()[2],
                     block.hash()[3]
                 );
-                // Catch-up uses RPC GetBlock at startup — avoid flooding gossip with blocks.
+                gossip.broadcast_finalized(&block);
             }
             ConsensusEvent::EnterRound { height, round } => {
                 eprintln!("consensus height={height} round={round}");

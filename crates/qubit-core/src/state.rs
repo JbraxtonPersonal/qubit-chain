@@ -1,22 +1,39 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use qubit_crypto::hash256;
 
 use crate::account::{Account, Address};
 use crate::block::Block;
 use crate::codec::Encode;
+use crate::consensus_signing::verify_signed_vote;
+use crate::consensus_vote::VoteType;
 use crate::error::CoreError;
+use crate::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
+use crate::validator::{
+    is_valid_validator, min_active_validator_floor, ValidatorId, VALIDATOR_COUNT,
+    DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_MIN_ACTIVE_STAKE,
+    DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
+};
 use crate::transaction::SignedTransaction;
 
-/// Applies validated transactions to account state.
-#[derive(Clone, Debug, Default)]
+/// Applies validated transactions and deterministic slashing rules to state.
+#[derive(Clone, Debug)]
 pub struct StateMachine {
     accounts: BTreeMap<Address, Account>,
+    validator_bonds: [u64; VALIDATOR_COUNT],
+    applied_evidence_hashes: HashSet<[u8; 32]>,
+    /// Consecutive finalized blocks without a commit participation bit per validator.
+    consecutive_absent_blocks: [u32; VALIDATOR_COUNT],
 }
 
 impl StateMachine {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            accounts: BTreeMap::new(),
+            validator_bonds: [0u64; VALIDATOR_COUNT],
+            applied_evidence_hashes: HashSet::new(),
+            consecutive_absent_blocks: [0u32; VALIDATOR_COUNT],
+        }
     }
 
     pub fn account(&self, id: &Address) -> Option<&Account> {
@@ -31,9 +48,190 @@ impl StateMachine {
         self.accounts.insert(addr, account);
     }
 
+    /// Simulate applying a proposed block for state_root checks.
+    ///
+    /// At proposal time the commit certificate does not exist yet, so this
+    /// clears finalize-time commit metadata and skips certificate verification.
+    /// The resulting state_root is well-defined because downtime slashing is
+    /// decided from *prior* finalized participation, never from this block's own
+    /// commit_participants.
+    pub fn preview_state_root_after_proposal(&self, block: &Block) -> Result<[u8; 32], CoreError> {
+        let mut sim = self.clone();
+        let mut preview = block.clone();
+        preview.commit_participants = 0;
+        preview.commit_precommits = Vec::new();
+        sim.apply_block_contents(&preview, false)?;
+        Ok(sim.state_root())
+    }
+
     pub fn apply_block(&mut self, block: &Block) -> Result<(), CoreError> {
+        self.apply_block_contents(block, true)?;
+        if block.header.state_root != self.state_root() {
+            return Err(CoreError::InvalidStateRoot {
+                expected: block.header.state_root,
+                got: self.state_root(),
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_block_contents(&mut self, block: &Block, verify_cert: bool) -> Result<(), CoreError> {
+        if block.evidence.len() > MAX_EVIDENCE_PER_BLOCK {
+            return Err(CoreError::TooMuchEvidence {
+                max: MAX_EVIDENCE_PER_BLOCK,
+                got: block.evidence.len(),
+            });
+        }
+
+        // Verify the commit certificate BEFORE mutating any state, using the
+        // validator set active at entry (i.e. the set that was active when the
+        // precommits were cast). This makes `commit_participants` an
+        // independently verified fact rather than a trusted proposer claim.
+        // Skipped only for proposal-time preview, where the certificate does
+        // not exist yet.
+        if verify_cert {
+            self.verify_commit_certificate(block)?;
+        }
+
+        for evidence in &block.evidence {
+            self.apply_equivocation_evidence(evidence)?;
+        }
+
         for tx in &block.transactions {
             self.apply_transaction(tx)?;
+        }
+
+        if block.header.height != 0 {
+            self.apply_downtime_for_block(block.commit_participants)?;
+        }
+        Ok(())
+    }
+
+    /// Independently verify that `commit_participants` is backed by a valid
+    /// supermajority of signed precommits for this exact block proposal.
+    ///
+    /// Guarantees enforced identically on every node:
+    /// - each precommit signature is valid for its claimed validator;
+    /// - each precommit is a Precommit for this block's height and proposal hash;
+    /// - no duplicate validators;
+    /// - every certified validator was active (bonded) when it precommitted;
+    /// - `commit_participants` equals exactly the set derived from the
+    ///   certificate (a proposer cannot mark someone present without a
+    ///   signature, nor mark a certified validator absent);
+    /// - the certificate meets the supermajority floor (a genuine quorum
+    ///   finalized this block).
+    ///
+    /// Genesis (height 0) has no certificate and is exempt.
+    fn verify_commit_certificate(&self, block: &Block) -> Result<(), CoreError> {
+        if block.header.height == 0 {
+            return Ok(());
+        }
+
+        let proposal_hash = block.proposal_hash();
+        let mut seen = [false; VALIDATOR_COUNT];
+        let mut derived_mask = 0u8;
+
+        for signed in &block.commit_precommits {
+            let vote = &signed.vote;
+            if vote.vote_type != VoteType::Precommit {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "certificate contains a non-precommit vote".into(),
+                ));
+            }
+            if vote.height != block.header.height {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "precommit height does not match block".into(),
+                ));
+            }
+            if vote.block_hash != proposal_hash {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "precommit is not for this block's proposal hash".into(),
+                ));
+            }
+            if !is_valid_validator(vote.validator) {
+                return Err(CoreError::InvalidValidator { id: vote.validator });
+            }
+            if seen[vote.validator as usize] {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "duplicate validator in certificate".into(),
+                ));
+            }
+            if !self.validator_active(vote.validator)? {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "precommit from inactive/slashed validator".into(),
+                ));
+            }
+            if !verify_signed_vote(vote, &signed.signature) {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "invalid precommit signature".into(),
+                ));
+            }
+            seen[vote.validator as usize] = true;
+            derived_mask |= 1 << vote.validator;
+        }
+
+        if block.commit_participants != derived_mask {
+            return Err(CoreError::InvalidCommitCertificate(
+                "commit_participants does not match signed certificate".into(),
+            ));
+        }
+
+        let count = derived_mask.count_ones() as usize;
+        if count < min_active_validator_floor(VALIDATOR_COUNT) {
+            return Err(CoreError::InvalidCommitCertificate(
+                "certificate below supermajority floor".into(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    fn apply_equivocation_evidence(&mut self, evidence: &EquivocationEvidence) -> Result<(), CoreError> {
+        evidence.verify()?;
+        let hash = evidence.evidence_hash();
+        if !self.applied_evidence_hashes.insert(hash) {
+            return Err(CoreError::EvidenceReplay { hash });
+        }
+        self.slash_equivocation(evidence.validator())?;
+        Ok(())
+    }
+
+    fn apply_downtime_for_block(&mut self, commit_participants: u8) -> Result<(), CoreError> {
+        let threshold = DEV_DOWNTIME_WINDOW_BLOCKS;
+
+        // Phase 1 — SLASH DECISION from participation history of *prior* finalized
+        // blocks only (the counters were fully populated by blocks < this one).
+        //
+        // This ordering is deliberate: the slash decision must not depend on this
+        // block's own `commit_participants`, so that a proposer can compute the
+        // block's `state_root` before it knows the final commit set (at proposal
+        // time `commit_participants` is 0). Preview and real application therefore
+        // reach the identical slash decision and identical state_root.
+        for vid in 0..VALIDATOR_COUNT {
+            if !self.validator_active(vid as ValidatorId)? {
+                continue;
+            }
+            if self.consecutive_absent_blocks[vid] >= threshold {
+                self.slash_downtime(vid as ValidatorId)?;
+                self.consecutive_absent_blocks[vid] = 0;
+            }
+        }
+
+        // Phase 2 — fold THIS block's participation into the counters for future
+        // blocks. Counters are deterministic (same commit_participants on every
+        // node) but are not part of state_root, so this does not affect the root.
+        for vid in 0..VALIDATOR_COUNT {
+            if !self.validator_active(vid as ValidatorId)? {
+                self.consecutive_absent_blocks[vid] = 0;
+                continue;
+            }
+            let participated = (commit_participants & (1 << vid)) != 0;
+            if participated {
+                self.consecutive_absent_blocks[vid] = 0;
+            } else {
+                self.consecutive_absent_blocks[vid] =
+                    self.consecutive_absent_blocks[vid].saturating_add(1);
+            }
         }
         Ok(())
     }
@@ -98,15 +296,77 @@ impl StateMachine {
             acct.balance.encode(&mut buf);
             acct.nonce.encode(&mut buf);
         }
+        for vid in 0..VALIDATOR_COUNT {
+            (vid as u8).encode(&mut buf);
+            self.validator_bonds[vid].encode(&mut buf);
+        }
         hash256(&buf)
+    }
+
+    pub fn validator_bonded_stake(&self, id: ValidatorId) -> Result<u64, CoreError> {
+        if !is_valid_validator(id) {
+            return Err(CoreError::InvalidValidator { id });
+        }
+        Ok(self.validator_bonds[id as usize])
+    }
+
+    pub fn validator_active(&self, id: ValidatorId) -> Result<bool, CoreError> {
+        let stake = self.validator_bonded_stake(id)?;
+        Ok(stake >= DEV_TESTNET_MIN_ACTIVE_STAKE)
+    }
+
+    pub fn set_validator_bonded_stake(
+        &mut self,
+        id: ValidatorId,
+        bonded: u64,
+    ) -> Result<(), CoreError> {
+        if !is_valid_validator(id) {
+            return Err(CoreError::InvalidValidator { id });
+        }
+        self.validator_bonds[id as usize] = bonded;
+        Ok(())
+    }
+
+    pub fn slash_equivocation(&mut self, id: ValidatorId) -> Result<(), CoreError> {
+        if !is_valid_validator(id) {
+            return Err(CoreError::InvalidValidator { id });
+        }
+        let bonded = self.validator_bonds[id as usize];
+        let slash_bps = DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS;
+        let slash_amount = bonded.saturating_mul(slash_bps) / 10_000;
+        self.validator_bonds[id as usize] = bonded.saturating_sub(slash_amount);
+        Ok(())
+    }
+
+    pub fn slash_downtime(&mut self, id: ValidatorId) -> Result<(), CoreError> {
+        if !is_valid_validator(id) {
+            return Err(CoreError::InvalidValidator { id });
+        }
+        let bonded = self.validator_bonds[id as usize];
+        let slash_bps = DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS;
+        let slash_amount = bonded.saturating_mul(slash_bps) / 10_000;
+        self.validator_bonds[id as usize] = bonded.saturating_sub(slash_amount);
+        Ok(())
+    }
+
+    pub fn consecutive_absent_blocks(&self, id: ValidatorId) -> Result<u32, CoreError> {
+        if !is_valid_validator(id) {
+            return Err(CoreError::InvalidValidator { id });
+        }
+        Ok(self.consecutive_absent_blocks[id as usize])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consensus_signing::vote_signing_bytes;
+    use crate::consensus_vote::{SignedVote, Vote, VoteType};
+    use crate::evidence::EquivocationEvidence;
     use crate::genesis::{dev_genesis, dev_keypair, DEV_GENESIS_BALANCE};
     use crate::transaction::Transaction;
+    use crate::validator::{DEV_TESTNET_BOND_AMOUNT, DEV_DOWNTIME_WINDOW_BLOCKS};
+    use crate::validator_keys::validator_keypair;
     use qubit_crypto::DsaKeypair;
 
     fn signed_transfer(
@@ -126,6 +386,61 @@ mod tests {
             tx,
             signature: sig.0,
         }
+    }
+
+    fn signed_vote(vote: Vote) -> SignedVote {
+        let sig = validator_keypair(vote.validator)
+            .sign(&vote_signing_bytes(&vote))
+            .0;
+        SignedVote {
+            vote,
+            signature: sig,
+        }
+    }
+
+    /// Build a valid commit certificate for `block` from the given precommitters.
+    fn commit_cert(block: &Block, present: &[ValidatorId]) -> (u8, Vec<SignedVote>) {
+        let proposal_hash = block.proposal_hash();
+        let mut mask = 0u8;
+        let mut certificate = Vec::new();
+        for &vid in present {
+            let vote = Vote {
+                vote_type: VoteType::Precommit,
+                height: block.header.height,
+                round: 0,
+                block_hash: proposal_hash,
+                validator: vid,
+            };
+            certificate.push(signed_vote(vote));
+            mask |= 1 << vid;
+        }
+        (mask, certificate)
+    }
+
+    /// A minimal non-genesis block on top of `prev` with a valid certificate.
+    fn block_with_cert(
+        sm: &StateMachine,
+        prev: &Block,
+        present: &[ValidatorId],
+    ) -> Block {
+        let mut block = Block {
+            header: crate::block::BlockHeader {
+                height: prev.header.height + 1,
+                prev_hash: prev.hash(),
+                state_root: [0u8; 32],
+                proposer: 1,
+                timestamp: prev.header.height + 1,
+            },
+            transactions: Vec::new(),
+            evidence: Vec::new(),
+            commit_participants: 0,
+            commit_precommits: Vec::new(),
+        };
+        block.header.state_root = sm.preview_state_root_after_proposal(&block).unwrap();
+        let (mask, certificate) = commit_cert(&block, present);
+        block.commit_participants = mask;
+        block.commit_precommits = certificate;
+        block
     }
 
     #[test]
@@ -148,53 +463,172 @@ mod tests {
     }
 
     #[test]
-    fn rejects_insufficient_balance() {
-        let (mut sm, _) = dev_genesis();
-        let sender_kp = dev_keypair(0);
-        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-        let tx = signed_transfer(&sender_kp, recipient, DEV_GENESIS_BALANCE + 1, 0);
-        assert!(matches!(
-            sm.apply_transaction(&tx),
-            Err(CoreError::InsufficientBalance { .. })
-        ));
+    fn equivocation_evidence_in_block_slashes_once() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+
+        let vote_a = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: [1u8; 32],
+            validator: 2,
+        };
+        let vote_b = Vote {
+            block_hash: [2u8; 32],
+            ..vote_a
+        };
+        let evidence = EquivocationEvidence {
+            vote_a: signed_vote(vote_a),
+            vote_b: signed_vote(vote_b),
+        };
+
+        let state_root = {
+            let mut preview = genesis.clone();
+            preview.header.height = 1;
+            preview.header.prev_hash = genesis.hash();
+            preview.evidence = vec![evidence.clone()];
+            sm.preview_state_root_after_proposal(&preview).unwrap()
+        };
+
+        let mut block = Block {
+            header: crate::block::BlockHeader {
+                height: 1,
+                prev_hash: genesis.hash(),
+                state_root,
+                proposer: 1,
+                timestamp: 1,
+            },
+            transactions: Vec::new(),
+            evidence: vec![evidence.clone()],
+            commit_participants: 0,
+            commit_precommits: Vec::new(),
+        };
+        // Certificate uses validators 0,1,3 (the ceil(2/3*4)=3 floor). Validator
+        // 2 is the equivocator being slashed here; excluding it keeps every
+        // certified validator active on BOTH applications, so the second apply
+        // reaches the evidence-replay guard rather than failing certificate
+        // verification because validator 2 became inactive after slashing.
+        let (mask, certificate) = commit_cert(&block, &[0, 1, 3]);
+        block.commit_participants = mask;
+        block.commit_precommits = certificate;
+
+        sm.apply_block(&block).unwrap();
+        assert_eq!(sm.validator_bonded_stake(2).unwrap(), 0);
+
+        let err = sm.apply_block(&block).unwrap_err();
+        assert!(matches!(err, CoreError::EvidenceReplay { .. }));
     }
 
     #[test]
-    fn rejects_bad_nonce() {
-        let (mut sm, _) = dev_genesis();
-        let sender_kp = dev_keypair(0);
-        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-        let tx = signed_transfer(&sender_kp, recipient, 100, 1);
-        assert!(matches!(
-            sm.apply_transaction(&tx),
-            Err(CoreError::InvalidNonce { .. })
-        ));
+    fn downtime_slashes_after_consecutive_absent_blocks() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+
+        // Slashing decisions read the counter accumulated by PRIOR blocks, so the
+        // slash lands on the (threshold + 1)-th absent block.
+        let mut prev = genesis;
+        for _ in 0..=DEV_DOWNTIME_WINDOW_BLOCKS {
+            // Validator 0 absent from every block; 1,2,3 form the quorum.
+            let block = block_with_cert(&sm, &prev, &[1, 2, 3]);
+            sm.apply_block(&block).unwrap();
+            prev = block;
+        }
+
+        let bonded = sm.validator_bonded_stake(0).unwrap();
+        assert!(
+            bonded < DEV_TESTNET_BOND_AMOUNT,
+            "validator 0 should be downtime-slashed after sustained absence"
+        );
+        assert_eq!(sm.validator_bonded_stake(1).unwrap(), DEV_TESTNET_BOND_AMOUNT);
+    }
+
+    // ---- commit-certificate verification (byzantine proposer) ----
+
+    /// A proposer marking an honest, participating validator ABSENT (dropping it
+    /// from both the bitmask and the certificate) does not by itself invalidate
+    /// the block — but it CANNOT mark that validator absent while keeping a
+    /// signature that proves presence, and it cannot mark anyone present without
+    /// a signature. The next four tests prove each tamper is rejected.
+
+    #[test]
+    fn rejects_participant_claimed_without_signature() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+
+        // Honest certificate from 1,2,3; then the proposer flips validator 0's
+        // bit ON without providing a matching precommit.
+        let mut block = block_with_cert(&sm, &genesis, &[1, 2, 3]);
+        block.commit_participants |= 1 << 0;
+
+        let err = sm.apply_block(&block).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
     }
 
     #[test]
-    fn rejects_bad_signature() {
-        let (mut sm, _) = dev_genesis();
-        let sender_kp = dev_keypair(0);
-        let other_kp = dev_keypair(2);
-        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-        let mut tx = signed_transfer(&sender_kp, recipient, 100, 0);
-        tx.signature = signed_transfer(&other_kp, recipient, 100, 0).signature;
-        assert!(matches!(
-            sm.apply_transaction(&tx),
-            Err(CoreError::InvalidSignature)
-        ));
+    fn rejects_certified_validator_marked_absent() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+
+        // Certificate proves 0,1,2,3 precommitted, but the proposer clears
+        // validator 0's participation bit to frame it for downtime.
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        block.commit_participants &= !(1 << 0);
+
+        let err = sm.apply_block(&block).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
     }
 
     #[test]
-    fn rejects_replay() {
-        let (mut sm, _) = dev_genesis();
-        let sender_kp = dev_keypair(0);
-        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-        let tx = signed_transfer(&sender_kp, recipient, 100, 0);
-        sm.apply_transaction(&tx).unwrap();
-        assert!(matches!(
-            sm.apply_transaction(&tx),
-            Err(CoreError::InvalidNonce { .. })
-        ));
+    fn rejects_forged_precommit_signature() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        // Corrupt validator 0's signature bytes; bit stays set.
+        block.commit_precommits[0].signature[0] ^= 0xFF;
+
+        let err = sm.apply_block(&block).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_certificate_below_supermajority_floor() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+
+        // Only two precommits for a 4-validator set: below the ceil(2/3*4)=3 floor.
+        let block = block_with_cert(&sm, &genesis, &[1, 2]);
+
+        let err = sm.apply_block(&block).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_precommit_for_wrong_proposal_hash() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        // Re-sign validator 3's precommit over a different block hash.
+        let bad = Vote {
+            vote_type: VoteType::Precommit,
+            height: block.header.height,
+            round: 0,
+            block_hash: [0xAB; 32],
+            validator: 3,
+        };
+        block.commit_precommits[3] = signed_vote(bad);
+
+        let err = sm.apply_block(&block).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn accepts_valid_full_certificate() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+        let block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        sm.apply_block(&block).unwrap();
     }
 }

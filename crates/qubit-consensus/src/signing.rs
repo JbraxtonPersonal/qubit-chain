@@ -1,12 +1,12 @@
 use qubit_core::codec::Encode;
+use qubit_core::Vote;
 use qubit_crypto::{DsaKeypair, DSA_SIG_LEN};
 
 use crate::keys;
-use crate::message::{SignedProposal, Vote};
+use crate::message::SignedProposal;
 use crate::validator::ValidatorId;
 
 const PROPOSAL_DOMAIN: &[u8] = b"qubit/proposal/v1";
-const VOTE_DOMAIN: &[u8] = b"qubit/vote/v1";
 
 pub fn proposal_signing_bytes(
     height: u64,
@@ -24,10 +24,7 @@ pub fn proposal_signing_bytes(
 }
 
 pub fn vote_signing_bytes(vote: &Vote) -> Vec<u8> {
-    let mut out = Vec::with_capacity(VOTE_DOMAIN.len() + 64);
-    out.extend_from_slice(VOTE_DOMAIN);
-    vote.encode(&mut out);
-    out
+    qubit_core::consensus_signing::vote_signing_bytes(vote)
 }
 
 pub fn sign_vote(vote: &Vote, keypair: &DsaKeypair) -> [u8; DSA_SIG_LEN] {
@@ -59,7 +56,7 @@ pub fn verify_proposal(signed: &SignedProposal) -> bool {
                 signed.height,
                 signed.round,
                 signed.proposer,
-                &signed.block.hash(),
+                &signed.block.proposal_hash(),
             ),
             &signed.signature,
         )
