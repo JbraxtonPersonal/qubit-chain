@@ -1,121 +1,33 @@
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+//! TCP gossip node with ML-KEM encrypted transport.
+//!
+//! Split by concern to keep any one file small:
+//! - [`connection`] — handshake, framing I/O, reader thread, peer registry.
+//! - [`broadcast`]  — concurrent fan-out with failed-peer pruning.
+//!
+//! This module owns the public [`GossipNode`] API and the accept/dial wiring.
+
+mod broadcast;
+mod connection;
+
+use std::io;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const GOSSIP_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-
 use qubit_consensus::message::ConsensusMessage;
 use qubit_core::transaction::SignedTransaction;
 
-use crate::codec::{decode_frame, encode_frame};
 use crate::identity::{GossipIdentity, PeerInfo};
-use crate::session::{handshake_inbound, handshake_outbound, EncryptedSession};
 use crate::transport::TransportError;
 use crate::NetworkMessage;
 
-struct PeerConnection {
-    stream: TcpStream,
-    session: Arc<Mutex<EncryptedSession>>,
-}
-
-impl PeerConnection {
-    fn peer_validator_id(&self) -> Option<u8> {
-        self.session.lock().ok().map(|s| s.peer_id)
-    }
-}
-
-fn push_peer(store: &Arc<Mutex<Vec<PeerConnection>>>, conn: PeerConnection) {
-    let Some(peer_id) = conn.peer_validator_id() else {
-        return;
-    };
-    if let Ok(mut peers) = store.lock() {
-        if peers
-            .iter()
-            .any(|p| p.peer_validator_id() == Some(peer_id))
-        {
-            return;
-        }
-        peers.push(conn);
-    }
-}
-
-fn read_exact(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
-    let mut off = 0;
-    while off < buf.len() {
-        off += stream.read(&mut buf[off..])?;
-    }
-    Ok(())
-}
-
-fn read_wire_body(stream: &mut TcpStream) -> Result<Vec<u8>, TransportError> {
-    let mut len_buf = [0u8; 4];
-    read_exact(stream, &mut len_buf)?;
-    let len = u32::from_le_bytes(len_buf) as usize;
-    if len > 16 * 1024 * 1024 {
-        return Err(TransportError::Decode("frame too large".into()));
-    }
-    let mut body = vec![0u8; len];
-    read_exact(stream, &mut body)?;
-    Ok(body)
-}
-
-fn decode_encrypted_body(
-    session: &mut EncryptedSession,
-    body: &[u8],
-) -> Result<NetworkMessage, TransportError> {
-    let plaintext = session.decrypt_payload(body)?;
-    decode_frame(&plaintext)
-        .map(|(m, _)| m)
-        .map_err(|e| TransportError::Decode(format!("{e:?}")))
-}
-
-fn write_encrypted_frame(
-    stream: &mut TcpStream,
-    session: &mut EncryptedSession,
-    msg: &NetworkMessage,
-) -> io::Result<()> {
-    let plain = encode_frame(msg);
-    let wire = session.encrypt_frame(&plain);
-    stream.write_all(&wire)?;
-    stream.flush()
-}
-
-fn configure_stream(stream: &TcpStream) -> io::Result<()> {
-    stream.set_nonblocking(false)?;
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(GOSSIP_WRITE_TIMEOUT));
-    Ok(())
-}
-
-fn establish_outbound(
-    mut stream: TcpStream,
-    identity: &GossipIdentity,
-    peer_id: u8,
-) -> Result<PeerConnection, TransportError> {
-    configure_stream(&stream)?;
-    let session = handshake_outbound(&mut stream, identity, peer_id)?;
-    Ok(PeerConnection {
-        stream,
-        session: Arc::new(Mutex::new(session)),
-    })
-}
-
-fn establish_inbound(
-    mut stream: TcpStream,
-    identity: &GossipIdentity,
-) -> Result<PeerConnection, TransportError> {
-    configure_stream(&stream)?;
-    let session = handshake_inbound(&mut stream, identity)?;
-    Ok(PeerConnection {
-        stream,
-        session: Arc::new(Mutex::new(session)),
-    })
-}
+use broadcast::broadcast_to_peers;
+use connection::{
+    establish_inbound, establish_outbound, push_peer, spawn_reader, PeerConnection,
+};
 
 /// TCP gossip node with ML-KEM encrypted transport.
 pub struct GossipNode {
@@ -164,24 +76,22 @@ impl GossipNode {
         thread::spawn(move || {
             while accept_alive.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
-                        match establish_inbound(stream, &accept_identity) {
-                            Ok(conn) => {
-                                spawn_reader(
-                                    conn.stream.try_clone().unwrap(),
-                                    Arc::clone(&conn.session),
-                                    accept_tx.clone(),
-                                );
-                                push_peer(&accept_store, conn);
-                            }
-                            Err(e) => {
-                                eprintln!(
-                                    "gossip handshake failed (inbound v{}): {e:?}",
-                                    accept_identity.validator_id
-                                );
-                            }
+                    Ok((stream, _)) => match establish_inbound(stream, &accept_identity) {
+                        Ok(conn) => {
+                            spawn_reader(
+                                conn.stream.try_clone().unwrap(),
+                                Arc::clone(&conn.session),
+                                accept_tx.clone(),
+                            );
+                            push_peer(&accept_store, conn);
                         }
-                    }
+                        Err(e) => {
+                            eprintln!(
+                                "gossip handshake failed (inbound v{}): {e:?}",
+                                accept_identity.validator_id
+                            );
+                        }
+                    },
                     Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(50));
                     }
@@ -208,27 +118,26 @@ impl GossipNode {
                     if !peer_alive.load(Ordering::SeqCst) {
                         return;
                     }
-                    match TcpStream::connect(peer.addr) {
-                        Ok(stream) => {
-                            match establish_outbound(stream, &identity, peer.validator_id) {
-                                Ok(conn) => {
-                                    spawn_reader(
-                                        conn.stream.try_clone().unwrap(),
-                                        Arc::clone(&conn.session),
-                                        dial_tx.clone(),
-                                    );
-                                    push_peer(&store, conn);
-                                    break;
-                                }
-                                Err(e) => {
-                                    eprintln!(
-                                        "gossip handshake failed (outbound v{} -> v{}): {e:?}",
-                                        identity.validator_id, peer.validator_id
-                                    );
-                                    break;
-                                }
+                    match std::net::TcpStream::connect(peer.addr) {
+                        Ok(stream) => match establish_outbound(stream, &identity, peer.validator_id)
+                        {
+                            Ok(conn) => {
+                                spawn_reader(
+                                    conn.stream.try_clone().unwrap(),
+                                    Arc::clone(&conn.session),
+                                    dial_tx.clone(),
+                                );
+                                push_peer(&store, conn);
+                                break;
                             }
-                        }
+                            Err(e) => {
+                                eprintln!(
+                                    "gossip handshake failed (outbound v{} -> v{}): {e:?}",
+                                    identity.validator_id, peer.validator_id
+                                );
+                                break;
+                            }
+                        },
                         Err(_) if attempt < 59 => thread::sleep(Duration::from_millis(200)),
                         Err(_) => {}
                     }
@@ -268,12 +177,7 @@ impl GossipNode {
     pub fn connected_peer_ids(&self) -> Vec<u8> {
         self.peers
             .lock()
-            .map(|peers| {
-                peers
-                    .iter()
-                    .filter_map(|p| p.peer_validator_id())
-                    .collect()
-            })
+            .map(|peers| peers.iter().filter_map(|p| p.peer_validator_id()).collect())
             .unwrap_or_default()
     }
 
@@ -328,113 +232,6 @@ impl GossipNode {
     }
 }
 
-fn broadcast_to_peers(peers_store: &Arc<Mutex<Vec<PeerConnection>>>, msg: &NetworkMessage) {
-    let (conns, indices): (Vec<(TcpStream, Arc<Mutex<EncryptedSession>>)>, Vec<usize>) = {
-        let guard = peers_store.lock().unwrap();
-        let mut conns = Vec::new();
-        let mut indices = Vec::new();
-        for (i, peer) in guard.iter().enumerate() {
-            if let Ok(stream) = peer.stream.try_clone() {
-                conns.push((stream, Arc::clone(&peer.session)));
-                indices.push(i);
-            }
-        }
-        (conns, indices)
-    };
-
-    let n = conns.len();
-    if n == 0 {
-        return;
-    }
-
-    let results = Arc::new(Mutex::new(vec![true; n]));
-    let mut handles = Vec::with_capacity(n);
-    for (j, (mut stream, session)) in conns.into_iter().enumerate() {
-        let msg = msg.clone();
-        let results = Arc::clone(&results);
-        handles.push(thread::spawn(move || {
-            let _ = stream.set_write_timeout(Some(GOSSIP_WRITE_TIMEOUT));
-            let ok = match session.lock() {
-                Ok(mut sess) => write_encrypted_frame(&mut stream, &mut sess, &msg).is_ok(),
-                Err(_) => false,
-            };
-            results.lock().unwrap()[j] = ok;
-        }));
-    }
-    for handle in handles {
-        let _ = handle.join();
-    }
-
-    let ok_flags = Arc::try_unwrap(results).unwrap().into_inner().unwrap();
-    let mut failed: Vec<usize> = indices
-        .into_iter()
-        .zip(ok_flags)
-        .filter(|(_, ok)| !ok)
-        .map(|(i, _)| i)
-        .collect();
-    if failed.is_empty() {
-        return;
-    }
-
-    failed.sort_unstable();
-    let mut guard = peers_store.lock().unwrap();
-    for i in failed.into_iter().rev() {
-        if i < guard.len() {
-            guard.remove(i);
-        }
-    }
-}
-
-fn spawn_reader(
-    mut stream: TcpStream,
-    session: Arc<Mutex<EncryptedSession>>,
-    tx: Sender<NetworkMessage>,
-) {
-    thread::spawn(move || loop {
-        let body = match read_wire_body(&mut stream) {
-            Ok(b) => b,
-            Err(_) => break,
-        };
-        let result = match session.lock() {
-            Ok(mut sess) => decode_encrypted_body(&mut sess, &body),
-            Err(_) => break,
-        };
-        match result {
-            Ok(msg) => {
-                #[cfg(test)]
-                eprintln!(
-                    "gossip reader from peer {}: {}",
-                    session
-                        .lock()
-                        .ok()
-                        .map(|s| s.peer_id)
-                        .unwrap_or(255),
-                    message_kind(&msg)
-                );
-                if tx.send(msg).is_err() {
-                    break;
-                }
-            }
-            Err(_e) => {
-                #[cfg(test)]
-                eprintln!("gossip reader decrypt/decode failed: {_e:?}");
-                break;
-            }
-        }
-    });
-}
-
-#[cfg(test)]
-fn message_kind(msg: &NetworkMessage) -> &'static str {
-    match msg {
-        NetworkMessage::Consensus(_) => "Consensus",
-        NetworkMessage::Transaction(_) => "Transaction",
-        NetworkMessage::Finalized(_) => "Finalized",
-        NetworkMessage::Ping => "Ping",
-        NetworkMessage::Pong => "Pong",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,7 +239,10 @@ mod tests {
     use std::net::TcpStream;
     use std::sync::Mutex;
 
+    use super::connection::read_exact;
+    use crate::codec::{decode_frame, encode_frame};
     use crate::identity::PeerInfo;
+    use crate::session::{handshake_inbound, handshake_outbound};
 
     /// Gossip integration tests share localhost TCP; run one at a time.
     static GOSSIP_TEST_LOCK: Mutex<()> = Mutex::new(());
