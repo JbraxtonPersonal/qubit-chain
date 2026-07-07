@@ -1,8 +1,14 @@
-pub const VALIDATOR_COUNT: usize = 4;
+//! Consensus validator set: proposer selection and quorum.
+//!
+//! `ValidatorId` / `VALIDATOR_COUNT` are single-sourced in `qubit-core` and
+//! re-exported here so consensus code (and its dependents) keep the
+//! `qubit_consensus::validator::*` paths. The proposer/quorum logic is
+//! consensus-specific and stays here.
+
+pub use qubit_core::validator::{ValidatorId, VALIDATOR_COUNT};
+
 /// Minimum votes required for quorum (>2/3 of 4 validators = 3).
 pub const QUORUM: usize = 3;
-
-pub type ValidatorId = u8;
 
 #[derive(Clone, Debug)]
 pub struct ValidatorSet;

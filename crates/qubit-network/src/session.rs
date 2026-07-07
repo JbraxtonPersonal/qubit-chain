@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
-use qubit_consensus::keys::{validator_kem_public_key, validator_public_key};
+use qubit_core::validator_keys::{validator_kem_public_key, validator_public_key};
 use qubit_crypto::{
     DsaSignature, KemCiphertext, SessionCipher, DSA_SIG_LEN, KEM_CT_LEN,
 };

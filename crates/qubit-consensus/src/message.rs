@@ -80,7 +80,7 @@ impl Encode for ConsensusMessage {
 
 impl Decode for ConsensusMessage {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
-        let (tag, mut off) = u8::decode(buf)?;
+        let (tag, off) = u8::decode(buf)?;
         match tag {
             0 => {
                 let (proposal, n) = SignedProposal::decode(&buf[off..])?;

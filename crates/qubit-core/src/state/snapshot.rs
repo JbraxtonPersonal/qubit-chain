@@ -1,0 +1,114 @@
+//! Serializable, deterministic snapshot of [`StateMachine`](super::StateMachine).
+//!
+//! Kept separate from the state-transition logic so `state` stays focused on
+//! applying blocks/transactions while this module owns the durable wire format.
+//!
+//! Field ordering in the encoding is fixed; changing it is a breaking on-disk
+//! format change and must be gated behind the storage schema version.
+
+use crate::account::{Account, Address};
+use crate::codec::{Decode, Encode};
+use crate::error::CoreError;
+use crate::validator::VALIDATOR_COUNT;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateSnapshot {
+    pub accounts: Vec<(Address, Account)>,
+    pub validator_bonds: [u64; VALIDATOR_COUNT],
+    pub applied_evidence_hashes: Vec<[u8; 32]>,
+    pub consecutive_absent_blocks: [u32; VALIDATOR_COUNT],
+}
+
+impl Encode for StateSnapshot {
+    fn encode(&self, out: &mut Vec<u8>) {
+        (self.accounts.len() as u32).encode(out);
+        for (addr, acct) in &self.accounts {
+            addr.0.encode(out);
+            acct.balance.encode(out);
+            acct.nonce.encode(out);
+        }
+        for bond in &self.validator_bonds {
+            bond.encode(out);
+        }
+        (self.applied_evidence_hashes.len() as u32).encode(out);
+        for hash in &self.applied_evidence_hashes {
+            hash.encode(out);
+        }
+        for counter in &self.consecutive_absent_blocks {
+            counter.encode(out);
+        }
+    }
+}
+
+impl Decode for StateSnapshot {
+    fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        let (account_len, mut off) = u32::decode(buf)?;
+        let mut accounts = Vec::with_capacity(account_len as usize);
+        for _ in 0..account_len {
+            let (addr_bytes, n) = <[u8; 32]>::decode(&buf[off..])?;
+            off += n;
+            let (balance, n) = u64::decode(&buf[off..])?;
+            off += n;
+            let (nonce, n) = u64::decode(&buf[off..])?;
+            off += n;
+            accounts.push((Address(addr_bytes), Account { balance, nonce }));
+        }
+
+        let mut validator_bonds = [0u64; VALIDATOR_COUNT];
+        for bond in validator_bonds.iter_mut() {
+            let (v, n) = u64::decode(&buf[off..])?;
+            off += n;
+            *bond = v;
+        }
+
+        let (evidence_len, n) = u32::decode(&buf[off..])?;
+        off += n;
+        let mut applied_evidence_hashes = Vec::with_capacity(evidence_len as usize);
+        for _ in 0..evidence_len {
+            let (hash, n) = <[u8; 32]>::decode(&buf[off..])?;
+            off += n;
+            applied_evidence_hashes.push(hash);
+        }
+
+        let mut consecutive_absent_blocks = [0u32; VALIDATOR_COUNT];
+        for counter in consecutive_absent_blocks.iter_mut() {
+            let (v, n) = u32::decode(&buf[off..])?;
+            off += n;
+            *counter = v;
+        }
+
+        Ok((
+            StateSnapshot {
+                accounts,
+                validator_bonds,
+                applied_evidence_hashes,
+                consecutive_absent_blocks,
+            },
+            off,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_round_trips_through_codec() {
+        let snap = StateSnapshot {
+            accounts: vec![
+                (Address([1u8; 32]), Account { balance: 100, nonce: 3 }),
+                (Address([9u8; 32]), Account { balance: 0, nonce: 0 }),
+            ],
+            validator_bonds: [10, 20, 30, 40],
+            applied_evidence_hashes: vec![[7u8; 32], [8u8; 32]],
+            consecutive_absent_blocks: [0, 1, 2, 3],
+        };
+
+        let mut buf = Vec::new();
+        snap.encode(&mut buf);
+        let (decoded, read) = StateSnapshot::decode(&buf).unwrap();
+        assert_eq!(decoded, snap);
+        assert_eq!(read, buf.len(), "decode must consume the full snapshot");
+    }
+}

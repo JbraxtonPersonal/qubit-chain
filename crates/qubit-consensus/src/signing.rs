@@ -1,8 +1,8 @@
 use qubit_core::codec::Encode;
+use qubit_core::validator_keys::verify_validator_signature;
 use qubit_core::Vote;
 use qubit_crypto::{DsaKeypair, DSA_SIG_LEN};
 
-use crate::keys;
 use crate::message::SignedProposal;
 use crate::validator::ValidatorId;
 
@@ -44,13 +44,13 @@ pub fn sign_proposal(
 }
 
 pub fn verify_vote(vote: &Vote, signature: &[u8; DSA_SIG_LEN]) -> bool {
-    keys::verify(vote.validator, &vote_signing_bytes(vote), signature)
+    verify_validator_signature(vote.validator, &vote_signing_bytes(vote), signature)
 }
 
 pub fn verify_proposal(signed: &SignedProposal) -> bool {
     signed.block.header.height == signed.height
         && signed.block.header.proposer == signed.proposer
-        && keys::verify(
+        && verify_validator_signature(
             signed.proposer,
             &proposal_signing_bytes(
                 signed.height,

@@ -1,6 +1,6 @@
 //! Validator identity for encrypted gossip.
 
-use qubit_consensus::keys::{validator_keypair, validator_kem_keypair};
+use qubit_core::validator_keys::{validator_kem_keypair, validator_keypair};
 use qubit_crypto::{DsaKeypair, KemKeypair};
 use std::net::SocketAddr;
 
