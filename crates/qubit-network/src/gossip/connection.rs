@@ -3,7 +3,6 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -13,6 +12,8 @@ use crate::identity::GossipIdentity;
 use crate::session::{handshake_inbound, handshake_outbound, EncryptedSession};
 use crate::transport::TransportError;
 use crate::NetworkMessage;
+
+use super::discovery::Discovery;
 
 pub(crate) const GOSSIP_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -30,13 +31,23 @@ impl PeerConnection {
     }
 }
 
-/// Register a connection, de-duplicating by peer validator id (one session per peer).
-pub(crate) fn push_peer(store: &Arc<Mutex<Vec<PeerConnection>>>, conn: PeerConnection) {
+/// Register a connection, de-duplicating by peer validator id (one session per
+/// peer) and enforcing the connection budget. This is the authoritative gate for
+/// `max_connections`: it runs under the peers lock, so concurrent inbound and
+/// outbound establishments cannot race past the cap.
+pub(crate) fn push_peer(
+    store: &Arc<Mutex<Vec<PeerConnection>>>,
+    conn: PeerConnection,
+    max_connections: usize,
+) {
     let Some(peer_id) = conn.peer_validator_id() else {
         return;
     };
     if let Ok(mut peers) = store.lock() {
         if peers.iter().any(|p| p.peer_validator_id() == Some(peer_id)) {
+            return;
+        }
+        if peers.len() >= max_connections {
             return;
         }
         peers.push(conn);
@@ -118,9 +129,9 @@ pub(crate) fn establish_inbound(
 }
 
 pub(crate) fn spawn_reader(
+    discovery: Arc<Discovery>,
     mut stream: TcpStream,
     session: Arc<Mutex<EncryptedSession>>,
-    tx: Sender<NetworkMessage>,
 ) {
     thread::spawn(move || loop {
         let body = match read_wire_body(&mut stream) {
@@ -139,7 +150,9 @@ pub(crate) fn spawn_reader(
                     session.lock().ok().map(|s| s.peer_id).unwrap_or(255),
                     message_kind(&msg)
                 );
-                if tx.send(msg).is_err() {
+                // Peer-exchange is handled inside the network layer; app-level
+                // messages are forwarded to the node. Stop if the app is gone.
+                if !discovery.route_inbound(msg) {
                     break;
                 }
             }
@@ -160,5 +173,6 @@ fn message_kind(msg: &NetworkMessage) -> &'static str {
         NetworkMessage::Finalized(_) => "Finalized",
         NetworkMessage::Ping => "Ping",
         NetworkMessage::Pong => "Pong",
+        NetworkMessage::PeerAnnounce(_) => "PeerAnnounce",
     }
 }

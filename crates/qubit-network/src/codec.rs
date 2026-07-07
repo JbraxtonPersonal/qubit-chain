@@ -1,8 +1,20 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
 use qubit_consensus::message::ConsensusMessage;
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
 use qubit_core::transaction::SignedTransaction;
 use qubit_core::CoreError;
+
+use crate::identity::{PeerId, PeerInfo};
+
+/// Upper bound on peers advertised in a single exchange message, so a decoder
+/// cannot be forced into a huge allocation by a malicious length prefix. The
+/// receiver additionally rate-limits how many *new* peers it accepts.
+const MAX_PEER_ANNOUNCE_ENTRIES: u16 = 4096;
+
+const IP_TAG_V4: u8 = 4;
+const IP_TAG_V6: u8 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetworkMessage {
@@ -11,6 +23,58 @@ pub enum NetworkMessage {
     Finalized(Block),
     Ping,
     Pong,
+    /// Peer-exchange: a sender's known dialable peers (including itself).
+    PeerAnnounce(Vec<PeerInfo>),
+}
+
+fn encode_socket_addr(addr: &SocketAddr, out: &mut Vec<u8>) {
+    match addr.ip() {
+        IpAddr::V4(ip) => {
+            out.push(IP_TAG_V4);
+            out.extend_from_slice(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            out.push(IP_TAG_V6);
+            out.extend_from_slice(&ip.octets());
+        }
+    }
+    addr.port().encode(out);
+}
+
+fn decode_socket_addr(buf: &[u8]) -> Result<(SocketAddr, usize), CoreError> {
+    let (tag, mut off) = u8::decode(buf)?;
+    let ip = match tag {
+        IP_TAG_V4 => {
+            let (octets, n) = <[u8; 4]>::decode(&buf[off..])?;
+            off += n;
+            IpAddr::V4(Ipv4Addr::from(octets))
+        }
+        IP_TAG_V6 => {
+            let (octets, n) = <[u8; 16]>::decode(&buf[off..])?;
+            off += n;
+            IpAddr::V6(Ipv6Addr::from(octets))
+        }
+        _ => return Err(CoreError::InvalidEncoding),
+    };
+    let (port, n) = u16::decode(&buf[off..])?;
+    off += n;
+    Ok((SocketAddr::new(ip, port), off))
+}
+
+impl Encode for PeerInfo {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.id.validator_id().encode(out);
+        encode_socket_addr(&self.addr, out);
+    }
+}
+
+impl Decode for PeerInfo {
+    fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        let (id, mut off) = u8::decode(buf)?;
+        let (addr, n) = decode_socket_addr(&buf[off..])?;
+        off += n;
+        Ok((PeerInfo::new(PeerId::from_validator(id), addr), off))
+    }
 }
 
 impl Encode for NetworkMessage {
@@ -29,6 +93,14 @@ impl Encode for NetworkMessage {
             NetworkMessage::Finalized(block) => {
                 out.push(4);
                 block.encode(out);
+            }
+            NetworkMessage::PeerAnnounce(peers) => {
+                out.push(5);
+                let count = peers.len().min(MAX_PEER_ANNOUNCE_ENTRIES as usize) as u16;
+                count.encode(out);
+                for peer in peers.iter().take(count as usize) {
+                    peer.encode(out);
+                }
             }
         }
     }
@@ -51,6 +123,19 @@ impl Decode for NetworkMessage {
             4 => {
                 let (block, n) = Block::decode(&buf[off..])?;
                 Ok((NetworkMessage::Finalized(block), 1 + n))
+            }
+            5 => {
+                let (count, mut n) = u16::decode(&buf[off..])?;
+                if count > MAX_PEER_ANNOUNCE_ENTRIES {
+                    return Err(CoreError::InvalidEncoding);
+                }
+                let mut peers = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let (peer, m) = PeerInfo::decode(&buf[off + n..])?;
+                    n += m;
+                    peers.push(peer);
+                }
+                Ok((NetworkMessage::PeerAnnounce(peers), 1 + n))
             }
             _ => Err(CoreError::InvalidEncoding),
         }

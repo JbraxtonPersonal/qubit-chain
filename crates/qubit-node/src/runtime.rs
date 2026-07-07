@@ -125,6 +125,8 @@ impl NodeRuntime {
                 }
                 NetworkMessage::Ping => self.gossip.broadcast(&NetworkMessage::Pong),
                 NetworkMessage::Pong => {}
+                // Consumed by the network discovery layer; should not reach the app.
+                NetworkMessage::PeerAnnounce(_) => {}
             }
         }
     }

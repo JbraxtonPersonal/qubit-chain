@@ -3,11 +3,13 @@
 //! Split by concern to keep any one file small:
 //! - [`connection`] — handshake, framing I/O, reader thread, peer registry.
 //! - [`broadcast`]  — concurrent fan-out with failed-peer pruning.
+//! - [`discovery`]  — peer-exchange dials/announces driven by the peer book.
 //!
 //! This module owns the public [`GossipNode`] API and the accept/dial wiring.
 
 mod broadcast;
 mod connection;
+mod discovery;
 
 use std::io;
 use std::net::{SocketAddr, TcpListener};
@@ -20,20 +22,26 @@ use std::time::{Duration, Instant};
 use qubit_consensus::message::ConsensusMessage;
 use qubit_core::transaction::SignedTransaction;
 
-use crate::identity::{GossipIdentity, PeerInfo};
+use crate::identity::{GossipIdentity, PeerId, PeerInfo};
+use crate::peerbook::PeerBook;
 use crate::transport::TransportError;
 use crate::NetworkMessage;
 
 use broadcast::broadcast_to_peers;
-use connection::{
-    establish_inbound, establish_outbound, push_peer, spawn_reader, PeerConnection,
-};
+use connection::{establish_inbound, PeerConnection};
+use discovery::{Discovery, BOOTSTRAP_DIAL_ATTEMPTS};
+
+/// How often a node re-advertises its peer book and refills open connection
+/// slots. Short enough to converge discovery quickly on a small testnet without
+/// generating meaningful traffic.
+const DISCOVERY_INTERVAL: Duration = Duration::from_secs(3);
 
 /// TCP gossip node with ML-KEM encrypted transport.
 pub struct GossipNode {
     inbound: Receiver<NetworkMessage>,
     outbound: Sender<NetworkMessage>,
     peers: Arc<Mutex<Vec<PeerConnection>>>,
+    book: Arc<Mutex<PeerBook>>,
     alive: Arc<AtomicBool>,
 }
 
@@ -44,51 +52,90 @@ impl Drop for GossipNode {
 }
 
 impl GossipNode {
+    /// Bind a gossip node.
+    ///
+    /// `bootstrap` is the small seed set of `id@addr` peers to connect to first;
+    /// the wider network is learned from them via peer exchange. `max_connections`
+    /// bounds simultaneous peer connections (see [`crate::peerbook`]).
     pub fn bind(
         identity: GossipIdentity,
         listen: SocketAddr,
-        peers: Vec<PeerInfo>,
+        bootstrap: Vec<PeerInfo>,
+        max_connections: usize,
     ) -> Result<Self, TransportError> {
         let listener = TcpListener::bind(listen)?;
         listener.set_nonblocking(true)?;
 
-        let (tx, rx) = mpsc::channel();
+        let (app_tx, app_rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel();
         let peers_store: Arc<Mutex<Vec<PeerConnection>>> = Arc::new(Mutex::new(Vec::new()));
         let alive = Arc::new(AtomicBool::new(true));
+        let book = Arc::new(Mutex::new(PeerBook::new(
+            identity.peer_id(),
+            listen,
+            max_connections,
+            &bootstrap,
+        )));
 
-        let writer_peers = Arc::clone(&peers_store);
-        let writer_alive = Arc::clone(&alive);
+        let discovery = Discovery::new(
+            identity.clone(),
+            Arc::clone(&peers_store),
+            Arc::clone(&book),
+            app_tx,
+            Arc::clone(&alive),
+            max_connections,
+        );
+
+        Self::spawn_writer(Arc::clone(&peers_store), Arc::clone(&alive), out_rx);
+        Self::spawn_acceptor(listener, identity, Arc::clone(&discovery), Arc::clone(&alive));
+
+        // Initial bootstrap dials (long retry: peers may still be starting up).
+        for peer in bootstrap {
+            discovery.dial(peer, BOOTSTRAP_DIAL_ATTEMPTS);
+        }
+
+        Self::spawn_discovery(Arc::clone(&discovery), out_tx.clone(), Arc::clone(&alive));
+
+        Ok(Self {
+            inbound: app_rx,
+            outbound: out_tx,
+            peers: peers_store,
+            book,
+            alive,
+        })
+    }
+
+    fn spawn_writer(
+        peers: Arc<Mutex<Vec<PeerConnection>>>,
+        alive: Arc<AtomicBool>,
+        out_rx: Receiver<NetworkMessage>,
+    ) {
         thread::spawn(move || {
-            while writer_alive.load(Ordering::SeqCst) {
+            while alive.load(Ordering::SeqCst) {
                 match out_rx.recv_timeout(Duration::from_millis(200)) {
-                    Ok(msg) => broadcast_to_peers(&writer_peers, &msg),
+                    Ok(msg) => broadcast_to_peers(&peers, &msg),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         });
+    }
 
-        let accept_tx = tx.clone();
-        let accept_store = Arc::clone(&peers_store);
-        let accept_identity = identity.clone();
-        let accept_alive = Arc::clone(&alive);
+    fn spawn_acceptor(
+        listener: TcpListener,
+        identity: GossipIdentity,
+        discovery: Arc<Discovery>,
+        alive: Arc<AtomicBool>,
+    ) {
         thread::spawn(move || {
-            while accept_alive.load(Ordering::SeqCst) {
+            while alive.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => match establish_inbound(stream, &accept_identity) {
-                        Ok(conn) => {
-                            spawn_reader(
-                                conn.stream.try_clone().unwrap(),
-                                Arc::clone(&conn.session),
-                                accept_tx.clone(),
-                            );
-                            push_peer(&accept_store, conn);
-                        }
+                    Ok((stream, _)) => match establish_inbound(stream, &identity) {
+                        Ok(conn) => discovery.register_inbound(conn),
                         Err(e) => {
                             eprintln!(
                                 "gossip handshake failed (inbound v{}): {e:?}",
-                                accept_identity.validator_id
+                                identity.validator_id
                             );
                         }
                     },
@@ -99,58 +146,27 @@ impl GossipNode {
                 }
             }
         });
+    }
 
-        let dial_store = Arc::clone(&peers_store);
-        let dial_tx = tx.clone();
-        let dial_identity = identity.clone();
-        let dial_alive = Arc::clone(&alive);
-        for peer in peers {
-            // One TCP session per pair: lower validator id dials higher.
-            if dial_identity.validator_id >= peer.validator_id {
-                continue;
-            }
-            let store = Arc::clone(&dial_store);
-            let dial_tx = dial_tx.clone();
-            let identity = dial_identity.clone();
-            let peer_alive = Arc::clone(&dial_alive);
-            thread::spawn(move || {
-                for attempt in 0..60 {
-                    if !peer_alive.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    match std::net::TcpStream::connect(peer.addr) {
-                        Ok(stream) => match establish_outbound(stream, &identity, peer.validator_id)
-                        {
-                            Ok(conn) => {
-                                spawn_reader(
-                                    conn.stream.try_clone().unwrap(),
-                                    Arc::clone(&conn.session),
-                                    dial_tx.clone(),
-                                );
-                                push_peer(&store, conn);
-                                break;
-                            }
-                            Err(e) => {
-                                eprintln!(
-                                    "gossip handshake failed (outbound v{} -> v{}): {e:?}",
-                                    identity.validator_id, peer.validator_id
-                                );
-                                break;
-                            }
-                        },
-                        Err(_) if attempt < 59 => thread::sleep(Duration::from_millis(200)),
-                        Err(_) => {}
-                    }
+    /// Periodically advertise our peer book and refill open connection slots so
+    /// discovered peers (and reconnects) converge without operator action.
+    fn spawn_discovery(
+        discovery: Arc<Discovery>,
+        announce_out: Sender<NetworkMessage>,
+        alive: Arc<AtomicBool>,
+    ) {
+        thread::spawn(move || {
+            while alive.load(Ordering::SeqCst) {
+                thread::sleep(DISCOVERY_INTERVAL);
+                if !alive.load(Ordering::SeqCst) {
+                    break;
                 }
-            });
-        }
-
-        Ok(Self {
-            inbound: rx,
-            outbound: out_tx,
-            peers: peers_store,
-            alive,
-        })
+                if let Some(msg) = discovery.announce_message() {
+                    let _ = announce_out.send(msg);
+                }
+                discovery.reconnect_tick();
+            }
+        });
     }
 
     pub fn broadcast(&self, msg: &NetworkMessage) {
@@ -175,10 +191,26 @@ impl GossipNode {
 
     /// Validator ids for established encrypted sessions (for diagnostics).
     pub fn connected_peer_ids(&self) -> Vec<u8> {
-        self.peers
+        let mut ids: Vec<u8> = self
+            .peers
             .lock()
             .map(|peers| peers.iter().filter_map(|p| p.peer_validator_id()).collect())
+            .unwrap_or_default();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Peer ids in the discovery book (known dialable peers, connected or not).
+    pub fn known_peer_ids(&self) -> Vec<u8> {
+        self.book
+            .lock()
+            .map(|book| book.known_ids().iter().map(PeerId::validator_id).collect())
             .unwrap_or_default()
+    }
+
+    /// Count of known dialable peers in the discovery book.
+    pub fn known_peer_count(&self) -> usize {
+        self.book.lock().map(|book| book.known_count()).unwrap_or(0)
     }
 
     pub fn wait_for_peers(&self, min: usize, timeout: Duration) -> bool {
@@ -241,7 +273,8 @@ mod tests {
 
     use super::connection::read_exact;
     use crate::codec::{decode_frame, encode_frame};
-    use crate::identity::PeerInfo;
+    use crate::identity::{PeerId, PeerInfo};
+    use crate::peerbook::DEFAULT_MAX_CONNECTIONS;
     use crate::session::{handshake_inbound, handshake_outbound};
 
     /// Gossip integration tests share localhost TCP; run one at a time.
@@ -260,19 +293,15 @@ mod tests {
         let node_a = GossipNode::bind(
             GossipIdentity::from_validator(id_a),
             addr_a,
-            vec![PeerInfo {
-                addr: addr_b,
-                validator_id: id_b,
-            }],
+            vec![PeerInfo::new(PeerId::from_validator(id_b), addr_b)],
+            DEFAULT_MAX_CONNECTIONS,
         )
         .unwrap();
         let node_b = GossipNode::bind(
             GossipIdentity::from_validator(id_b),
             addr_b,
-            vec![PeerInfo {
-                addr: addr_a,
-                validator_id: id_a,
-            }],
+            vec![PeerInfo::new(PeerId::from_validator(id_a), addr_a)],
+            DEFAULT_MAX_CONNECTIONS,
         )
         .unwrap();
         (node_a, node_b, addr_a, addr_b)
@@ -446,19 +475,15 @@ mod tests {
         let node_a = GossipNode::bind(
             GossipIdentity::from_validator(0),
             addr_a,
-            vec![PeerInfo {
-                addr: addr_b,
-                validator_id: 1,
-            }],
+            vec![PeerInfo::new(PeerId::from_validator(1), addr_b)],
+            DEFAULT_MAX_CONNECTIONS,
         )
         .unwrap();
         let node_b = GossipNode::bind(
             GossipIdentity::from_validator(1),
             addr_b,
-            vec![PeerInfo {
-                addr: addr_a,
-                validator_id: 0,
-            }],
+            vec![PeerInfo::new(PeerId::from_validator(0), addr_a)],
+            DEFAULT_MAX_CONNECTIONS,
         )
         .unwrap();
 
@@ -518,3 +543,6 @@ mod tests {
         Ok(body)
     }
 }
+
+#[cfg(test)]
+mod discovery_tests;

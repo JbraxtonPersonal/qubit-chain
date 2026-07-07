@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use qubit_network::{peers_for_testnet, GossipIdentity, GossipNode};
+use qubit_network::{GossipIdentity, GossipNode};
 use qubit_node::rpc;
 use qubit_node::runtime::NodeRuntime;
 
@@ -34,24 +34,28 @@ fn run_node() {
     };
 
     eprintln!(
-        "qubit-node starting validator={} listen={} rpc={} peers={}",
+        "qubit-node starting validator={} listen={} rpc={} bootstrap={} max_peers={}",
         config.validator_id,
         config.listen,
         config.rpc,
-        config.peers.len()
+        config.bootstrap.len(),
+        config.max_peers
     );
 
+    // The RPC catch-up/liveness plane targets the explicitly-configured peers.
+    // Gossip discovery (below) is a separate plane and does not mutate this set.
     let peer_rpc_offset = config.rpc.port().saturating_sub(config.listen.port());
     let peer_rpcs: Vec<SocketAddr> = config
-        .peers
+        .bootstrap
         .iter()
-        .map(|p| SocketAddr::new(p.ip(), p.port().saturating_add(peer_rpc_offset)))
+        .map(|p| SocketAddr::new(p.addr.ip(), p.addr.port().saturating_add(peer_rpc_offset)))
         .collect();
 
     let gossip = match GossipNode::bind(
         GossipIdentity::from_validator(config.validator_id),
         config.listen,
-        peers_for_testnet(config.validator_id, config.peers),
+        config.bootstrap.clone(),
+        config.max_peers,
     ) {
         Ok(g) => g,
         Err(e) => {

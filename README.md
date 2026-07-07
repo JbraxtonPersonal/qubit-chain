@@ -20,6 +20,14 @@ cargo test --workspace
 
 ## Run a node
 
+A node bootstraps from a small seed set of `id@addr` peers and discovers the
+rest of the network via peer exchange:
+
 ```bash
-cargo run -p qubit-node -- --id 0 --listen 127.0.0.1:9000 --peers 127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003
+cargo run -p qubit-node -- --id 0 --listen 127.0.0.1:9000 --bootstrap-peers 1@127.0.0.1:9001
 ```
+
+Key options: `--bootstrap-peers <id@addr,...>` (seed peers), `--max-peers <N>`
+(connection cap, default 32), `--data-dir <path>` (durable state). The legacy
+`--peers <addr,...>` flag (positional validator ids) is still accepted but
+deprecated in favor of `--bootstrap-peers`.
