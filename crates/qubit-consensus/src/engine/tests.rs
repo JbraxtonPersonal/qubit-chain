@@ -612,6 +612,75 @@ fn wrong_validator_signature_does_not_count_toward_quorum() {
     );
 }
 
+// ---- sync catch-up path verifies blocks (not a trust path) ----
+
+#[test]
+fn catch_up_accepts_honest_block_and_advances() {
+    let (state, genesis) = dev_genesis();
+    let block = honest_finalized_block(&state, &genesis);
+
+    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let events = node.catch_up_block(block);
+
+    assert_eq!(node.finalized_height(), 1, "honest catch-up block must apply");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ConsensusEvent::Finalized { .. })),
+        "catch-up must emit a Finalized event carrying the snapshot to persist"
+    );
+}
+
+#[test]
+fn catch_up_rejects_tampered_state_root() {
+    let (state, genesis) = dev_genesis();
+    let mut block = honest_finalized_block(&state, &genesis);
+    // A plausible-looking block whose state transition does not match its
+    // claimed root — exactly what a buggy/malicious sync peer might serve.
+    block.header.state_root[0] ^= 0xFF;
+
+    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let events = node.catch_up_block(block);
+
+    assert!(events.is_empty(), "tampered block must be rejected by sync");
+    assert_eq!(
+        node.finalized_height(),
+        0,
+        "sync must never adopt state from a block that fails verification"
+    );
+}
+
+#[test]
+fn catch_up_rejects_forged_commit_certificate() {
+    let (state, genesis) = dev_genesis();
+    let mut block = honest_finalized_block(&state, &genesis);
+    // Corrupt a precommit signature: the supermajority proof no longer holds.
+    block.commit_precommits[0].signature[0] ^= 0xFF;
+
+    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let events = node.catch_up_block(block);
+
+    assert!(
+        events.is_empty(),
+        "block with a forged commit certificate must be rejected by sync"
+    );
+    assert_eq!(node.finalized_height(), 0);
+}
+
+#[test]
+fn catch_up_rejects_block_that_does_not_link() {
+    let (state, genesis) = dev_genesis();
+    let mut block = honest_finalized_block(&state, &genesis);
+    // Break chain linkage: prev_hash no longer matches our finalized head.
+    block.header.prev_hash[0] ^= 0xFF;
+
+    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let events = node.catch_up_block(block);
+
+    assert!(events.is_empty(), "non-linking block must be rejected");
+    assert_eq!(node.finalized_height(), 0);
+}
+
 #[test]
 fn unsigned_proposal_is_rejected() {
     let (state, genesis) = dev_genesis();

@@ -203,6 +203,36 @@ pub fn rpc_get_block(rpc: SocketAddr, height: u64) -> Result<Option<Block>, Stri
     }
 }
 
+/// Fetch up to `count` contiguous finalized blocks starting at `start`.
+///
+/// The server caps the batch and returns only the contiguous prefix it holds,
+/// so the result may be shorter than `count` (including empty). The caller
+/// verifies each block independently before applying it.
+pub fn rpc_get_block_range(
+    rpc: SocketAddr,
+    start: u64,
+    count: u16,
+) -> Result<Vec<Block>, String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetBlockRange { start, count })?;
+    match resp.first() {
+        Some(10) => {
+            let (len, mut off) =
+                u32::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += 1; // account for tag byte
+            let mut blocks = Vec::with_capacity(len as usize);
+            for _ in 0..len {
+                let (block, n) =
+                    Block::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+                off += n;
+                blocks.push(block);
+            }
+            Ok(blocks)
+        }
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConsensusDebugView {
     pub live_height: u64,

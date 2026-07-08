@@ -16,6 +16,11 @@ use super::wire::{read_frame, write_response};
 
 pub type TxBroadcast = (SignedTransaction, Vec<ConsensusEvent>);
 
+/// Maximum finalized blocks returned per `GetBlockRange`. Sized so a batch stays
+/// well under the 4 MiB RPC frame limit while amortizing round-trips over a long
+/// catch-up; the client requests successive ranges until caught up.
+const MAX_BLOCKS_PER_RANGE: usize = 64;
+
 pub enum OutboundMsg {
     /// Wallet / local RPC submit — gossip + relay to peers.
     LocalSubmit(TxBroadcast),
@@ -126,6 +131,20 @@ fn handle_client(
                 Some(block) => RpcResponse::Block(block.clone()),
                 None => RpcResponse::BlockNotFound,
             }
+        }
+        RpcRequest::GetBlockRange { start, count } => {
+            // Cap the batch so one request can't force an unbounded response or
+            // exceed the 4 MiB frame limit; the client loops for more.
+            let count = (count as usize).min(MAX_BLOCKS_PER_RANGE);
+            let engine = consensus.lock().unwrap();
+            let mut blocks = Vec::with_capacity(count);
+            for height in start..start.saturating_add(count as u64) {
+                match engine.finalized_block(height) {
+                    Some(block) => blocks.push(block.clone()),
+                    None => break, // contiguous only; stop at first gap
+                }
+            }
+            RpcResponse::Blocks(blocks)
         }
         RpcRequest::GetValidatorBond(id) => {
             let engine = consensus.lock().unwrap();

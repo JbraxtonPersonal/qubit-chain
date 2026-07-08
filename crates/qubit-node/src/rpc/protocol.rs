@@ -17,6 +17,8 @@ pub(crate) enum RpcRequest {
     SubmitTx(SignedTransaction),
     GetStatus,
     GetBlock(u64),
+    /// Batched catch-up: request finalized blocks `[start, start+count)`.
+    GetBlockRange { start: u64, count: u16 },
     GetValidatorBond(u8),
     GetHaltStatus,
     /// Ingest a transaction from a peer validator (no re-relay).
@@ -46,6 +48,11 @@ impl Encode for RpcRequest {
             RpcRequest::GetBlock(height) => {
                 out.push(4);
                 height.encode(out);
+            }
+            RpcRequest::GetBlockRange { start, count } => {
+                out.push(10);
+                start.encode(out);
+                count.encode(out);
             }
             RpcRequest::GetValidatorBond(id) => {
                 out.push(8);
@@ -105,6 +112,13 @@ impl Decode for RpcRequest {
                 Ok((RpcRequest::GetValidatorBond(id), off + n))
             }
             9 => Ok((RpcRequest::GetHaltStatus, 1)),
+            10 => {
+                let (start, n) = u64::decode(&buf[off..])?;
+                off += n;
+                let (count, n) = u16::decode(&buf[off..])?;
+                off += n;
+                Ok((RpcRequest::GetBlockRange { start, count }, off))
+            }
             _ => Err(CoreError::InvalidEncoding),
         }
     }
@@ -118,6 +132,9 @@ pub(crate) enum RpcResponse {
     Status { finalized_height: u64, state_root: [u8; 32] },
     Block(Block),
     BlockNotFound,
+    /// Contiguous finalized blocks for batched catch-up (may be shorter than
+    /// requested if the server holds fewer, including empty).
+    Blocks(Vec<Block>),
     ValidatorBond { bonded: u64, active: bool },
     HaltStatus {
         halted_insufficient_validators: bool,
@@ -179,6 +196,13 @@ impl Encode for RpcResponse {
                 block.encode(out);
             }
             RpcResponse::BlockNotFound => out.push(6),
+            RpcResponse::Blocks(blocks) => {
+                out.push(10);
+                (blocks.len() as u32).encode(out);
+                for block in blocks {
+                    block.encode(out);
+                }
+            }
             RpcResponse::ValidatorBond { bonded, active } => {
                 out.push(8);
                 bonded.encode(out);
