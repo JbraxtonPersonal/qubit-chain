@@ -23,7 +23,7 @@ use std::path::Path;
 
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
-use qubit_core::CoreError;
+use qubit_core::{CoreError, ValidatorSetKeys};
 
 use redb::{Database, ReadableDatabase, TableDefinition};
 
@@ -39,6 +39,8 @@ const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const BLOCKS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
 
 const SNAPSHOT_KEY: &str = "chain_snapshot";
+/// Meta key for the durably-embedded validator set (written once, at genesis).
+const VALIDATOR_SET_KEY: &str = "validator_set";
 
 /// Errors from the storage layer.
 #[derive(Debug)]
@@ -130,6 +132,70 @@ impl ChainStore {
         }
         write.commit().map_err(db_err!("commit write txn"))?;
         Ok(())
+    }
+
+    /// Persist the genesis block, its state snapshot, AND the validator set in
+    /// ONE atomic redb transaction.
+    ///
+    /// The validator set is the chain's root of identity trust; embedding it in
+    /// the same crash-safe commit as genesis means a node with valid persisted
+    /// genesis is never dependent on an external validator-set file surviving on
+    /// disk across restarts. It is written exactly once (immutable for the life
+    /// of this 4-validator set), so live block finalization keeps using the
+    /// lighter [`commit_block`] path.
+    pub fn commit_genesis(
+        &self,
+        block: &Block,
+        snapshot: &ChainSnapshot,
+        validator_set: &ValidatorSetKeys,
+    ) -> Result<(), StorageError> {
+        let mut block_bytes = Vec::new();
+        block.encode(&mut block_bytes);
+        let mut snapshot_bytes = Vec::new();
+        snapshot.encode(&mut snapshot_bytes);
+        let mut set_bytes = Vec::new();
+        validator_set.encode(&mut set_bytes);
+
+        let mut write = self.db.begin_write().map_err(db_err!("begin write txn"))?;
+        write.set_two_phase_commit(true);
+        {
+            let mut blocks = write
+                .open_table(BLOCKS_TABLE)
+                .map_err(db_err!("open blocks table"))?;
+            blocks
+                .insert(block.header.height, block_bytes.as_slice())
+                .map_err(db_err!("insert block"))?;
+
+            let mut meta = write
+                .open_table(META_TABLE)
+                .map_err(db_err!("open meta table"))?;
+            meta.insert(SNAPSHOT_KEY, snapshot_bytes.as_slice())
+                .map_err(db_err!("insert snapshot"))?;
+            meta.insert(VALIDATOR_SET_KEY, set_bytes.as_slice())
+                .map_err(db_err!("insert validator set"))?;
+        }
+        write.commit().map_err(db_err!("commit write txn"))?;
+        Ok(())
+    }
+
+    /// Load the durably-embedded validator set, if genesis was committed with
+    /// one (absent only for stores written before validator-set embedding).
+    pub fn load_validator_set(&self) -> Result<Option<ValidatorSetKeys>, StorageError> {
+        let read = self.db.begin_read().map_err(db_err!("begin read txn"))?;
+        let meta = read
+            .open_table(META_TABLE)
+            .map_err(db_err!("open meta table"))?;
+        match meta
+            .get(VALIDATOR_SET_KEY)
+            .map_err(db_err!("get validator set"))?
+        {
+            Some(v) => {
+                let (set, _) =
+                    ValidatorSetKeys::decode(v.value()).map_err(StorageError::Decode)?;
+                Ok(Some(set))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Load the current chain snapshot, if one has ever been committed.
@@ -227,6 +293,25 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let store = ChainStore::open(tmp.path()).unwrap();
         assert!(store.load_snapshot().unwrap().is_none());
+        // A store that never committed genesis has no embedded validator set.
+        assert!(store.load_validator_set().unwrap().is_none());
+    }
+
+    #[test]
+    fn commit_genesis_embeds_validator_set_atomically() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let path = tmp.path().to_path_buf();
+        let (genesis, snap) = genesis_snapshot();
+        let set = qubit_core::ValidatorSetKeys::dev_derived();
+        {
+            let store = ChainStore::open(&path).unwrap();
+            store.commit_genesis(&genesis, &snap, &set).unwrap();
+        }
+        // Reopen: validator set survives restart alongside block + snapshot.
+        let store = ChainStore::open(&path).unwrap();
+        assert_eq!(store.load_snapshot().unwrap().unwrap(), snap);
+        assert_eq!(store.load_block(0).unwrap().unwrap(), genesis);
+        assert_eq!(store.load_validator_set().unwrap().unwrap(), set);
     }
 
     #[test]

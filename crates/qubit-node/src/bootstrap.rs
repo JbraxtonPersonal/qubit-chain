@@ -1,29 +1,51 @@
 //! Durable load-or-genesis: construct the consensus engine at startup.
+//!
+//! This is also where the chain's root of identity trust — the validator set —
+//! is reconciled. The set is embedded in the atomic genesis commit (see
+//! [`qubit_storage::ChainStore::commit_genesis`]); on resume it is loaded from
+//! durable storage and cross-checked against any local `--validator-set` file so
+//! operator drift is caught, while a node with valid persisted genesis is never
+//! fully dependent on that external file surviving every restart.
 
 use std::path::Path;
 
 use qubit_consensus::engine::ConsensusEngine;
-use qubit_core::genesis;
+use qubit_core::{genesis, ValidatorKeyMaterial, ValidatorSetKeys};
 use qubit_storage::ChainStore;
 
-use crate::keys::NodeKeys;
+use crate::keys::{self, KeyMode};
+
+/// Everything startup needs after durable load-or-genesis: the engine, the open
+/// store, this node's private material, and the authoritative validator set.
+pub struct Bootstrapped {
+    pub engine: ConsensusEngine,
+    pub store: ChainStore,
+    pub material: ValidatorKeyMaterial,
+    pub validator_set: ValidatorSetKeys,
+}
 
 /// Build the consensus engine, resuming from durable state when available.
 pub fn bootstrap_engine(
     validator_id: u8,
     data_dir: &Path,
-    keys: &NodeKeys,
-) -> Result<(ConsensusEngine, ChainStore), String> {
+    key_mode: &KeyMode,
+) -> Result<Bootstrapped, String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
     let db_path = data_dir.join(format!("validator-{validator_id}.redb"));
     let store = ChainStore::open(&db_path).map_err(|e| format!("open store: {e}"))?;
 
-    let signing_key = keys.material.dsa.clone();
-    let validator_set = keys.validator_set.clone();
+    let material = keys::resolve_material(key_mode, validator_id)?;
+    let external = keys::load_external_set(key_mode)?;
 
     match store.load_snapshot().map_err(|e| format!("load snapshot: {e}"))? {
         Some(snapshot) => {
+            let persisted = store
+                .load_validator_set()
+                .map_err(|e| format!("load validator-set: {e}"))?;
+            let validator_set = reconcile_validator_set(persisted, external)?;
+            assert_local(&validator_set, validator_id, &material)?;
+
             let height = snapshot.finalized_height;
             let chain = store
                 .load_chain(height)
@@ -38,12 +60,24 @@ pub fn bootstrap_engine(
                 validator_id,
                 snapshot,
                 chain,
-                signing_key,
-                validator_set,
+                material.dsa.clone(),
+                validator_set.clone(),
             );
-            Ok((engine, store))
+            Ok(Bootstrapped {
+                engine,
+                store,
+                material,
+                validator_set,
+            })
         }
         None => {
+            let validator_set = external.ok_or_else(|| {
+                "no validator-set available for genesis: durable store is empty and no \
+                 --validator-set file was provided"
+                    .to_string()
+            })?;
+            assert_local(&validator_set, validator_id, &material)?;
+
             tracing::info!(
                 validator = validator_id,
                 path = %db_path.display(),
@@ -54,15 +88,131 @@ pub fn bootstrap_engine(
                 validator_id,
                 state,
                 &genesis_block,
-                signing_key,
+                material.dsa.clone(),
+                validator_set.clone(),
+            );
+            // Genesis is the one commit that embeds the validator set, atomically
+            // alongside the block + snapshot (reuses the two-phase redb txn).
+            store
+                .commit_genesis(&genesis_block, &engine.chain_snapshot(), &validator_set)
+                .map_err(|e| format!("commit genesis: {e}"))?;
+            Ok(Bootstrapped {
+                engine,
+                store,
+                material,
                 validator_set,
-            );
-            qubit_node::persistence::persist_finalized(
-                &store,
-                &genesis_block,
-                &engine.chain_snapshot(),
-            );
-            Ok((engine, store))
+            })
         }
+    }
+}
+
+/// Confirm this node's own public keys match its row in the authoritative set,
+/// so a swapped registry entry or wrong key file refuses startup loudly.
+fn assert_local(
+    set: &ValidatorSetKeys,
+    validator_id: u8,
+    material: &ValidatorKeyMaterial,
+) -> Result<(), String> {
+    set.assert_local_keys(validator_id, &material.dsa.public, &material.kem.public)
+        .map_err(|e| format!("local key vs validator-set mismatch: {e:?}"))
+}
+
+/// Choose the authoritative validator set from the durably-persisted copy and
+/// the (optional) local file, refusing on drift between the two.
+fn reconcile_validator_set(
+    persisted: Option<ValidatorSetKeys>,
+    external: Option<ValidatorSetKeys>,
+) -> Result<ValidatorSetKeys, String> {
+    match (persisted, external) {
+        (Some(p), Some(e)) => {
+            if p != e {
+                return Err("validator-set drift: local --validator-set file does not \
+                     match the set embedded in durable genesis; refusing to start (restore \
+                     the correct file, or remove it to trust persisted genesis)"
+                    .into());
+            }
+            Ok(p)
+        }
+        (Some(p), None) => {
+            tracing::warn!(
+                "no local validator-set file; using set embedded in durable genesis"
+            );
+            Ok(p)
+        }
+        (None, Some(e)) => {
+            tracing::warn!(
+                "durable store predates validator-set embedding; using local file"
+            );
+            Ok(e)
+        }
+        (None, None) => Err("no validator-set available: none embedded in durable \
+             storage and no --validator-set file provided"
+            .into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("qubit-boot-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // Task 1: a node whose local key-file pubkey is absent from its
+    // validator-set row must refuse to start with a clear error.
+    #[test]
+    fn refuses_start_on_local_key_validator_set_mismatch() {
+        let dir = tmp_dir("mismatch");
+        let key_file = dir.join("validator.key");
+        let vset_file = dir.join("validator-set");
+        let data_dir = dir.join("data");
+
+        // Local identity is a fresh random key; the validator-set is the dev
+        // registry, so row 0 cannot match — simulates a swapped registry entry.
+        ValidatorKeyMaterial::generate().write(&key_file).unwrap();
+        ValidatorSetKeys::dev_derived().write(&vset_file).unwrap();
+
+        let mode = KeyMode::File {
+            key_file,
+            validator_set: vset_file,
+        };
+        match bootstrap_engine(0, &data_dir, &mode) {
+            Err(err) => assert!(
+                err.contains("does not match validator-set"),
+                "unexpected error: {err}"
+            ),
+            Ok(_) => panic!("mismatched identity must refuse to start"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reconcile_refuses_on_drift() {
+        // Two different sets: dev vs a set built from fresh random material.
+        let a = ValidatorSetKeys::dev_derived();
+        let b = {
+            let mut dsa = Vec::new();
+            let mut kem = Vec::new();
+            for _ in 0..qubit_core::VALIDATOR_COUNT {
+                let m = ValidatorKeyMaterial::generate();
+                dsa.push(m.dsa.public);
+                kem.push(m.kem.public);
+            }
+            ValidatorSetKeys::new(dsa.try_into().unwrap(), kem.try_into().unwrap())
+        };
+        let err = reconcile_validator_set(Some(a), Some(b)).unwrap_err();
+        assert!(err.contains("drift"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn reconcile_uses_persisted_when_file_absent() {
+        let set = ValidatorSetKeys::dev_derived();
+        let chosen = reconcile_validator_set(Some(set.clone()), None).unwrap();
+        assert_eq!(chosen, set);
     }
 }

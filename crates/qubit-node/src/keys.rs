@@ -17,33 +17,38 @@ pub enum KeyMode {
     },
 }
 
-/// Resolved local keys + the chain's validator-set registry.
-pub struct NodeKeys {
-    pub material: ValidatorKeyMaterial,
-    pub validator_set: ValidatorSetKeys,
+/// Resolve this node's own private key material (identity to sign/handshake).
+///
+/// In [`KeyMode::File`] the key file is created (mode 0600) on first startup if
+/// absent; thereafter it is loaded. Cross-checking the resulting public key
+/// against the authoritative validator set is deferred to bootstrap, which knows
+/// whether the authoritative set is the durably-embedded one or a local file.
+pub fn resolve_material(
+    mode: &KeyMode,
+    validator_id: u8,
+) -> Result<ValidatorKeyMaterial, String> {
+    match mode {
+        KeyMode::Dev => Ok(ValidatorKeyMaterial::dev_derived(validator_id)),
+        KeyMode::File { key_file, .. } => ValidatorKeyMaterial::load_or_generate(key_file)
+            .map_err(|e| format!("key file {}: {e:?}", key_file.display())),
+    }
 }
 
-impl NodeKeys {
-    pub fn resolve(mode: &KeyMode, validator_id: u8) -> Result<Self, String> {
-        match mode {
-            KeyMode::Dev => Ok(Self {
-                material: ValidatorKeyMaterial::dev_derived(validator_id),
-                validator_set: ValidatorSetKeys::dev_derived(),
-            }),
-            KeyMode::File {
-                key_file,
-                validator_set,
-            } => {
-                let material = ValidatorKeyMaterial::load_or_generate(key_file)
-                    .map_err(|e| format!("key file {}: {e:?}", key_file.display()))?;
-                let set = ValidatorSetKeys::load(validator_set)
-                    .map_err(|e| format!("validator-set {}: {e:?}", validator_set.display()))?;
-                set.assert_local_keys(validator_id, &material.dsa.public, &material.kem.public)
-                    .map_err(|e| format!("{e:?}"))?;
-                Ok(Self {
-                    material,
-                    validator_set: set,
-                })
+/// Load the validator-set registry from the external source, if available.
+///
+/// Returns `None` in [`KeyMode::File`] when the file is absent so a node with
+/// durably-embedded genesis can still start from persisted state (bootstrap
+/// reconciles the two sources). Dev mode always yields the deterministic set.
+pub fn load_external_set(mode: &KeyMode) -> Result<Option<ValidatorSetKeys>, String> {
+    match mode {
+        KeyMode::Dev => Ok(Some(ValidatorSetKeys::dev_derived())),
+        KeyMode::File { validator_set, .. } => {
+            if validator_set.exists() {
+                ValidatorSetKeys::load(validator_set)
+                    .map(Some)
+                    .map_err(|e| format!("validator-set {}: {e:?}", validator_set.display()))
+            } else {
+                Ok(None)
             }
         }
     }
@@ -164,10 +169,19 @@ mod tests {
 
     #[test]
     fn dev_mode_matches_validator_set() {
-        let keys = NodeKeys::resolve(&KeyMode::Dev, 2).unwrap();
-        keys.validator_set
-            .assert_local_keys(2, &keys.material.dsa.public, &keys.material.kem.public)
+        let material = resolve_material(&KeyMode::Dev, 2).unwrap();
+        let set = load_external_set(&KeyMode::Dev).unwrap().unwrap();
+        set.assert_local_keys(2, &material.dsa.public, &material.kem.public)
             .unwrap();
+    }
+
+    #[test]
+    fn missing_validator_set_file_yields_none() {
+        let mode = KeyMode::File {
+            key_file: PathBuf::from("does-not-exist.key"),
+            validator_set: PathBuf::from("does-not-exist-set"),
+        };
+        assert!(load_external_set(&mode).unwrap().is_none());
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::path::Path;
 
 use qubit_crypto::{DsaPublicKey, KemPublicKey, DSA_PUBKEY_LEN, KEM_PUBKEY_LEN};
 
+use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
 use crate::validator::{is_valid_validator, ValidatorId, VALIDATOR_COUNT};
 
@@ -200,6 +201,47 @@ impl ValidatorSetKeys {
     }
 }
 
+/// Fixed-layout binary encoding for durable persistence (redb genesis commit).
+///
+/// Order is `[dsa0..dsa3][kem0..kem3]`, each entry a fixed-length pubkey, so the
+/// same atomic redb transaction that stores the genesis block + state snapshot
+/// can also embed the validator set without a length-prefixed variable schema.
+impl Encode for ValidatorSetKeys {
+    fn encode(&self, out: &mut Vec<u8>) {
+        for pk in &self.dsa {
+            pk.0.encode(out);
+        }
+        for pk in &self.kem {
+            pk.0.encode(out);
+        }
+    }
+}
+
+impl Decode for ValidatorSetKeys {
+    fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        let mut off = 0;
+        let mut dsa = Vec::with_capacity(VALIDATOR_COUNT);
+        for _ in 0..VALIDATOR_COUNT {
+            let (bytes, n) = <[u8; DSA_PUBKEY_LEN]>::decode(&buf[off..])?;
+            off += n;
+            dsa.push(DsaPublicKey(bytes));
+        }
+        let mut kem = Vec::with_capacity(VALIDATOR_COUNT);
+        for _ in 0..VALIDATOR_COUNT {
+            let (bytes, n) = <[u8; KEM_PUBKEY_LEN]>::decode(&buf[off..])?;
+            off += n;
+            kem.push(KemPublicKey(bytes));
+        }
+        Ok((
+            Self {
+                dsa: dsa.try_into().expect("VALIDATOR_COUNT"),
+                kem: kem.try_into().expect("VALIDATOR_COUNT"),
+            },
+            off,
+        ))
+    }
+}
+
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -227,6 +269,16 @@ mod tests {
         let set = ValidatorSetKeys::dev_derived();
         assert_ne!(set.dsa(0), set.dsa(1));
         assert_ne!(set.kem(0), set.kem(1));
+    }
+
+    #[test]
+    fn binary_encode_decode_roundtrip() {
+        let set = ValidatorSetKeys::dev_derived();
+        let mut bytes = Vec::new();
+        set.encode(&mut bytes);
+        let (decoded, consumed) = ValidatorSetKeys::decode(&bytes).unwrap();
+        assert_eq!(decoded, set);
+        assert_eq!(consumed, bytes.len());
     }
 
     #[test]

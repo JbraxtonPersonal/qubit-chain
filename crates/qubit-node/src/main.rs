@@ -23,9 +23,8 @@ use qubit_node::observe::{self, registry::HealthRegistry};
 use qubit_node::rpc;
 use qubit_node::runtime::NodeRuntime;
 
-use bootstrap::bootstrap_engine;
+use bootstrap::{bootstrap_engine, Bootstrapped};
 use config::{parse_node_config, print_node_help};
-use keys::NodeKeys;
 
 fn run_node() {
     // Structured logging must be installed before anything logs (including
@@ -41,14 +40,6 @@ fn run_node() {
         }
     };
 
-    let node_keys = match NodeKeys::resolve(&config.key_mode, config.validator_id) {
-        Ok(k) => k,
-        Err(e) => {
-            tracing::error!(error = %e, "failed to load validator keys");
-            std::process::exit(1);
-        }
-    };
-
     tracing::info!(
         validator = config.validator_id,
         listen = %config.listen,
@@ -58,6 +49,22 @@ fn run_node() {
         max_peers = config.max_peers,
         "qubit-node starting"
     );
+
+    // Durable load-or-genesis first: this resolves keys, reconciles the
+    // validator set (persisted vs. local file), and yields the material the
+    // gossip identity below is built from.
+    let Bootstrapped {
+        engine,
+        store,
+        material,
+        validator_set,
+    } = match bootstrap_engine(config.validator_id, &config.data_dir, &config.key_mode) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to initialize node (keys/storage)");
+            std::process::exit(1);
+        }
+    };
 
     // The RPC catch-up/liveness plane targets the explicitly-configured peers.
     // Gossip discovery (below) is a separate plane and does not mutate this set.
@@ -71,13 +78,13 @@ fn run_node() {
     let gossip = match GossipNode::bind(
         GossipIdentity::new(
             config.validator_id,
-            node_keys.material.dsa.clone(),
-            node_keys.material.kem.clone(),
+            material.dsa.clone(),
+            material.kem.clone(),
         ),
         config.listen,
         config.bootstrap.clone(),
         config.max_peers,
-        Arc::new(node_keys.validator_set.clone()),
+        Arc::new(validator_set),
     ) {
         Ok(g) => g,
         Err(e) => {
@@ -86,14 +93,6 @@ fn run_node() {
         }
     };
     let (outbound_tx, outbound_rx) = mpsc::channel();
-
-    let (engine, store) = match bootstrap_engine(config.validator_id, &config.data_dir, &node_keys) {
-        Ok(pair) => pair,
-        Err(e) => {
-            tracing::error!(error = %e, "failed to initialize durable storage");
-            std::process::exit(1);
-        }
-    };
 
     // Seed observability with the bonds already in effect so the slash watcher's
     // baseline is genesis/resumed state, not a spurious set of "slashes".
@@ -142,5 +141,16 @@ fn main() {
         }
         return;
     }
-    run_node();
+    // Run the node on a worker thread with a generous stack. Startup moves large
+    // fixed-size ML-DSA/ML-KEM key material and state arrays by value; Windows'
+    // 1 MiB default main-thread stack is too small for those debug-build frames
+    // (Linux's 8 MiB main stack is fine, but this keeps behavior consistent).
+    let handle = thread::Builder::new()
+        .name("qubit-node".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run_node)
+        .expect("spawn node worker thread");
+    if handle.join().is_err() {
+        std::process::exit(1);
+    }
 }

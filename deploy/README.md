@@ -158,6 +158,14 @@ public internet if you care about operator privacy, but it is not a private key)
 5. Start all validators. Each node verifies its local pubkey matches its row in
    the validator-set file before applying genesis.
 
+At genesis the validator set is written **into** the durable chain state, inside
+the same atomic redb transaction as the genesis block and state snapshot. After
+first genesis a node no longer depends on the external `/etc/qubit/validator-set`
+file surviving on disk: on restart it loads the set from its own durable state.
+If the file is still present it is cross-checked against the persisted set and
+the node **refuses to start on any mismatch** (drift detection). Remove the file
+to trust persisted genesis, or restore the correct one.
+
 **Data directory (`/var/lib/qubit`).** Durable chain state (redb). Created by
 systemd `StateDirectory=qubit` with mode `0700`. Do not copy between machines.
 
@@ -206,5 +214,6 @@ if any node is unreachable or reports halted, so it is usable in a cron/CI check
 - Uniform ports across machines are required (see [Ports](#2-ports-read-this--there-is-a-real-constraint)).
 - No TLS/auth on RPC or metrics — access is controlled purely by firewall IP
   allowlisting. Fine for an admin-only testnet, not for public exposure.
-- Validator-set file is required on every restart (not yet embedded in durable
-  chain state — keep `/etc/qubit/validator-set` backed up with your ops config).
+- The validator-set file is required only for the **first** (genesis) start; it is
+  then embedded in durable chain state and re-read from there on every restart, so
+  it no longer needs manual backup discipline once a node has valid genesis.
