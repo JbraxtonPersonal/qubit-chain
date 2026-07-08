@@ -4,5 +4,7 @@ Cargo.lock
 
 # Node durable state (default --data-dir) and local test/diagnostic artifacts
 **/qubit-data/
+# Folder for collected test/diagnostic run outputs (see diagnostics/)
+/diagnostics/
 *.log
 err*.txt
