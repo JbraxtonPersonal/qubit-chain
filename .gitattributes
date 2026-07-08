@@ -1,0 +1,2 @@
+# Shell scripts under deploy/ must use LF and be executable on Linux hosts.
+deploy/scripts/*.sh text eol=lf

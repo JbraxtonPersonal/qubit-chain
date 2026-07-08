@@ -1,0 +1,48 @@
+[Unit]
+Description=Qubit validator node
+Documentation=https://github.com/JbraxtonProfessional/qubit-chain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qubit
+Group=qubit
+
+# Per-machine configuration (see deploy/env/validator.env.template).
+EnvironmentFile=/etc/qubit/validator.env
+
+# Only flags the binary actually supports are used here. Each ${VAR} is a
+# single shell-safe token (bootstrap peers are comma-joined, no spaces).
+ExecStart=/usr/local/bin/qubit-node \
+    --id ${QUBIT_ID} \
+    --listen ${QUBIT_LISTEN} \
+    --rpc ${QUBIT_RPC} \
+    --metrics-addr ${QUBIT_METRICS} \
+    --bootstrap-peers ${QUBIT_BOOTSTRAP} \
+    --data-dir ${QUBIT_DATA_DIR}
+
+# Long-lived service: restart on crash, keep trying.
+Restart=on-failure
+RestartSec=5s
+
+# Logs go to journald (journalctl -u qubit-node), which is durable across
+# restarts — not just an interactive terminal's stdout.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=qubit-node
+
+# State directory: systemd creates /var/lib/qubit owned by the service user.
+# Keep QUBIT_DATA_DIR in the env file aligned with this.
+StateDirectory=qubit
+StateDirectoryMode=0700
+
+# Baseline hardening for a small testnet host.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/qubit
+
+[Install]
+WantedBy=multi-user.target

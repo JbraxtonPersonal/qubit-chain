@@ -33,6 +33,9 @@ Key options: `--bootstrap-peers <id@addr,...>` (seed peers), `--max-peers <N>`
 The legacy `--peers <addr,...>` flag (positional validator ids) is still
 accepted but deprecated in favor of `--bootstrap-peers`.
 
+For a 4-validator testnet on separate real machines (systemd, firewall,
+health-check script), see [deploy/README.md](deploy/README.md).
+
 ## Observability
 
 Nodes emit structured, leveled logs via `tracing`. Control verbosity with
