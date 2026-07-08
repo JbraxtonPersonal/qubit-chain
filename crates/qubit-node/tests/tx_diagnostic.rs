@@ -43,6 +43,7 @@ fn spawn_node(id: u8) -> Child {
             &rpc(id).to_string(),
             "--peers",
             &peers_except(id),
+            "--dev-keys",
         ])
         .stderr(Stdio::null())
         .stdout(Stdio::null())

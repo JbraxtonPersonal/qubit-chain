@@ -18,8 +18,8 @@ pub struct SignedProposal {
 }
 
 impl SignedProposal {
-    pub fn verify(&self) -> bool {
-        signing::verify_proposal(self)
+    pub fn verify(&self, set: &qubit_core::ValidatorSetKeys) -> bool {
+        signing::verify_proposal(set, self)
     }
 }
 
@@ -121,7 +121,7 @@ mod tests {
         let (decoded, _) = ConsensusMessage::decode(&buf).unwrap();
         assert_eq!(decoded, msg);
         if let ConsensusMessage::Proposal(p) = decoded {
-            assert!(p.verify());
+            assert!(p.verify(&qubit_core::ValidatorSetKeys::dev_derived()));
         }
     }
 }

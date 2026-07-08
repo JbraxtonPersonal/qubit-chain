@@ -92,7 +92,7 @@ fn honest_height1_block(state: &StateMachine, genesis: &Block) -> Block {
 #[test]
 fn health_log_carries_quorum_floor_and_absent_through_degradation() {
     let (state, genesis) = dev_genesis();
-    let engine = ConsensusEngine::with_genesis(0, state, &genesis);
+    let engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
     let consensus = Arc::new(Mutex::new(engine));
     let registry = Arc::new(HealthRegistry::new(
         [DEV_TESTNET_BOND_AMOUNT; VALIDATOR_COUNT],
@@ -165,7 +165,7 @@ fn sync_commit_participants_forgery_logs_specific_reason() {
     // remains in the certificate (the original commit_participants vulnerability).
     block.commit_participants &= !(1 << 0);
 
-    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let mut node = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     let logs = capture_logs(|| {
         let _ = node.catch_up_block(block);
     });

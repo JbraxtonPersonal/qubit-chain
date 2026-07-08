@@ -20,7 +20,9 @@ ExecStart=/usr/local/bin/qubit-node \
     --rpc ${QUBIT_RPC} \
     --metrics-addr ${QUBIT_METRICS} \
     --bootstrap-peers ${QUBIT_BOOTSTRAP} \
-    --data-dir ${QUBIT_DATA_DIR}
+    --data-dir ${QUBIT_DATA_DIR} \
+    --key-file ${QUBIT_KEY_FILE} \
+    --validator-set ${QUBIT_VALIDATOR_SET}
 
 # Long-lived service: restart on crash, keep trying.
 Restart=on-failure

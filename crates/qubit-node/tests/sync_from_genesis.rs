@@ -84,6 +84,7 @@ fn spawn_node(id: u8) -> Child {
             &peers_except(id),
             "--data-dir",
             data_dir().to_str().unwrap(),
+            "--dev-keys",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::from(log))

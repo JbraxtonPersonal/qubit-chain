@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
-use qubit_core::validator_keys::{validator_kem_public_key, validator_public_key};
+use qubit_core::validator_set::ValidatorSetKeys;
 use qubit_crypto::{
     DsaSignature, KemCiphertext, SessionCipher, DSA_SIG_LEN, KEM_CT_LEN,
 };
@@ -53,14 +53,15 @@ pub fn handshake_outbound(
     stream: &mut TcpStream,
     local: &GossipIdentity,
     peer_id: u8,
+    validator_set: &ValidatorSetKeys,
 ) -> Result<EncryptedSession, TransportError> {
-    let peer_kem = validator_kem_public_key(peer_id);
+    let peer_kem = validator_set.kem(peer_id);
     let (ct, shared) = peer_kem.encapsulate();
     let init = build_init(local.validator_id, &ct, local)?;
     write_handshake_frame(stream, &init)?;
 
     let ack = read_handshake_frame(stream)?;
-    verify_ack(&ack, peer_id, &init)?;
+    verify_ack(&ack, peer_id, &init, validator_set)?;
 
     Ok(EncryptedSession {
         cipher: SessionCipher::new(shared),
@@ -72,9 +73,10 @@ pub fn handshake_outbound(
 pub fn handshake_inbound(
     stream: &mut TcpStream,
     local: &GossipIdentity,
+    validator_set: &ValidatorSetKeys,
 ) -> Result<EncryptedSession, TransportError> {
     let init = read_handshake_frame(stream)?;
-    let peer_id = parse_init(&init, local)?;
+    let peer_id = parse_init(&init, local, validator_set)?;
     let ct = kem_ct_from_init(&init)?;
     let shared = local.kem.decapsulate(&ct);
 
@@ -115,7 +117,11 @@ fn build_ack(
     Ok(msg)
 }
 
-fn parse_init(init: &[u8], local: &GossipIdentity) -> Result<u8, TransportError> {
+fn parse_init(
+    init: &[u8],
+    local: &GossipIdentity,
+    validator_set: &ValidatorSetKeys,
+) -> Result<u8, TransportError> {
     if init.len() != 1 + 1 + KEM_CT_LEN + DSA_SIG_LEN {
         return Err(TransportError::Handshake("invalid init length".into()));
     }
@@ -138,7 +144,7 @@ fn parse_init(init: &[u8], local: &GossipIdentity) -> Result<u8, TransportError>
 
     let mut sig_bytes = [0u8; DSA_SIG_LEN];
     sig_bytes.copy_from_slice(&init[ct_end..]);
-    let peer_pk = validator_public_key(peer_id);
+    let peer_pk = validator_set.dsa(peer_id);
     if !peer_pk.verify(&init_transcript(peer_id, &ct), &DsaSignature(sig_bytes)) {
         return Err(TransportError::Handshake("init signature invalid".into()));
     }
@@ -151,7 +157,12 @@ fn kem_ct_from_init(init: &[u8]) -> Result<KemCiphertext, TransportError> {
     Ok(KemCiphertext(ct_bytes))
 }
 
-fn verify_ack(ack: &[u8], expected_peer: u8, init: &[u8]) -> Result<(), TransportError> {
+fn verify_ack(
+    ack: &[u8],
+    expected_peer: u8,
+    init: &[u8],
+    validator_set: &ValidatorSetKeys,
+) -> Result<(), TransportError> {
     if ack.len() != 1 + 1 + DSA_SIG_LEN {
         return Err(TransportError::Handshake("invalid ack length".into()));
     }
@@ -164,7 +175,7 @@ fn verify_ack(ack: &[u8], expected_peer: u8, init: &[u8]) -> Result<(), Transpor
     }
     let mut sig_bytes = [0u8; DSA_SIG_LEN];
     sig_bytes.copy_from_slice(&ack[2..]);
-    let peer_pk = validator_public_key(peer_id);
+    let peer_pk = validator_set.dsa(peer_id);
     if !peer_pk.verify(&ack_transcript(init, peer_id), &DsaSignature(sig_bytes)) {
         return Err(TransportError::Handshake("ack signature invalid".into()));
     }
@@ -234,6 +245,12 @@ mod tests {
     use qubit_core::dev_keypair;
     use qubit_core::transaction::{SignedTransaction, Transaction};
 
+    use qubit_core::ValidatorSetKeys;
+
+    fn dev_set() -> ValidatorSetKeys {
+        ValidatorSetKeys::dev_derived()
+    }
+
     fn pipe_pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -247,10 +264,13 @@ mod tests {
         let alice = GossipIdentity::from_validator(0);
         let bob = GossipIdentity::from_validator(1);
 
+        let set = dev_set();
+        let set_srv = set.clone();
+
         let (mut c_stream, mut s_stream) = pipe_pair();
 
-        let server = thread::spawn(move || handshake_inbound(&mut s_stream, &bob));
-        let client = handshake_outbound(&mut c_stream, &alice, 1).unwrap();
+        let server = thread::spawn(move || handshake_inbound(&mut s_stream, &bob, &set_srv));
+        let client = handshake_outbound(&mut c_stream, &alice, 1, &set).unwrap();
         let server = server.join().unwrap().unwrap();
 
         assert_eq!(client.peer_id, 1);
@@ -262,10 +282,13 @@ mod tests {
         let alice = GossipIdentity::from_validator(0);
         let bob = GossipIdentity::from_validator(1);
 
+        let set = dev_set();
+        let set_srv = set.clone();
+
         let (mut c_stream, mut s_stream) = pipe_pair();
 
         let server = thread::spawn(move || {
-            let mut session = handshake_inbound(&mut s_stream, &bob).unwrap();
+            let mut session = handshake_inbound(&mut s_stream, &bob, &set_srv).unwrap();
             let frame = read_wire_frame(&mut s_stream).unwrap();
             let plain = session.decrypt_payload(&frame).unwrap();
             let (msg, _) = decode_frame(&plain).unwrap();
@@ -273,7 +296,7 @@ mod tests {
             session
         });
 
-        let mut session = handshake_outbound(&mut c_stream, &alice, 1).unwrap();
+        let mut session = handshake_outbound(&mut c_stream, &alice, 1, &set).unwrap();
         let plain = encode_frame(&NetworkMessage::Ping);
         let wire = session.encrypt_frame(&plain);
         c_stream.write_all(&wire).unwrap();
@@ -286,12 +309,14 @@ mod tests {
     fn encrypted_payload_not_plaintext_codec() {
         let alice = GossipIdentity::from_validator(0);
         let bob = GossipIdentity::from_validator(1);
+        let set = dev_set();
+        let set_srv = set.clone();
         let (mut c_stream, mut s_stream) = pipe_pair();
 
         thread::spawn(move || {
-            let _ = handshake_inbound(&mut s_stream, &bob);
+            let _ = handshake_inbound(&mut s_stream, &bob, &set_srv);
         });
-        let mut session = handshake_outbound(&mut c_stream, &alice, 1).unwrap();
+        let mut session = handshake_outbound(&mut c_stream, &alice, 1, &set).unwrap();
         let plain = encode_frame(&NetworkMessage::Ping);
         let wire = session.encrypt_frame(&plain);
         // Plain Ping frame payload starts with tag byte 2 after u32 length.
@@ -303,12 +328,14 @@ mod tests {
     fn ciphertext_does_not_contain_plaintext_transaction_bytes() {
         let alice = GossipIdentity::from_validator(0);
         let bob = GossipIdentity::from_validator(1);
+        let set = dev_set();
+        let set_srv = set.clone();
         let (mut c_stream, mut s_stream) = pipe_pair();
 
         thread::spawn(move || {
-            let _ = handshake_inbound(&mut s_stream, &bob);
+            let _ = handshake_inbound(&mut s_stream, &bob, &set_srv);
         });
-        let mut session = handshake_outbound(&mut c_stream, &alice, 1).unwrap();
+        let mut session = handshake_outbound(&mut c_stream, &alice, 1, &set).unwrap();
 
         let sender = dev_keypair(0);
         let recipient = Address::from_public_key(&dev_keypair(1).public.0);

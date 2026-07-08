@@ -32,7 +32,7 @@ impl ConsensusEngine {
         if !self.is_participating(proposal.proposer) {
             return Vec::new();
         }
-        if !proposal.verify() {
+        if !proposal.verify(&self.validator_set) {
             return Vec::new();
         }
         if proposal.block.header.prev_hash != self.last_finalized_hash {
@@ -42,7 +42,7 @@ impl ConsensusEngine {
             return Vec::new();
         }
         for evidence in &proposal.block.evidence {
-            if evidence.verify().is_err() {
+            if evidence.verify(&self.validator_set).is_err() {
                 return Vec::new();
             }
         }

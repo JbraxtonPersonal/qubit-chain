@@ -43,6 +43,7 @@ pub(crate) use qubit_core::transaction::SignedTransaction;
 
 pub(crate) use qubit_core::validator::min_active_validator_floor;
 pub(crate) use qubit_core::validator_keys as keys;
+pub(crate) use qubit_core::ValidatorSetKeys;
 
 pub(crate) use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
 pub(crate) use crate::signing;
@@ -98,6 +99,7 @@ pub enum ConsensusEvent {
 pub struct ConsensusEngine {
     pub validator: ValidatorId,
     signing_key: DsaKeypair,
+    validator_set: ValidatorSetKeys,
     height: u64,
     round: u32,
     step: ConsensusStep,
@@ -131,11 +133,17 @@ pub const PROPOSE_GRACE_TICKS: u32 = 4;
 pub(crate) const MEMPOOL_PROPOSE_GRACE_TICKS: u32 = 12;
 
 impl ConsensusEngine {
-    pub fn new(validator: ValidatorId, state: StateMachine) -> Self {
+    pub fn new(
+        validator: ValidatorId,
+        state: StateMachine,
+        signing_key: DsaKeypair,
+        validator_set: ValidatorSetKeys,
+    ) -> Self {
         assert!(ValidatorSet::is_valid(validator));
         Self {
             validator,
-            signing_key: keys::validator_keypair(validator),
+            signing_key,
+            validator_set,
             height: 0,
             round: 0,
             step: ConsensusStep::Propose,
@@ -162,12 +170,25 @@ impl ConsensusEngine {
         }
     }
 
-    /// Initialize engine after applying dev genesis (height 0 already committed).
-    pub fn with_genesis(validator: ValidatorId, mut state: StateMachine, genesis: &Block) -> Self {
+    /// Dev/test helper: deterministic keys from validator id (`--dev-keys`).
+    pub fn with_dev_genesis(validator: ValidatorId, state: StateMachine, genesis: &Block) -> Self {
+        let validator_set = ValidatorSetKeys::dev_derived();
+        let signing_key = keys::dev_validator_keypair(validator);
+        Self::with_genesis(validator, state, genesis, signing_key, validator_set)
+    }
+
+    /// Initialize engine after applying genesis (height 0 already committed).
+    pub fn with_genesis(
+        validator: ValidatorId,
+        mut state: StateMachine,
+        genesis: &Block,
+        signing_key: DsaKeypair,
+        validator_set: ValidatorSetKeys,
+    ) -> Self {
         let _ = state
             .apply_block(genesis)
             .expect("genesis block must apply cleanly");
-        let mut engine = Self::new(validator, state);
+        let mut engine = Self::new(validator, state, signing_key, validator_set);
         engine.finalized_height = genesis.header.height;
         engine.last_finalized_hash = genesis.hash();
         engine.finalized_chain.push(genesis.clone());
@@ -184,9 +205,11 @@ impl ConsensusEngine {
         validator: ValidatorId,
         snapshot: ChainSnapshot,
         chain: Vec<Block>,
+        signing_key: DsaKeypair,
+        validator_set: ValidatorSetKeys,
     ) -> Self {
-        let state = StateMachine::from_snapshot(snapshot.state);
-        let mut engine = Self::new(validator, state);
+        let state = StateMachine::from_snapshot(validator_set.clone(), snapshot.state);
+        let mut engine = Self::new(validator, state, signing_key, validator_set);
         engine.finalized_height = snapshot.finalized_height;
         engine.last_finalized_hash = snapshot.last_finalized_hash;
         engine.finalized_chain = chain;
@@ -200,8 +223,14 @@ impl ConsensusEngine {
 
     /// Rebuild engine state from dev genesis (used when peer chain diverged).
     pub fn rebuild_from_genesis(validator: ValidatorId) -> Self {
+        let validator_set = ValidatorSetKeys::dev_derived();
+        let signing_key = keys::dev_validator_keypair(validator);
         let (state, genesis) = qubit_core::dev_genesis();
-        Self::with_genesis(validator, state, &genesis)
+        Self::with_genesis(validator, state, &genesis, signing_key, validator_set)
+    }
+
+    pub fn validator_set(&self) -> &ValidatorSetKeys {
+        &self.validator_set
     }
 
     pub fn height(&self) -> u64 {

@@ -7,6 +7,7 @@ use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::{SignedVote, VoteType};
 use crate::error::CoreError;
 use crate::validator::{is_valid_validator, ValidatorId};
+use crate::ValidatorSetKeys;
 
 /// Phase-1 cap on evidence items per block to bound block growth from spam.
 ///
@@ -30,13 +31,13 @@ impl EquivocationEvidence {
     }
 
     /// Independent verification: both signatures valid and votes truly conflict.
-    pub fn verify(&self) -> Result<(), CoreError> {
-        if !verify_signed_vote(&self.vote_a.vote, &self.vote_a.signature) {
+    pub fn verify(&self, set: &ValidatorSetKeys) -> Result<(), CoreError> {
+        if !verify_signed_vote(set, &self.vote_a.vote, &self.vote_a.signature) {
             return Err(CoreError::InvalidEvidence(
                 "equivocation vote_a signature invalid".into(),
             ));
         }
-        if !verify_signed_vote(&self.vote_b.vote, &self.vote_b.signature) {
+        if !verify_signed_vote(set, &self.vote_b.vote, &self.vote_b.signature) {
             return Err(CoreError::InvalidEvidence(
                 "equivocation vote_b signature invalid".into(),
             ));
@@ -134,6 +135,6 @@ mod tests {
         ev.encode(&mut buf);
         let (decoded, _) = EquivocationEvidence::decode(&buf).unwrap();
         assert_eq!(decoded, ev);
-        assert!(ev.verify().is_ok());
+        assert!(ev.verify(&ValidatorSetKeys::dev_derived()).is_ok());
     }
 }

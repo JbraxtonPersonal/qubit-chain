@@ -47,6 +47,11 @@ impl DsaKeypair {
         let sig = sk.sign(message);
         DsaSignature(sig.to_bytes().into())
     }
+
+    /// Secret seed bytes (for persisting to a key file). Handle with care.
+    pub fn seed(&self) -> [u8; DSA_SEED_LEN] {
+        self.secret.0
+    }
 }
 
 impl DsaPublicKey {

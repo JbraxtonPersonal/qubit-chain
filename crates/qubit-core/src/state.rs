@@ -15,6 +15,7 @@ use crate::validator::{
     DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
 };
 use crate::transaction::SignedTransaction;
+use crate::validator_set::ValidatorSetKeys;
 
 mod snapshot;
 pub use snapshot::StateSnapshot;
@@ -22,6 +23,7 @@ pub use snapshot::StateSnapshot;
 /// Applies validated transactions and deterministic slashing rules to state.
 #[derive(Clone, Debug)]
 pub struct StateMachine {
+    validator_set: ValidatorSetKeys,
     accounts: BTreeMap<Address, Account>,
     validator_bonds: [u64; VALIDATOR_COUNT],
     applied_evidence_hashes: HashSet<[u8; 32]>,
@@ -30,13 +32,18 @@ pub struct StateMachine {
 }
 
 impl StateMachine {
-    pub fn new() -> Self {
+    pub fn new(validator_set: ValidatorSetKeys) -> Self {
         Self {
+            validator_set,
             accounts: BTreeMap::new(),
             validator_bonds: [0u64; VALIDATOR_COUNT],
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: [0u32; VALIDATOR_COUNT],
         }
+    }
+
+    pub fn validator_set(&self) -> &ValidatorSetKeys {
+        &self.validator_set
     }
 
     pub fn account(&self, id: &Address) -> Option<&Account> {
@@ -164,7 +171,7 @@ impl StateMachine {
                     "precommit from inactive/slashed validator".into(),
                 ));
             }
-            if !verify_signed_vote(vote, &signed.signature) {
+            if !verify_signed_vote(&self.validator_set, vote, &signed.signature) {
                 return Err(CoreError::InvalidCommitCertificate(
                     "invalid precommit signature".into(),
                 ));
@@ -190,7 +197,7 @@ impl StateMachine {
     }
 
     fn apply_equivocation_evidence(&mut self, evidence: &EquivocationEvidence) -> Result<(), CoreError> {
-        evidence.verify()?;
+        evidence.verify(&self.validator_set)?;
         let hash = evidence.evidence_hash();
         if !self.applied_evidence_hashes.insert(hash) {
             return Err(CoreError::EvidenceReplay { hash });
@@ -383,12 +390,13 @@ impl StateMachine {
     }
 
     /// Reconstruct a `StateMachine` from a previously exported snapshot.
-    pub fn from_snapshot(snapshot: StateSnapshot) -> Self {
+    pub fn from_snapshot(validator_set: ValidatorSetKeys, snapshot: StateSnapshot) -> Self {
         let mut accounts = BTreeMap::new();
         for (addr, acct) in snapshot.accounts {
             accounts.insert(addr, acct);
         }
         Self {
+            validator_set,
             accounts,
             validator_bonds: snapshot.validator_bonds,
             applied_evidence_hashes: snapshot.applied_evidence_hashes.into_iter().collect(),

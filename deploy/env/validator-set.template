@@ -1,0 +1,12 @@
+# qubit validator set v1 — PUBLIC KEYS ONLY (safe to distribute out-of-band).
+#
+# Assemble this file BEFORE first genesis from each operator's exported pubkeys:
+#   qubit-node key export-pubkey --key-file /etc/qubit/validator.key --id <N>
+#
+# Copy the completed file to /etc/qubit/validator-set on every machine (mode 0644).
+# Do NOT commit a production validator-set with real keys to a public repo.
+
+0 dsa=<hex1952> kem=<hex1184>
+1 dsa=<hex1952> kem=<hex1184>
+2 dsa=<hex1952> kem=<hex1184>
+3 dsa=<hex1952> kem=<hex1184>

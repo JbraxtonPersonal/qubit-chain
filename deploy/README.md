@@ -6,15 +6,14 @@ over real IPs instead of `127.0.0.1`. This is packaging and ops only — it does
 **not** change consensus, network, or storage code.
 
 Scope: a small, non-public testnet that you and your CTO operate. Not production
-infrastructure for untrusted third parties. See
-[Known limitations](#known-limitations-before-a-public-testnet) — one of them
-(validator key derivation) **must** be closed before opening this up publicly.
+infrastructure for untrusted third parties.
 
 ```
 deploy/
   env/
     validator.env.template     per-machine config (copy + fill in)
     validator-0.env.example    worked example with placeholder IPs
+    validator-set.template       public-key registry for genesis ceremony
   systemd/
     qubit-node.service         long-lived service unit (journald logging)
   scripts/
@@ -122,43 +121,48 @@ The unit restarts the node on crash (`Restart=on-failure`).
 
 ## 5. Key handling
 
-**Data directory (`/var/lib/qubit`).** This holds the durable chain state
-(redb). It is created by systemd `StateDirectory=qubit` with mode `0700`, owned
-by the `qubit` user. Do not commit it, do not copy it between machines (each node
-maintains its own), and keep the `0700` permissions.
+**Private key (`/etc/qubit/validator.key`).** Each machine holds its own
+ML-DSA-65 + ML-KEM-768 seeds in a single binary key file (magic `QBTKEY01`).
+The node loads it via `--key-file` / `QUBIT_KEY_FILE`. If the file does not
+exist on first start, a **cryptographically random** keypair is generated and
+written with mode `0600` (Unix). On load, permissions more open than `0600` are
+rejected.
 
-**Validator identity key — READ THIS.** There is an important gap today. The node
-does **not** load a private key from a file. Each validator's ML-DSA-65 signing
-key (and ML-KEM-768 transport key) is derived **deterministically from the
-validator id** at runtime:
+Generate explicitly (refuses to overwrite):
 
-```rust
-// crates/qubit-core/src/validator_keys.rs
-pub fn validator_keypair(id: ValidatorId) -> DsaKeypair {
-    DsaKeypair::from_seed([0xA0 | id; 32])
-}
+```bash
+sudo -u qubit qubit-node key generate --key-file /etc/qubit/validator.key
+sudo chmod 600 /etc/qubit/validator.key
+sudo chown qubit:qubit /etc/qubit/validator.key
 ```
 
-Consequences for separate machines:
+Never commit this file, never copy it between machines, never transmit it over
+the network.
 
-- There is no per-machine private key file to generate, store, or protect —
-  the key is a compile-time function of `--id`. So the requested "generate a key
-  on each machine, never commit it, never transmit it" workflow **cannot be
-  implemented as-is**, because there is no key material to move in the first
-  place.
-- Anyone who has the source (this repo) can derive **all four** validators'
-  private keys from their ids and impersonate any validator. That is acceptable
-  for a closed testnet run only by you and your CTO; it is **not** acceptable for
-  a public testnet.
+**Validator set (`/etc/qubit/validator-set`).** Genesis requires all four
+validators' **public** keys before any node can start fresh. This file contains
+public keys only — safe to distribute out-of-band (not safe to publish to the
+public internet if you care about operator privacy, but it is not a private key).
 
-This is flagged rather than papered over. Closing it is a small consensus/crypto
-change that is **out of scope for this ops-only step**: add a `--key-file` (or
-`QUBIT_KEY_FILE`) path that loads an operator-supplied ML-DSA-65 key, have genesis
-record the real public keys instead of the derived ones, and then this env/unit
-layout already has the right shape to point at `/etc/qubit/validator.key`
-(mode `0600`, owned by `qubit`, never committed). Until that lands, treat the
-whole testnet as trusted-operator-only. See
-[Known limitations](#known-limitations-before-a-public-testnet).
+**Genesis ceremony (do this once, before first block):**
+
+1. On each machine: generate `/etc/qubit/validator.key` (or let the node create
+   it on first dry run, then stop before genesis if peers aren't ready).
+2. On each machine, export that validator's pubkey line:
+   ```bash
+   qubit-node key export-pubkey --key-file /etc/qubit/validator.key --id <N>
+   ```
+3. One coordinator assembles `deploy/env/validator-set.template` into
+   `/etc/qubit/validator-set` with all four lines.
+4. Copy `/etc/qubit/validator-set` to every machine (mode `0644` is fine).
+5. Start all validators. Each node verifies its local pubkey matches its row in
+   the validator-set file before applying genesis.
+
+**Data directory (`/var/lib/qubit`).** Durable chain state (redb). Created by
+systemd `StateDirectory=qubit` with mode `0700`. Do not copy between machines.
+
+**Dev/CI only:** `--dev-keys` uses the old deterministic id-derived keys for
+repeatable local tests. Never use on a real multi-machine testnet.
 
 ## 6. Firewall
 
@@ -199,10 +203,8 @@ if any node is unreachable or reports halted, so it is usable in a cron/CI check
 
 ## Known limitations before a public testnet
 
-- **Validator keys are derived from the validator id, not operator-supplied.**
-  This is the blocker for going public — see [Key handling](#5-key-handling).
-  Needs a `--key-file` load path and genesis carrying real public keys (a
-  consensus/crypto change, deliberately out of scope for this ops step).
 - Uniform ports across machines are required (see [Ports](#2-ports-read-this--there-is-a-real-constraint)).
 - No TLS/auth on RPC or metrics — access is controlled purely by firewall IP
   allowlisting. Fine for an admin-only testnet, not for public exposure.
+- Validator-set file is required on every restart (not yet embedded in durable
+  chain state — keep `/etc/qubit/validator-set` backed up with your ops config).

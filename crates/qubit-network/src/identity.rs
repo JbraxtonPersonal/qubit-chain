@@ -4,7 +4,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::str::FromStr;
 
-use qubit_core::validator_keys::{validator_kem_keypair, validator_keypair};
+use qubit_core::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
 use qubit_crypto::{DsaKeypair, KemKeypair};
 
 /// Opaque network identity of a peer.
@@ -46,12 +46,21 @@ pub struct GossipIdentity {
 }
 
 impl GossipIdentity {
-    pub fn from_validator(validator_id: u8) -> Self {
+    pub fn new(validator_id: u8, dsa: DsaKeypair, kem: KemKeypair) -> Self {
         Self {
             validator_id,
-            kem: validator_kem_keypair(validator_id),
-            dsa: validator_keypair(validator_id),
+            kem,
+            dsa,
         }
+    }
+
+    /// Dev/test identity with deterministic keys (`--dev-keys`).
+    pub fn from_validator(validator_id: u8) -> Self {
+        Self::new(
+            validator_id,
+            dev_validator_keypair(validator_id),
+            dev_validator_kem_keypair(validator_id),
+        )
     }
 
     pub fn peer_id(&self) -> PeerId {

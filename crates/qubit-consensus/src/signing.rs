@@ -1,5 +1,6 @@
 use qubit_core::codec::Encode;
 use qubit_core::validator_keys::verify_validator_signature;
+use qubit_core::validator_set::ValidatorSetKeys;
 use qubit_core::Vote;
 use qubit_crypto::{DsaKeypair, DSA_SIG_LEN};
 
@@ -43,14 +44,15 @@ pub fn sign_proposal(
         .0
 }
 
-pub fn verify_vote(vote: &Vote, signature: &[u8; DSA_SIG_LEN]) -> bool {
-    verify_validator_signature(vote.validator, &vote_signing_bytes(vote), signature)
+pub fn verify_vote(set: &ValidatorSetKeys, vote: &Vote, signature: &[u8; DSA_SIG_LEN]) -> bool {
+    verify_validator_signature(set, vote.validator, &vote_signing_bytes(vote), signature)
 }
 
-pub fn verify_proposal(signed: &SignedProposal) -> bool {
+pub fn verify_proposal(set: &ValidatorSetKeys, signed: &SignedProposal) -> bool {
     signed.block.header.height == signed.height
         && signed.block.header.proposer == signed.proposer
         && verify_validator_signature(
+            set,
             signed.proposer,
             &proposal_signing_bytes(
                 signed.height,

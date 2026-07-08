@@ -124,7 +124,7 @@ fn consensus_until<F>(
 fn four_validators_finalize_block() {
     let (state, genesis) = dev_genesis();
     let mut engines: Vec<_> = (0..4)
-        .map(|v| ConsensusEngine::with_genesis(v, state.clone(), &genesis))
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
         .collect();
 
     run_consensus_until(&mut engines, |engines| {
@@ -159,8 +159,8 @@ fn min_active_floor_calculation_cases() {
 #[test]
 fn validator_catches_up_to_higher_round() {
     let (state, genesis) = dev_genesis();
-    let mut lagging = ConsensusEngine::with_genesis(0, state.clone(), &genesis);
-    let mut ahead = ConsensusEngine::with_genesis(1, state, &genesis);
+    let mut lagging = ConsensusEngine::with_dev_genesis(0, state.clone(), &genesis);
+    let mut ahead = ConsensusEngine::with_dev_genesis(1, state, &genesis);
 
     lagging.start_height(1);
     ahead.start_height(1);
@@ -186,7 +186,7 @@ fn validator_catches_up_to_higher_round() {
 fn three_validators_continue_when_one_absent() {
     let (state, genesis) = dev_genesis();
     let mut engines: Vec<_> = (0..3)
-        .map(|v| ConsensusEngine::with_genesis(v, state.clone(), &genesis))
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
         .collect();
 
     run_consensus_until(&mut engines, |engines| {
@@ -206,7 +206,7 @@ fn three_validators_continue_when_one_absent() {
 fn four_validators_finalize_after_one_marked_absent() {
     let (state, genesis) = dev_genesis();
     let mut engines: Vec<_> = (0..3)
-        .map(|v| ConsensusEngine::with_genesis(v, state.clone(), &genesis))
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
         .collect();
 
     for e in engines.iter_mut() {
@@ -264,9 +264,9 @@ fn four_validators_finalize_after_one_marked_absent() {
 #[test]
 fn partial_block_prevotes_do_not_deadlock_timeout() {
     let (state, genesis) = dev_genesis();
-    let mut proposer = ConsensusEngine::with_genesis(1, state.clone(), &genesis);
-    let mut voter0 = ConsensusEngine::with_genesis(0, state.clone(), &genesis);
-    let mut voter2 = ConsensusEngine::with_genesis(2, state, &genesis);
+    let mut proposer = ConsensusEngine::with_dev_genesis(1, state.clone(), &genesis);
+    let mut voter0 = ConsensusEngine::with_dev_genesis(0, state.clone(), &genesis);
+    let mut voter2 = ConsensusEngine::with_dev_genesis(2, state, &genesis);
 
     for e in [&mut voter0, &mut voter2] {
         e.mark_validator_absent(3);
@@ -300,7 +300,7 @@ fn partial_block_prevotes_do_not_deadlock_timeout() {
 fn four_validators_finalize_transfer() {
     let (state, genesis) = dev_genesis();
     let mut engines: Vec<_> = (0..4)
-        .map(|v| ConsensusEngine::with_genesis(v, state.clone(), &genesis))
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
         .collect();
 
     let sender = dev_keypair(0);
@@ -350,7 +350,7 @@ fn four_validators_finalize_transfer() {
 #[test]
 fn mempool_tx_included_in_block() {
     let (state, genesis) = dev_genesis();
-    let mut engine = ConsensusEngine::with_genesis(0, state, &genesis);
+    let mut engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
 
     let sender = dev_keypair(0);
     let recipient = Address::from_public_key(&dev_keypair(1).public.0);
@@ -376,7 +376,7 @@ fn mempool_tx_included_in_block() {
 fn forged_vote_is_rejected_and_does_not_count() {
     let (state, genesis) = dev_genesis();
     // Validator 2 is not proposer at height 1 round 0.
-    let mut engine = ConsensusEngine::with_genesis(2, state, &genesis);
+    let mut engine = ConsensusEngine::with_dev_genesis(2, state, &genesis);
     engine.start_height(1);
 
     let vote = Vote {
@@ -390,7 +390,11 @@ fn forged_vote_is_rejected_and_does_not_count() {
         vote,
         signature: [0u8; qubit_crypto::DSA_SIG_LEN],
     };
-    assert!(!signing::verify_vote(&forged.vote, &forged.signature));
+    assert!(!signing::verify_vote(
+        &ValidatorSetKeys::dev_derived(),
+        &forged.vote,
+        &forged.signature
+    ));
 
     engine.handle_message(ConsensusMessage::Vote(forged));
     assert_eq!(engine.prevote_count(), 0);
@@ -401,7 +405,7 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
     use qubit_core::DEV_TESTNET_BOND_AMOUNT;
 
     let (state, genesis) = dev_genesis();
-    let mut engine = ConsensusEngine::with_genesis(1, state, &genesis);
+    let mut engine = ConsensusEngine::with_dev_genesis(1, state, &genesis);
     engine.start_height(1);
 
     let equiv = 2u8;
@@ -518,7 +522,7 @@ fn follower_accepts_honest_finalized_block() {
     let (state, genesis) = dev_genesis();
     let block = honest_finalized_block(&state, &genesis);
 
-    let mut follower = ConsensusEngine::with_genesis(3, state, &genesis);
+    let mut follower = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     follower.start_height(1);
     follower.apply_external_finalized_block(block);
     assert_eq!(follower.finalized_height(), 1);
@@ -534,7 +538,7 @@ fn follower_rejects_byzantine_forged_commit_participants() {
     let mut forged = honest.clone();
     forged.commit_participants &= !(1 << 0);
 
-    let mut follower = ConsensusEngine::with_genesis(3, state.clone(), &genesis);
+    let mut follower = ConsensusEngine::with_dev_genesis(3, state.clone(), &genesis);
     follower.start_height(1);
     let events = follower.apply_external_finalized_block(forged);
     assert!(events.is_empty(), "forged block must be rejected");
@@ -548,7 +552,7 @@ fn follower_rejects_byzantine_forged_commit_participants() {
     let mut inflated = honest.clone();
     inflated.commit_precommits.retain(|v| v.vote.validator != 0);
     // bit 0 stays set in commit_participants -> certificate no longer backs it
-    let mut follower2 = ConsensusEngine::with_genesis(3, state, &genesis);
+    let mut follower2 = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     follower2.start_height(1);
     let events = follower2.apply_external_finalized_block(inflated);
     assert!(events.is_empty(), "unbacked participation claim must be rejected");
@@ -558,8 +562,8 @@ fn follower_rejects_byzantine_forged_commit_participants() {
 #[test]
 fn wrong_validator_signature_does_not_count_toward_quorum() {
     let (state, genesis) = dev_genesis();
-    let mut proposer = ConsensusEngine::with_genesis(1, state.clone(), &genesis);
-    let mut observer = ConsensusEngine::with_genesis(2, state, &genesis);
+    let mut proposer = ConsensusEngine::with_dev_genesis(1, state.clone(), &genesis);
+    let mut observer = ConsensusEngine::with_dev_genesis(2, state, &genesis);
     observer.start_height(1);
 
     let pending = collect_broadcasts(proposer.start_height(1));
@@ -619,7 +623,7 @@ fn catch_up_accepts_honest_block_and_advances() {
     let (state, genesis) = dev_genesis();
     let block = honest_finalized_block(&state, &genesis);
 
-    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let mut node = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     let events = node.catch_up_block(block);
 
     assert_eq!(node.finalized_height(), 1, "honest catch-up block must apply");
@@ -639,7 +643,7 @@ fn catch_up_rejects_tampered_state_root() {
     // claimed root — exactly what a buggy/malicious sync peer might serve.
     block.header.state_root[0] ^= 0xFF;
 
-    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let mut node = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     let events = node.catch_up_block(block);
 
     assert!(events.is_empty(), "tampered block must be rejected by sync");
@@ -657,7 +661,7 @@ fn catch_up_rejects_forged_commit_certificate() {
     // Corrupt a precommit signature: the supermajority proof no longer holds.
     block.commit_precommits[0].signature[0] ^= 0xFF;
 
-    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let mut node = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     let events = node.catch_up_block(block);
 
     assert!(
@@ -674,7 +678,7 @@ fn catch_up_rejects_block_that_does_not_link() {
     // Break chain linkage: prev_hash no longer matches our finalized head.
     block.header.prev_hash[0] ^= 0xFF;
 
-    let mut node = ConsensusEngine::with_genesis(3, state, &genesis);
+    let mut node = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     let events = node.catch_up_block(block);
 
     assert!(events.is_empty(), "non-linking block must be rejected");
@@ -685,7 +689,7 @@ fn catch_up_rejects_block_that_does_not_link() {
 fn unsigned_proposal_is_rejected() {
     let (state, genesis) = dev_genesis();
     // Validator 2 is not proposer at height 1 round 0.
-    let mut engine = ConsensusEngine::with_genesis(2, state, &genesis);
+    let mut engine = ConsensusEngine::with_dev_genesis(2, state, &genesis);
     engine.start_height(1);
 
     let mut block = genesis;
@@ -698,7 +702,7 @@ fn unsigned_proposal_is_rejected() {
         block,
         signature: [0u8; qubit_crypto::DSA_SIG_LEN],
     };
-    assert!(!unsigned.verify());
+    assert!(!unsigned.verify(&ValidatorSetKeys::dev_derived()));
     engine.handle_message(ConsensusMessage::Proposal(unsigned));
     assert!(engine.proposal.is_none());
 }

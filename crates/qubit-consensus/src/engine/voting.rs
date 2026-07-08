@@ -21,7 +21,7 @@ impl ConsensusEngine {
         if !self.is_participating(signed.vote.validator) {
             return Vec::new();
         }
-        if !signing::verify_vote(&signed.vote, &signed.signature) {
+        if !signing::verify_vote(&self.validator_set, &signed.vote, &signed.signature) {
             return Vec::new();
         }
 
@@ -70,7 +70,7 @@ impl ConsensusEngine {
 
     pub(crate) fn queue_equivocation_evidence(&mut self, vote_a: SignedVote, vote_b: SignedVote) {
         let evidence = EquivocationEvidence { vote_a, vote_b };
-        if evidence.verify().is_err() {
+        if evidence.verify(&self.validator_set).is_err() {
             return;
         }
         let hash = evidence.evidence_hash();

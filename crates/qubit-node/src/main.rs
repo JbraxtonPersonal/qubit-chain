@@ -7,6 +7,7 @@
 
 mod bootstrap;
 mod config;
+mod keys;
 mod wallet;
 
 use std::env;
@@ -24,6 +25,7 @@ use qubit_node::runtime::NodeRuntime;
 
 use bootstrap::bootstrap_engine;
 use config::{parse_node_config, print_node_help};
+use keys::NodeKeys;
 
 fn run_node() {
     // Structured logging must be installed before anything logs (including
@@ -35,6 +37,14 @@ fn run_node() {
         Err(e) => {
             eprintln!("error: {e}");
             print_node_help();
+            std::process::exit(1);
+        }
+    };
+
+    let node_keys = match NodeKeys::resolve(&config.key_mode, config.validator_id) {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to load validator keys");
             std::process::exit(1);
         }
     };
@@ -59,10 +69,15 @@ fn run_node() {
         .collect();
 
     let gossip = match GossipNode::bind(
-        GossipIdentity::from_validator(config.validator_id),
+        GossipIdentity::new(
+            config.validator_id,
+            node_keys.material.dsa.clone(),
+            node_keys.material.kem.clone(),
+        ),
         config.listen,
         config.bootstrap.clone(),
         config.max_peers,
+        Arc::new(node_keys.validator_set.clone()),
     ) {
         Ok(g) => g,
         Err(e) => {
@@ -72,7 +87,7 @@ fn run_node() {
     };
     let (outbound_tx, outbound_rx) = mpsc::channel();
 
-    let (engine, store) = match bootstrap_engine(config.validator_id, &config.data_dir) {
+    let (engine, store) = match bootstrap_engine(config.validator_id, &config.data_dir, &node_keys) {
         Ok(pair) => pair,
         Err(e) => {
             tracing::error!(error = %e, "failed to initialize durable storage");
@@ -113,6 +128,13 @@ fn run_node() {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.len() >= 2 && args[1] == "key" {
+        if let Err(e) = keys::run_key_subcommand() {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() >= 2 && args[1] == "wallet" {
         if let Err(e) = wallet::run_wallet() {
             eprintln!("error: {e}");

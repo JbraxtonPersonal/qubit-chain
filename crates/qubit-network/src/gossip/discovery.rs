@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use qubit_core::validator_set::ValidatorSetKeys;
+
 use crate::identity::{GossipIdentity, PeerId, PeerInfo};
 use crate::peerbook::PeerBook;
 use crate::NetworkMessage;
@@ -35,6 +37,7 @@ const DISCOVERED_DIAL_ATTEMPTS: u32 = 1;
 /// drive discovery against a single node's connection state.
 pub(crate) struct Discovery {
     identity: GossipIdentity,
+    validator_set: Arc<ValidatorSetKeys>,
     peers_store: Arc<Mutex<Vec<PeerConnection>>>,
     book: Arc<Mutex<PeerBook>>,
     app_tx: Sender<NetworkMessage>,
@@ -48,6 +51,7 @@ pub(crate) struct Discovery {
 impl Discovery {
     pub(crate) fn new(
         identity: GossipIdentity,
+        validator_set: Arc<ValidatorSetKeys>,
         peers_store: Arc<Mutex<Vec<PeerConnection>>>,
         book: Arc<Mutex<PeerBook>>,
         app_tx: Sender<NetworkMessage>,
@@ -56,6 +60,7 @@ impl Discovery {
     ) -> Arc<Self> {
         Arc::new(Self {
             identity,
+            validator_set,
             peers_store,
             book,
             app_tx,
@@ -173,7 +178,12 @@ impl Discovery {
             }
             match TcpStream::connect(peer.addr) {
                 Ok(stream) => {
-                    match establish_outbound(stream, &self.identity, peer.id.validator_id()) {
+                    match establish_outbound(
+                        stream,
+                        &self.identity,
+                        peer.id.validator_id(),
+                        &self.validator_set,
+                    ) {
                         Ok(conn) => {
                             self.register_connection(conn);
                             return;

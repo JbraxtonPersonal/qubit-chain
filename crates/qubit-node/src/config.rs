@@ -8,6 +8,8 @@ use std::str::FromStr;
 use qubit_consensus::validator::ValidatorSet;
 use qubit_network::{peers_for_testnet, PeerInfo, DEFAULT_MAX_CONNECTIONS};
 
+use crate::keys::{default_key_file, default_validator_set_file, KeyMode};
+
 /// Default parent directory for per-validator durable state.
 ///
 /// A concrete default (rather than requiring `--data-dir`) is deliberate: a
@@ -30,6 +32,7 @@ pub struct NodeConfig {
     pub data_dir: PathBuf,
     /// Always-on metrics/health HTTP endpoint (`/metrics`, `/healthz`).
     pub metrics: SocketAddr,
+    pub key_mode: KeyMode,
 }
 
 pub fn parse_node_config() -> Result<NodeConfig, String> {
@@ -41,6 +44,9 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut max_peers = DEFAULT_MAX_CONNECTIONS;
     let mut data_dir: Option<PathBuf> = None;
     let mut metrics: Option<SocketAddr> = None;
+    let mut dev_keys = false;
+    let mut key_file: Option<PathBuf> = None;
+    let mut validator_set: Option<PathBuf> = None;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -105,6 +111,19 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                     SocketAddr::from_str(raw).map_err(|e| format!("invalid --metrics-addr: {e}"))?,
                 );
             }
+            "--dev-keys" => {
+                dev_keys = true;
+            }
+            "--key-file" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --key-file value")?;
+                key_file = Some(PathBuf::from(raw));
+            }
+            "--validator-set" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --validator-set value")?;
+                validator_set = Some(PathBuf::from(raw));
+            }
             "--help" | "-h" => {
                 print_node_help();
                 std::process::exit(0);
@@ -129,6 +148,18 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let metrics =
         metrics.unwrap_or_else(|| SocketAddr::new(rpc.ip(), rpc.port().saturating_add(1000)));
 
+    let key_mode = if dev_keys {
+        if key_file.is_some() || validator_set.is_some() {
+            return Err("--dev-keys cannot be combined with --key-file or --validator-set".into());
+        }
+        KeyMode::Dev
+    } else {
+        KeyMode::File {
+            key_file: key_file.unwrap_or_else(default_key_file),
+            validator_set: validator_set.unwrap_or_else(default_validator_set_file),
+        }
+    };
+
     Ok(NodeConfig {
         validator_id,
         listen,
@@ -137,6 +168,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         max_peers,
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
         metrics,
+        key_mode,
     })
 }
 
@@ -174,7 +206,13 @@ pub fn print_node_help() {
          --peers           DEPRECATED: positional gossip addresses (ids implied by order)\n  \
          --max-peers       Max simultaneous peer connections (default 32)\n  \
          --data-dir        Durable state directory (default ./qubit-data)\n  \
-         --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n\n\
+         --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
+         --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
+         --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
+         --dev-keys        DEV/CI ONLY: deterministic keys from validator id\n\n\
+         Key subcommands:\n  \
+         key export-pubkey --key-file <path> [--id <0-3>]\n  \
+         key generate --key-file <path>\n\n\
          Wallet subcommands:\n  \
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \

@@ -1,0 +1,183 @@
+//! Validator key loading and `key` subcommands.
+
+use std::env;
+use std::path::PathBuf;
+
+use qubit_core::{ValidatorKeyMaterial, ValidatorSetKeys};
+
+/// How this node obtains its validator keys.
+#[derive(Clone, Debug)]
+pub enum KeyMode {
+    /// Deterministic dev/test keys (`--dev-keys`). CI and local harnesses only.
+    Dev,
+    /// Production: load/generate private key file + validator-set registry.
+    File {
+        key_file: PathBuf,
+        validator_set: PathBuf,
+    },
+}
+
+/// Resolved local keys + the chain's validator-set registry.
+pub struct NodeKeys {
+    pub material: ValidatorKeyMaterial,
+    pub validator_set: ValidatorSetKeys,
+}
+
+impl NodeKeys {
+    pub fn resolve(mode: &KeyMode, validator_id: u8) -> Result<Self, String> {
+        match mode {
+            KeyMode::Dev => Ok(Self {
+                material: ValidatorKeyMaterial::dev_derived(validator_id),
+                validator_set: ValidatorSetKeys::dev_derived(),
+            }),
+            KeyMode::File {
+                key_file,
+                validator_set,
+            } => {
+                let material = ValidatorKeyMaterial::load_or_generate(key_file)
+                    .map_err(|e| format!("key file {}: {e:?}", key_file.display()))?;
+                let set = ValidatorSetKeys::load(validator_set)
+                    .map_err(|e| format!("validator-set {}: {e:?}", validator_set.display()))?;
+                set.assert_local_keys(validator_id, &material.dsa.public, &material.kem.public)
+                    .map_err(|e| format!("{e:?}"))?;
+                Ok(Self {
+                    material,
+                    validator_set: set,
+                })
+            }
+        }
+    }
+}
+
+pub fn run_key_subcommand() -> Result<(), String> {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 3 {
+        return Err("usage: qubit-node key <export-pubkey|generate> --key-file <path> [--id <0-3>]".into());
+    }
+
+    match args[2].as_str() {
+        "export-pubkey" => key_export_pubkey(&args[3..]),
+        "generate" => key_generate(&args[3..]),
+        other => Err(format!("unknown key subcommand: {other}")),
+    }
+}
+
+fn key_export_pubkey(args: &[String]) -> Result<(), String> {
+    let mut key_file: Option<PathBuf> = None;
+    let mut validator_id = 0u8;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--key-file" => {
+                i += 1;
+                key_file = Some(PathBuf::from(args.get(i).ok_or("missing --key-file value")?));
+            }
+            "--id" => {
+                i += 1;
+                validator_id = args
+                    .get(i)
+                    .ok_or("missing --id value")?
+                    .parse()
+                    .map_err(|_| "invalid --id")?;
+            }
+            "--help" | "-h" => {
+                print_key_help();
+                return Ok(());
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+        i += 1;
+    }
+    let path = key_file.ok_or("missing --key-file")?;
+    let material = ValidatorKeyMaterial::load(&path)
+        .map_err(|e| format!("load {}: {e:?}", path.display()))?;
+    println!("{}", material.export_pubkey_line(validator_id));
+    Ok(())
+}
+
+fn key_generate(args: &[String]) -> Result<(), String> {
+    let mut key_file: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--key-file" => {
+                i += 1;
+                key_file = Some(PathBuf::from(args.get(i).ok_or("missing --key-file value")?));
+            }
+            "--help" | "-h" => {
+                print_key_help();
+                return Ok(());
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+        i += 1;
+    }
+    let path = key_file.ok_or("missing --key-file")?;
+    if path.exists() {
+        return Err(format!(
+            "refusing to overwrite existing key file {}",
+            path.display()
+        ));
+    }
+    let material = ValidatorKeyMaterial::generate();
+    material
+        .write(&path)
+        .map_err(|e| format!("write {}: {e:?}", path.display()))?;
+    eprintln!(
+        "wrote new validator key to {} (mode 0600 on Unix)",
+        path.display()
+    );
+    eprintln!("export public keys for the genesis ceremony with:");
+    eprintln!("  qubit-node key export-pubkey --key-file {}", path.display());
+    Ok(())
+}
+
+pub fn print_key_help() {
+    eprintln!(
+        "qubit-node key — validator key management\n\n\
+         Subcommands:\n  \
+         key export-pubkey --key-file <path> [--id <0-3>]\n    \
+         Print validator-set line (public keys only) for genesis ceremony.\n  \
+         key generate --key-file <path>\n    \
+         Generate a new random key file (refuses to overwrite).\n\n\
+         The node also auto-generates --key-file on first startup if missing."
+    );
+}
+
+/// Default key file when not overridden (matches deploy templates).
+pub fn default_key_file() -> PathBuf {
+    env::var("QUBIT_KEY_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/etc/qubit/validator.key"))
+}
+
+/// Default validator-set path when not overridden.
+pub fn default_validator_set_file() -> PathBuf {
+    env::var("QUBIT_VALIDATOR_SET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/etc/qubit/validator-set"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_mode_matches_validator_set() {
+        let keys = NodeKeys::resolve(&KeyMode::Dev, 2).unwrap();
+        keys.validator_set
+            .assert_local_keys(2, &keys.material.dsa.public, &keys.material.kem.public)
+            .unwrap();
+    }
+
+    #[test]
+    fn generate_and_export_roundtrip() {
+        let path = std::env::temp_dir().join(format!("qubit-export-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let material = ValidatorKeyMaterial::generate();
+        material.write(&path).unwrap();
+        let loaded = ValidatorKeyMaterial::load(&path).unwrap();
+        assert_eq!(loaded.dsa.public, material.dsa.public);
+        let _ = std::fs::remove_file(path);
+    }
+}

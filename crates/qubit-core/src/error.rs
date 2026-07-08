@@ -14,4 +14,6 @@ pub enum CoreError {
     /// A persisted snapshot was written with a schema version this build does
     /// not understand. Fail loudly rather than misinterpret bytes (migration hook).
     UnsupportedSchema { found: u32, supported: u32 },
+    /// Key file or validator-set configuration error.
+    KeyFile { path: String, reason: String },
 }

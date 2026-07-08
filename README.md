@@ -29,7 +29,9 @@ cargo run -p qubit-node -- --id 0 --listen 127.0.0.1:9000 --bootstrap-peers 1@12
 
 Key options: `--bootstrap-peers <id@addr,...>` (seed peers), `--max-peers <N>`
 (connection cap, default 32), `--data-dir <path>` (durable state),
-`--metrics-addr <addr>` (health/metrics endpoint, default `rpc port + 1000`).
+`--metrics-addr <addr>` (health/metrics endpoint, default `rpc port + 1000`),
+`--key-file` / `--validator-set` (production keys; see [deploy/README.md](deploy/README.md)),
+`--dev-keys` (CI/local tests only — deterministic keys from validator id).
 The legacy `--peers <addr,...>` flag (positional validator ids) is still
 accepted but deprecated in favor of `--bootstrap-peers`.
 

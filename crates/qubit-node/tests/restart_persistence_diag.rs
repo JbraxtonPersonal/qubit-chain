@@ -26,6 +26,7 @@ use qubit_core::account::Address;
 use qubit_core::dev_keypair;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
 use qubit_core::state::StateMachine;
+use qubit_core::ValidatorSetKeys;
 use qubit_core::transaction::{SignedTransaction, Transaction};
 use qubit_node::rpc::{rpc_get_balance, rpc_get_status, rpc_get_validator_bond, rpc_submit_tx};
 use qubit_storage::{ChainSnapshot, ChainStore};
@@ -73,6 +74,7 @@ fn spawn_node(id: u8, base: &Path, peers: &str) -> Child {
         &rpc(id).to_string(),
         "--data-dir",
         base.to_str().unwrap(),
+        "--dev-keys",
     ]);
     // Only pass --peers when non-empty; an empty argument can be dropped by the
     // OS argv handling and cause the next flag to be misread as its value.
@@ -165,7 +167,7 @@ fn read_disk(base: &Path, id: u8) -> Option<(u64, [u8; 32], u64, u64)> {
     // Recompute the state_root from the persisted snapshot and cross-check it
     // against the persisted block's committed root — proves block + state were
     // stored atomically as a matching pair.
-    let state = StateMachine::from_snapshot(snapshot.state.clone());
+    let state = StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.state.clone());
     let root = state.state_root();
     let bal0 = balance_from_snapshot(&snapshot, addr_for(0));
     let bal1 = balance_from_snapshot(&snapshot, addr_for(1));
@@ -443,7 +445,9 @@ fn atomicity_crash_during_commits_never_tears() {
         //    state_root of the block at the persisted height. If a crash had
         //    left new-block + old-state (or vice versa), these would differ.
         let block_at_h = &chain[h as usize];
-        let recomputed = StateMachine::from_snapshot(snapshot.state.clone()).state_root();
+        let recomputed =
+            StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.state.clone())
+                .state_root();
         assert_eq!(
             recomputed, block_at_h.header.state_root,
             "iter {iter}: TORN WRITE — snapshot state_root != block {h} committed root"

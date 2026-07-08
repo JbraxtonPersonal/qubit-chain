@@ -3,25 +3,24 @@
 use std::path::Path;
 
 use qubit_consensus::engine::ConsensusEngine;
-use qubit_core::dev_genesis;
+use qubit_core::genesis;
 use qubit_storage::ChainStore;
 
+use crate::keys::NodeKeys;
+
 /// Build the consensus engine, resuming from durable state when available.
-///
-/// - If the store holds a snapshot, rebuild the engine from disk at the exact
-///   persisted height (no genesis reset, no history replay). This is what lets a
-///   node — including a full-cluster restart with no peers yet reachable —
-///   resume from its own local data.
-/// - Otherwise (first run) apply dev genesis and immediately persist it so the
-///   store is never empty after startup.
 pub fn bootstrap_engine(
     validator_id: u8,
     data_dir: &Path,
+    keys: &NodeKeys,
 ) -> Result<(ConsensusEngine, ChainStore), String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
     let db_path = data_dir.join(format!("validator-{validator_id}.redb"));
     let store = ChainStore::open(&db_path).map_err(|e| format!("open store: {e}"))?;
+
+    let signing_key = keys.material.dsa.clone();
+    let validator_set = keys.validator_set.clone();
 
     match store.load_snapshot().map_err(|e| format!("load snapshot: {e}"))? {
         Some(snapshot) => {
@@ -29,22 +28,35 @@ pub fn bootstrap_engine(
             let chain = store
                 .load_chain(height)
                 .map_err(|e| format!("load chain 0..={height}: {e}"))?;
-            eprintln!(
-                "resuming validator {validator_id} from durable state at finalized height {height} ({})",
-                db_path.display()
+            tracing::info!(
+                validator = validator_id,
+                height,
+                path = %db_path.display(),
+                "resuming from durable state"
             );
-            let engine = ConsensusEngine::from_snapshot(validator_id, snapshot, chain);
+            let engine = ConsensusEngine::from_snapshot(
+                validator_id,
+                snapshot,
+                chain,
+                signing_key,
+                validator_set,
+            );
             Ok((engine, store))
         }
         None => {
-            eprintln!(
-                "no durable state found; initializing validator {validator_id} from genesis ({})",
-                db_path.display()
+            tracing::info!(
+                validator = validator_id,
+                path = %db_path.display(),
+                "no durable state; initializing from genesis"
             );
-            let (state, genesis_block) = dev_genesis();
-            let engine = ConsensusEngine::with_genesis(validator_id, state, &genesis_block);
-            // Record genesis so the store is never empty after first startup.
-            // Persistence is a node concern, so the node writes it directly.
+            let (state, genesis_block) = genesis(&validator_set);
+            let engine = ConsensusEngine::with_genesis(
+                validator_id,
+                state,
+                &genesis_block,
+                signing_key,
+                validator_set,
+            );
             qubit_node::persistence::persist_finalized(
                 &store,
                 &genesis_block,

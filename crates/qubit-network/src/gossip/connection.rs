@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use qubit_core::validator_set::ValidatorSetKeys;
+
 use crate::codec::{decode_frame, encode_frame};
 use crate::identity::GossipIdentity;
 use crate::session::{handshake_inbound, handshake_outbound, EncryptedSession};
@@ -107,9 +109,10 @@ pub(crate) fn establish_outbound(
     mut stream: TcpStream,
     identity: &GossipIdentity,
     peer_id: u8,
+    validator_set: &ValidatorSetKeys,
 ) -> Result<PeerConnection, TransportError> {
     configure_stream(&stream)?;
-    let session = handshake_outbound(&mut stream, identity, peer_id)?;
+    let session = handshake_outbound(&mut stream, identity, peer_id, validator_set)?;
     Ok(PeerConnection {
         stream,
         session: Arc::new(Mutex::new(session)),
@@ -119,9 +122,10 @@ pub(crate) fn establish_outbound(
 pub(crate) fn establish_inbound(
     mut stream: TcpStream,
     identity: &GossipIdentity,
+    validator_set: &ValidatorSetKeys,
 ) -> Result<PeerConnection, TransportError> {
     configure_stream(&stream)?;
-    let session = handshake_inbound(&mut stream, identity)?;
+    let session = handshake_inbound(&mut stream, identity, validator_set)?;
     Ok(PeerConnection {
         stream,
         session: Arc::new(Mutex::new(session)),

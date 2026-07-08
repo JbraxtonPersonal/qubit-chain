@@ -4,6 +4,7 @@ use crate::account::{Account, Address};
 use crate::block::{Block, BlockHeader};
 use crate::state::StateMachine;
 use crate::validator::{ValidatorId, DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
+use crate::validator_set::ValidatorSetKeys;
 
 pub const DEV_ACCOUNT_COUNT: usize = 8;
 pub const DEV_GENESIS_BALANCE: u64 = 1_000_000;
@@ -13,14 +14,15 @@ pub fn dev_keypair(index: u8) -> DsaKeypair {
     DsaKeypair::from_seed([index; 32])
 }
 
-/// Dev genesis state: 8 accounts (seeds 0..7) each with 1_000_000 balance.
+/// Dev genesis with deterministic validator keys (`ValidatorSetKeys::dev_derived`).
 pub fn dev_genesis() -> (StateMachine, Block) {
-    let mut state = StateMachine::new();
+    genesis(&ValidatorSetKeys::dev_derived())
+}
 
-    // Test-only devnet placeholder bonds for validators 0..3.
-    //
-    // IMPORTANT: placeholder values for Phase 1 slashing tests only.
-    // Do not confuse with real tokenomics decisions from Phase 4.
+/// Build genesis state for the given validator-set registry.
+pub fn genesis(validator_set: &ValidatorSetKeys) -> (StateMachine, Block) {
+    let mut state = StateMachine::new(validator_set.clone());
+
     for vid in 0..VALIDATOR_COUNT {
         let _ = state.set_validator_bonded_stake(vid as ValidatorId, DEV_TESTNET_BOND_AMOUNT);
     }

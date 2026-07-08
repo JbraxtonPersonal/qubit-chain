@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use qubit_consensus::message::ConsensusMessage;
 use qubit_core::transaction::SignedTransaction;
+use qubit_core::ValidatorSetKeys;
 
 use crate::identity::{GossipIdentity, PeerId, PeerInfo};
 use crate::peerbook::PeerBook;
@@ -62,6 +63,7 @@ impl GossipNode {
         listen: SocketAddr,
         bootstrap: Vec<PeerInfo>,
         max_connections: usize,
+        validator_set: Arc<ValidatorSetKeys>,
     ) -> Result<Self, TransportError> {
         let listener = TcpListener::bind(listen)?;
         listener.set_nonblocking(true)?;
@@ -79,6 +81,7 @@ impl GossipNode {
 
         let discovery = Discovery::new(
             identity.clone(),
+            Arc::clone(&validator_set),
             Arc::clone(&peers_store),
             Arc::clone(&book),
             app_tx,
@@ -87,7 +90,13 @@ impl GossipNode {
         );
 
         Self::spawn_writer(Arc::clone(&peers_store), Arc::clone(&alive), out_rx);
-        Self::spawn_acceptor(listener, identity, Arc::clone(&discovery), Arc::clone(&alive));
+        Self::spawn_acceptor(
+            listener,
+            identity,
+            Arc::clone(&validator_set),
+            Arc::clone(&discovery),
+            Arc::clone(&alive),
+        );
 
         // Initial bootstrap dials (long retry: peers may still be starting up).
         for peer in bootstrap {
@@ -124,13 +133,14 @@ impl GossipNode {
     fn spawn_acceptor(
         listener: TcpListener,
         identity: GossipIdentity,
+        validator_set: Arc<ValidatorSetKeys>,
         discovery: Arc<Discovery>,
         alive: Arc<AtomicBool>,
     ) {
         thread::spawn(move || {
             while alive.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => match establish_inbound(stream, &identity) {
+                    Ok((stream, _)) => match establish_inbound(stream, &identity, &validator_set) {
                         Ok(conn) => discovery.register_inbound(conn),
                         Err(e) => {
                             tracing::warn!(
@@ -287,15 +297,21 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn dev_validator_set() -> Arc<ValidatorSetKeys> {
+        Arc::new(ValidatorSetKeys::dev_derived())
+    }
+
     fn bind_pair(id_a: u8, id_b: u8) -> (GossipNode, GossipNode, SocketAddr, SocketAddr) {
         let addr_a = ephemeral_addr();
         let addr_b = ephemeral_addr();
+        let set = dev_validator_set();
         eprintln!("binding gossip pair: v{id_a}@{addr_a} <-> v{id_b}@{addr_b}");
         let node_a = GossipNode::bind(
             GossipIdentity::from_validator(id_a),
             addr_a,
             vec![PeerInfo::new(PeerId::from_validator(id_b), addr_b)],
             DEFAULT_MAX_CONNECTIONS,
+            Arc::clone(&set),
         )
         .unwrap();
         let node_b = GossipNode::bind(
@@ -303,6 +319,7 @@ mod tests {
             addr_b,
             vec![PeerInfo::new(PeerId::from_validator(id_a), addr_a)],
             DEFAULT_MAX_CONNECTIONS,
+            set,
         )
         .unwrap();
         (node_a, node_b, addr_a, addr_b)
@@ -473,11 +490,13 @@ mod tests {
         let addr_b = ephemeral_addr();
         let addr_a = ephemeral_addr();
         eprintln!("plaintext rejection test: v0@{addr_a} v1@{addr_b}");
+        let set = dev_validator_set();
         let node_a = GossipNode::bind(
             GossipIdentity::from_validator(0),
             addr_a,
             vec![PeerInfo::new(PeerId::from_validator(1), addr_b)],
             DEFAULT_MAX_CONNECTIONS,
+            Arc::clone(&set),
         )
         .unwrap();
         let node_b = GossipNode::bind(
@@ -485,6 +504,7 @@ mod tests {
             addr_b,
             vec![PeerInfo::new(PeerId::from_validator(0), addr_a)],
             DEFAULT_MAX_CONNECTIONS,
+            set,
         )
         .unwrap();
 
@@ -513,12 +533,14 @@ mod tests {
     fn wire_bytes_are_not_plaintext_codec() {
         let alice = GossipIdentity::from_validator(0);
         let bob = GossipIdentity::from_validator(1);
+        let set = ValidatorSetKeys::dev_derived();
+        let set_srv = set.clone();
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut session = handshake_inbound(&mut stream, &bob).unwrap();
+            let mut session = handshake_inbound(&mut stream, &bob, &set_srv).unwrap();
             let frame = read_raw_frame(&mut stream).unwrap();
             assert_eq!(frame[0], 0x01); // WIRE_ENCRYPTED
             let plain = session.decrypt_payload(&frame).unwrap();
@@ -528,7 +550,7 @@ mod tests {
         });
 
         let mut stream = TcpStream::connect(addr).unwrap();
-        let mut session = handshake_outbound(&mut stream, &alice, 1).unwrap();
+        let mut session = handshake_outbound(&mut stream, &alice, 1, &set).unwrap();
         let wire = session.encrypt_frame(&encode_frame(&NetworkMessage::Ping));
         stream.write_all(&wire).unwrap();
         stream.flush().unwrap();
