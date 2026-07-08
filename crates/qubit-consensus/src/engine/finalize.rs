@@ -164,10 +164,11 @@ impl ConsensusEngine {
 
     pub(crate) fn commit_finalized_block(&mut self, block: Block) -> Vec<ConsensusEvent> {
         if let Err(e) = self.state.apply_block(&block) {
-            eprintln!(
-                "finalize: apply_block failed at height {} ({} txs): {e:?}",
-                block.header.height,
-                block.transactions.len()
+            tracing::error!(
+                height = block.header.height,
+                txs = block.transactions.len(),
+                error = ?e,
+                "finalize: apply_block failed"
             );
             return Vec::new();
         }

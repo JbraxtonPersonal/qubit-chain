@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use qubit_core::VALIDATOR_COUNT;
 use qubit_network::{GossipIdentity, GossipNode};
+use qubit_node::observe::{self, registry::HealthRegistry};
 use qubit_node::rpc;
 use qubit_node::runtime::NodeRuntime;
 
@@ -24,6 +26,10 @@ use bootstrap::bootstrap_engine;
 use config::{parse_node_config, print_node_help};
 
 fn run_node() {
+    // Structured logging must be installed before anything logs (including
+    // config parsing warnings).
+    observe::logging::init();
+
     let config = match parse_node_config() {
         Ok(c) => c,
         Err(e) => {
@@ -33,13 +39,14 @@ fn run_node() {
         }
     };
 
-    eprintln!(
-        "qubit-node starting validator={} listen={} rpc={} bootstrap={} max_peers={}",
-        config.validator_id,
-        config.listen,
-        config.rpc,
-        config.bootstrap.len(),
-        config.max_peers
+    tracing::info!(
+        validator = config.validator_id,
+        listen = %config.listen,
+        rpc = %config.rpc,
+        metrics = %config.metrics,
+        bootstrap = config.bootstrap.len(),
+        max_peers = config.max_peers,
+        "qubit-node starting"
     );
 
     // The RPC catch-up/liveness plane targets the explicitly-configured peers.
@@ -59,7 +66,7 @@ fn run_node() {
     ) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("failed to bind network: {e:?}");
+            tracing::error!(error = ?e, "failed to bind network");
             std::process::exit(1);
         }
     };
@@ -68,23 +75,39 @@ fn run_node() {
     let (engine, store) = match bootstrap_engine(config.validator_id, &config.data_dir) {
         Ok(pair) => pair,
         Err(e) => {
-            eprintln!("failed to initialize durable storage: {e}");
+            tracing::error!(error = %e, "failed to initialize durable storage");
             std::process::exit(1);
         }
     };
+
+    // Seed observability with the bonds already in effect so the slash watcher's
+    // baseline is genesis/resumed state, not a spurious set of "slashes".
+    let mut initial_bonds = [0u64; VALIDATOR_COUNT];
+    for (id, bond) in initial_bonds.iter_mut().enumerate() {
+        *bond = engine.state().validator_bonded_stake(id as u8).unwrap_or(0);
+    }
+    let registry = Arc::new(HealthRegistry::new(initial_bonds));
+
     let consensus = Arc::new(Mutex::new(engine));
 
-    rpc::spawn_rpc_server(config.rpc, Arc::clone(&consensus), peer_rpcs.clone(), outbound_tx);
+    rpc::spawn_rpc_server(
+        config.rpc,
+        Arc::clone(&consensus),
+        peer_rpcs.clone(),
+        Arc::clone(&registry),
+        outbound_tx,
+    );
+    observe::http::spawn(config.metrics, Arc::clone(&consensus), Arc::clone(&registry));
 
     if !gossip.wait_for_peers(1, Duration::from_secs(8)) {
-        eprintln!(
-            "warning: no gossip peers connected yet (have {})",
-            gossip.connected_peer_count()
+        tracing::warn!(
+            connected = gossip.connected_peer_count(),
+            "no gossip peers connected yet"
         );
     }
     thread::sleep(Duration::from_millis(500));
 
-    let runtime = NodeRuntime::new(gossip, consensus, peer_rpcs, store, outbound_rx);
+    let runtime = NodeRuntime::new(gossip, consensus, peer_rpcs, store, registry, outbound_rx);
     runtime.run();
 }
 

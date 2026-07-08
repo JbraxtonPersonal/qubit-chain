@@ -17,9 +17,10 @@ use qubit_storage::ChainStore;
 /// rather than serving corrupt local state.
 pub fn persist_finalized(store: &ChainStore, block: &Block, snapshot: &ChainSnapshot) {
     if let Err(e) = store.commit_block(block, snapshot) {
-        eprintln!(
-            "PERSIST ERROR: failed to durably store finalized height {}: {e}",
-            block.header.height
+        tracing::error!(
+            height = block.header.height,
+            error = %e,
+            "PERSIST ERROR: failed to durably store finalized block"
         );
     }
 }

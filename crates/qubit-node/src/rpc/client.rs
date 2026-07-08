@@ -14,6 +14,8 @@ use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
 use qubit_core::transaction::SignedTransaction;
 
+use crate::observe::NodeHealth;
+
 use super::protocol::RpcRequest;
 use super::wire::{decode_error, read_frame, rpc_call, tcp_connect};
 
@@ -358,6 +360,20 @@ pub fn rpc_get_halt_status(rpc: SocketAddr) -> Result<HaltStatusView, String> {
                 active_count,
                 min_active_floor,
             })
+        }
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
+/// Fetch the aggregate always-on health snapshot from a node's RPC.
+pub fn rpc_get_node_health(rpc: SocketAddr) -> Result<NodeHealth, String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetNodeHealth)?;
+    match resp.first() {
+        Some(11) => {
+            let (health, _) =
+                NodeHealth::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            Ok(health)
         }
         Some(2) => Err(decode_error(&resp)),
         _ => Err("unexpected rpc response".into()),

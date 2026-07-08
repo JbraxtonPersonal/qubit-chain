@@ -69,7 +69,9 @@ pub(crate) fn broadcast_to_peers(
     let mut guard = peers_store.lock().unwrap();
     for i in failed.into_iter().rev() {
         if i < guard.len() {
+            let peer_id = guard[i].peer_validator_id();
             guard.remove(i);
+            tracing::info!(peer = ?peer_id, "gossip peer disconnected (send failed)");
         }
     }
 }

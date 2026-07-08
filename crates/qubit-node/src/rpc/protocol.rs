@@ -10,6 +10,8 @@ use qubit_core::codec::{Decode, Encode};
 use qubit_core::transaction::SignedTransaction;
 use qubit_core::CoreError;
 
+use crate::observe::NodeHealth;
+
 #[derive(Clone, Debug)]
 pub(crate) enum RpcRequest {
     GetBalance(Address),
@@ -21,6 +23,8 @@ pub(crate) enum RpcRequest {
     GetBlockRange { start: u64, count: u16 },
     GetValidatorBond(u8),
     GetHaltStatus,
+    /// Aggregate always-on health snapshot (observability).
+    GetNodeHealth,
     /// Ingest a transaction from a peer validator (no re-relay).
     PushTx(SignedTransaction),
     /// Live consensus view (integration diagnostics).
@@ -59,6 +63,7 @@ impl Encode for RpcRequest {
                 id.encode(out);
             }
             RpcRequest::GetHaltStatus => out.push(9),
+            RpcRequest::GetNodeHealth => out.push(11),
             RpcRequest::PushTx(tx) => {
                 out.push(5);
                 tx.encode(out);
@@ -119,6 +124,7 @@ impl Decode for RpcRequest {
                 off += n;
                 Ok((RpcRequest::GetBlockRange { start, count }, off))
             }
+            11 => Ok((RpcRequest::GetNodeHealth, 1)),
             _ => Err(CoreError::InvalidEncoding),
         }
     }
@@ -136,6 +142,8 @@ pub(crate) enum RpcResponse {
     /// requested if the server holds fewer, including empty).
     Blocks(Vec<Block>),
     ValidatorBond { bonded: u64, active: bool },
+    /// Aggregate always-on health snapshot (observability).
+    NodeHealthResp(NodeHealth),
     HaltStatus {
         halted_insufficient_validators: bool,
         active_count: u8,
@@ -207,6 +215,10 @@ impl Encode for RpcResponse {
                 out.push(8);
                 bonded.encode(out);
                 (*active as u8).encode(out);
+            }
+            RpcResponse::NodeHealthResp(health) => {
+                out.push(11);
+                health.encode(out);
             }
             RpcResponse::HaltStatus {
                 halted_insufficient_validators,

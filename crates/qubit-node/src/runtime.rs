@@ -9,6 +9,8 @@ use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
 use qubit_network::{GossipNode, NetworkMessage};
 use qubit_storage::ChainStore;
 
+use crate::observe::registry::HealthRegistry;
+use crate::observe::{self, NodeHealth};
 use crate::persistence::persist_finalized;
 use crate::rpc::OutboundMsg;
 
@@ -16,6 +18,9 @@ const TICK_INTERVAL: Duration = Duration::from_secs(2);
 const LOOP_IDLE: Duration = Duration::from_millis(50);
 const REBROADCAST_EVERY: u32 = 4;
 const ABSENCE_FAILURE_THRESHOLD: u8 = 3;
+/// Emit a full structured health line every N ticks (~every 20s at 2s ticks) so
+/// a log-only operator has a continuous heartbeat without noise every tick.
+const HEALTH_LOG_EVERY: u32 = 10;
 
 pub struct NodeRuntime {
     pub gossip: GossipNode,
@@ -24,6 +29,8 @@ pub struct NodeRuntime {
     /// Durable chain store. The node — not the consensus engine — owns
     /// persistence: finalized blocks and their snapshots are written here.
     store: ChainStore,
+    /// Shared observability handle (peer counts, sync target, slash tally).
+    registry: Arc<HealthRegistry>,
     outbound: Receiver<OutboundMsg>,
     tick_count: std::cell::Cell<u32>,
     peer_rpc_failures: std::cell::RefCell<Vec<u8>>,
@@ -35,6 +42,7 @@ impl NodeRuntime {
         consensus: Arc<Mutex<ConsensusEngine>>,
         peer_rpcs: Vec<SocketAddr>,
         store: ChainStore,
+        registry: Arc<HealthRegistry>,
         outbound: Receiver<OutboundMsg>,
     ) -> Self {
         Self {
@@ -42,6 +50,7 @@ impl NodeRuntime {
             consensus,
             peer_rpcs: peer_rpcs.clone(),
             store,
+            registry,
             outbound,
             tick_count: std::cell::Cell::new(0),
             peer_rpc_failures: std::cell::RefCell::new(vec![0; peer_rpcs.len()]),
@@ -54,14 +63,26 @@ impl NodeRuntime {
         // Catch up blocks missed while offline before joining live consensus.
         let startup_events =
             crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs, &self.store);
-        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, startup_events);
+        dispatch_events(
+            &self.gossip,
+            &self.peer_rpcs,
+            &self.store,
+            &self.registry,
+            startup_events,
+        );
 
         let start_events = {
             let mut engine = self.consensus.lock().unwrap();
             let next = engine.finalized_height() + 1;
             engine.start_height(next)
         };
-        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, start_events);
+        dispatch_events(
+            &self.gossip,
+            &self.peer_rpcs,
+            &self.store,
+            &self.registry,
+            start_events,
+        );
 
         loop {
             self.drain_outbound();
@@ -80,14 +101,19 @@ impl NodeRuntime {
         while let Ok(msg) = self.outbound.try_recv() {
             match msg {
                 OutboundMsg::LocalSubmit((tx, events)) => {
-                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
+                    self.dispatch(events);
                     self.gossip.broadcast_transaction(&tx);
                 }
                 OutboundMsg::IngestEvents(events) => {
-                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
+                    self.dispatch(events);
                 }
             }
         }
+    }
+
+    /// Dispatch helper binding the runtime's shared context.
+    fn dispatch(&self, events: Vec<ConsensusEvent>) {
+        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, &self.registry, events);
     }
 
     fn drain_gossip(&self) {
@@ -97,7 +123,7 @@ impl NodeRuntime {
                     let mut engine = self.consensus.lock().unwrap();
                     let events = engine.handle_message(cm);
                     drop(engine);
-                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
+                    self.dispatch(events);
                 }
                 NetworkMessage::Transaction(tx) => {
                     let mut events = Vec::new();
@@ -115,13 +141,13 @@ impl NodeRuntime {
                     if accepted {
                         self.gossip.broadcast_transaction(&tx);
                     }
-                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
+                    self.dispatch(events);
                 }
                 NetworkMessage::Finalized(block) => {
                     let mut engine = self.consensus.lock().unwrap();
                     let events = engine.try_apply_gossip_finalized(block);
                     drop(engine);
-                    dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
+                    self.dispatch(events);
                 }
                 NetworkMessage::Ping => self.gossip.broadcast(&NetworkMessage::Pong),
                 NetworkMessage::Pong => {}
@@ -156,7 +182,40 @@ impl NodeRuntime {
             events.extend(engine.rebroadcast_pending());
         }
 
-        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, events);
+        self.dispatch(events);
+        self.publish_observability(tick);
+    }
+
+    /// Refresh the shared observability registry (peer connectivity, sync target)
+    /// and emit a periodic structured health heartbeat. The registry is the sole
+    /// source the RPC/metrics/log surfaces read, so they stay in agreement.
+    fn publish_observability(&self, tick: u32) {
+        self.registry.set_peer_counts(
+            self.gossip.connected_peer_count(),
+            self.gossip.known_peer_count(),
+        );
+        self.registry
+            .set_peer_max_height(crate::rpc::max_peer_finalized_height(&self.peer_rpcs));
+
+        if tick % HEALTH_LOG_EVERY == 0 {
+            let h: NodeHealth = observe::snapshot(&self.consensus, &self.registry);
+            tracing::info!(
+                status = h.status_label(),
+                validator = h.validator_id,
+                finalized_height = h.finalized_height,
+                live_height = h.live_height,
+                round = h.round,
+                halted = h.halted,
+                active_validators = h.active_validators,
+                connected_peers = h.connected_peers,
+                known_peers = h.known_peers,
+                blocks_behind = h.blocks_behind,
+                syncing = h.syncing,
+                slash_events = h.slash_count,
+                state_root = %hex4(&h.state_root),
+                "node health"
+            );
+        }
     }
 
     /// Pull lagging validators up to the maximum round observed at the same live height.
@@ -215,6 +274,7 @@ pub fn dispatch_events(
     gossip: &GossipNode,
     peer_rpcs: &[SocketAddr],
     store: &ChainStore,
+    registry: &HealthRegistry,
     events: Vec<ConsensusEvent>,
 ) {
     for event in events {
@@ -227,19 +287,57 @@ pub fn dispatch_events(
                 // Persist before broadcasting: durability of our own finalized
                 // head should not depend on peers receiving the gossip.
                 persist_finalized(store, &block, &snapshot);
-                eprintln!(
-                    "finalized block height={} hash={:02x}{:02x}{:02x}{:02x}...",
+                tracing::info!(
                     height,
-                    block.hash()[0],
-                    block.hash()[1],
-                    block.hash()[2],
-                    block.hash()[3]
+                    hash = %hex4(&block.hash()),
+                    txs = block.transactions.len(),
+                    "block finalized"
                 );
+                record_slashing(registry, height, &block, &snapshot);
                 gossip.broadcast_finalized(&block);
             }
             ConsensusEvent::EnterRound { height, round } => {
-                eprintln!("consensus height={height} round={round}");
+                tracing::debug!(height, round, "entered round");
             }
         }
     }
+}
+
+/// Feed a finalized block to the slash watcher and log any inferred events. A
+/// two-signal disagreement (evidence vs. magnitude) is logged at WARN because it
+/// indicates a real inconsistency between this layer and the slashing rules.
+fn record_slashing(
+    registry: &HealthRegistry,
+    height: u64,
+    block: &qubit_core::block::Block,
+    snapshot: &qubit_core::snapshot::ChainSnapshot,
+) {
+    let evidence_validators: Vec<u8> = block.evidence.iter().map(|e| e.validator()).collect();
+    let events = registry.record_finalized(height, &evidence_validators, &snapshot.state.validator_bonds);
+    for e in events {
+        if e.consistent {
+            tracing::warn!(
+                validator = e.validator,
+                reason = e.reason.as_str(),
+                height = e.height,
+                prev_bond = e.prev_bond,
+                new_bond = e.new_bond,
+                "validator slashed"
+            );
+        } else {
+            tracing::warn!(
+                validator = e.validator,
+                evidence_reason = e.evidence_reason.as_str(),
+                magnitude_reason = e.magnitude_reason.as_str(),
+                drop_bps = e.drop_bps,
+                height = e.height,
+                "SLASH INFERENCE MISMATCH: evidence and magnitude signals disagree (possible bug)"
+            );
+        }
+    }
+}
+
+/// First 4 bytes of a 32-byte hash/root as hex, for compact log fields.
+fn hex4(bytes: &[u8; 32]) -> String {
+    format!("{:02x}{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2], bytes[3])
 }

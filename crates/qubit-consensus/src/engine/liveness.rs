@@ -196,13 +196,9 @@ impl ConsensusEngine {
         if should_halt != self.halted_insufficient_validators {
             self.halted_insufficient_validators = should_halt;
             if should_halt {
-                eprintln!(
-                    "CONSENSUS HALT: insufficient validators (active={active}, floor={floor})"
-                );
+                tracing::warn!(active, floor, "consensus HALT: insufficient active validators");
             } else {
-                eprintln!(
-                    "CONSENSUS RESUME: validator floor restored (active={active}, floor={floor})"
-                );
+                tracing::info!(active, floor, "consensus RESUME: validator floor restored");
             }
         }
     }

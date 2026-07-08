@@ -28,6 +28,8 @@ pub struct NodeConfig {
     /// Upper bound on simultaneous peer connections.
     pub max_peers: usize,
     pub data_dir: PathBuf,
+    /// Always-on metrics/health HTTP endpoint (`/metrics`, `/healthz`).
+    pub metrics: SocketAddr,
 }
 
 pub fn parse_node_config() -> Result<NodeConfig, String> {
@@ -38,6 +40,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut legacy_peers: Vec<SocketAddr> = Vec::new();
     let mut max_peers = DEFAULT_MAX_CONNECTIONS;
     let mut data_dir: Option<PathBuf> = None;
+    let mut metrics: Option<SocketAddr> = None;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -95,6 +98,13 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 let raw = args.get(i).ok_or("missing --data-dir value")?;
                 data_dir = Some(PathBuf::from(raw));
             }
+            "--metrics-addr" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --metrics-addr value")?;
+                metrics = Some(
+                    SocketAddr::from_str(raw).map_err(|e| format!("invalid --metrics-addr: {e}"))?,
+                );
+            }
             "--help" | "-h" => {
                 print_node_help();
                 std::process::exit(0);
@@ -114,6 +124,11 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
 
     let bootstrap = resolve_bootstrap(validator_id, &bootstrap_raw, legacy_peers)?;
 
+    // Default the metrics port off the RPC port so a fresh node is always
+    // scrapable without extra flags, while staying clear of the gossip/RPC ports.
+    let metrics =
+        metrics.unwrap_or_else(|| SocketAddr::new(rpc.ip(), rpc.port().saturating_add(1000)));
+
     Ok(NodeConfig {
         validator_id,
         listen,
@@ -121,6 +136,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         bootstrap,
         max_peers,
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
+        metrics,
     })
 }
 
@@ -133,12 +149,12 @@ fn resolve_bootstrap(
 ) -> Result<Vec<PeerInfo>, String> {
     if !bootstrap_raw.is_empty() {
         if !legacy_peers.is_empty() {
-            eprintln!("warning: --peers ignored because --bootstrap-peers was provided");
+            tracing::warn!("--peers ignored because --bootstrap-peers was provided");
         }
         return bootstrap_raw.iter().map(|s| PeerInfo::parse(s)).collect();
     }
     if !legacy_peers.is_empty() {
-        eprintln!("warning: --peers is deprecated; use --bootstrap-peers id@addr,...");
+        tracing::warn!("--peers is deprecated; use --bootstrap-peers id@addr,...");
     }
     Ok(peers_for_testnet(validator_id, legacy_peers))
 }
@@ -157,7 +173,8 @@ pub fn print_node_help() {
          --bootstrap-peers Comma-separated seed peers as id@addr (e.g. 1@127.0.0.1:9001)\n  \
          --peers           DEPRECATED: positional gossip addresses (ids implied by order)\n  \
          --max-peers       Max simultaneous peer connections (default 32)\n  \
-         --data-dir        Durable state directory (default ./qubit-data)\n\n\
+         --data-dir        Durable state directory (default ./qubit-data)\n  \
+         --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n\n\
          Wallet subcommands:\n  \
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \

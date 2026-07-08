@@ -181,10 +181,11 @@ impl Discovery {
                         Err(e) => {
                             // Handshake failure (e.g. bad/mismatched keys) is not
                             // retryable and must never fall back to a weaker path.
-                            eprintln!(
-                                "gossip handshake failed (outbound v{} -> v{}): {e:?}",
-                                self.identity.validator_id,
-                                peer.id.validator_id()
+                            tracing::warn!(
+                                local = self.identity.validator_id,
+                                peer = peer.id.validator_id(),
+                                error = ?e,
+                                "gossip handshake failed (outbound)"
                             );
                             return;
                         }
@@ -205,7 +206,9 @@ impl Discovery {
         let Ok(reader_stream) = conn.stream.try_clone() else {
             return;
         };
+        let peer_id = conn.peer_validator_id();
         spawn_reader(Arc::clone(self), reader_stream, Arc::clone(&conn.session));
         push_peer(&self.peers_store, conn, self.max_connections);
+        tracing::info!(peer = ?peer_id, "gossip peer connected");
     }
 }

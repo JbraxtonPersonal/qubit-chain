@@ -10,6 +10,9 @@ use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent, ConsensusStep};
 use qubit_core::codec::Decode;
 use qubit_core::transaction::SignedTransaction;
 
+use crate::observe::registry::HealthRegistry;
+use crate::observe::{snapshot, NodeHealth};
+
 use super::client::relay_tx_to_peers;
 use super::protocol::{RpcRequest, RpcResponse};
 use super::wire::{read_frame, write_response};
@@ -32,25 +35,27 @@ pub fn spawn_rpc_server(
     addr: SocketAddr,
     consensus: Arc<Mutex<ConsensusEngine>>,
     peer_rpcs: Vec<SocketAddr>,
+    registry: Arc<HealthRegistry>,
     outbound: Sender<OutboundMsg>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let listener = match TcpListener::bind(addr) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("rpc bind failed on {addr}: {e}");
+                tracing::error!(%addr, error = %e, "rpc bind failed");
                 return;
             }
         };
-        eprintln!("rpc listening on {addr}");
+        tracing::info!(%addr, "rpc listening");
 
         for stream in listener.incoming().flatten() {
             let consensus = Arc::clone(&consensus);
             let peer_rpcs = peer_rpcs.clone();
+            let registry = Arc::clone(&registry);
             let outbound = outbound.clone();
             thread::spawn(move || {
-                if let Err(e) = handle_client(stream, consensus, peer_rpcs, outbound) {
-                    eprintln!("rpc client error: {e}");
+                if let Err(e) = handle_client(stream, consensus, peer_rpcs, registry, outbound) {
+                    tracing::debug!(error = %e, "rpc client error");
                 }
             });
         }
@@ -61,6 +66,7 @@ fn handle_client(
     mut stream: TcpStream,
     consensus: Arc<Mutex<ConsensusEngine>>,
     peer_rpcs: Vec<SocketAddr>,
+    registry: Arc<HealthRegistry>,
     outbound: Sender<OutboundMsg>,
 ) -> std::io::Result<()> {
     let payload = read_frame(&mut stream)?;
@@ -163,6 +169,11 @@ fn handle_client(
                 active_count: d.active_count,
                 min_active_floor: d.min_active_floor,
             }
+        }
+        RpcRequest::GetNodeHealth => {
+            // Same snapshot builder the metrics endpoint and health log use.
+            let health: NodeHealth = snapshot(&consensus, &registry);
+            RpcResponse::NodeHealthResp(health)
         }
         RpcRequest::GetConsensusDebug => {
             let engine = consensus.lock().unwrap();

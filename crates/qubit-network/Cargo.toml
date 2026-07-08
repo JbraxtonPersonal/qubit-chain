@@ -9,3 +9,4 @@ description = "TCP gossip transport for qubit-chain"
 qubit-consensus.workspace = true
 qubit-core.workspace = true
 qubit-crypto.workspace = true
+tracing.workspace = true

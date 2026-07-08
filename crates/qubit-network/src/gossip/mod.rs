@@ -133,9 +133,10 @@ impl GossipNode {
                     Ok((stream, _)) => match establish_inbound(stream, &identity) {
                         Ok(conn) => discovery.register_inbound(conn),
                         Err(e) => {
-                            eprintln!(
-                                "gossip handshake failed (inbound v{}): {e:?}",
-                                identity.validator_id
+                            tracing::warn!(
+                                local = identity.validator_id,
+                                error = ?e,
+                                "gossip handshake failed (inbound)"
                             );
                         }
                     },

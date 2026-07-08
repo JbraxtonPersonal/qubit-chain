@@ -40,6 +40,8 @@ pub fn sync_from_peer_rpcs(
     store: &ChainStore,
 ) -> Vec<ConsensusEvent> {
     let mut events = Vec::new();
+    let start_height = consensus.lock().unwrap().finalized_height();
+    let mut logged_start = false;
 
     // Passes follow a moving tip (live finalization during a long sync) and end
     // as soon as no ahead-peer can extend our verified chain any further.
@@ -50,6 +52,17 @@ pub fn sync_from_peer_rpcs(
             break;
         }
 
+        if !logged_start {
+            let target = peers.iter().map(|(_, h)| *h).max().unwrap_or(local);
+            tracing::info!(
+                from_height = local,
+                target_height = target,
+                peers = peers.len(),
+                "sync started"
+            );
+            logged_start = true;
+        }
+
         let before_pass = local;
         for (peer, peer_head) in peers {
             drain_peer(consensus, store, peer, peer_head, &mut events);
@@ -57,6 +70,16 @@ pub fn sync_from_peer_rpcs(
         if consensus.lock().unwrap().finalized_height() <= before_pass {
             break; // no peer could extend us this pass; done
         }
+    }
+
+    if logged_start {
+        let end_height = consensus.lock().unwrap().finalized_height();
+        tracing::info!(
+            from_height = start_height,
+            to_height = end_height,
+            applied = end_height - start_height,
+            "sync completed"
+        );
     }
 
     finish(consensus, events)
@@ -84,11 +107,17 @@ fn drain_peer(
 
         let mut applied_any = false;
         for block in batch {
+            let height = block.header.height;
             if apply_verified_block(consensus, store, block, events) {
                 applied_any = true;
             } else {
                 // Verification/linkage failure: this peer's data is bad or forks
                 // from our verified chain. Abandon it (do not reset our chain).
+                tracing::warn!(
+                    %peer,
+                    height,
+                    "sync: peer served an unverifiable/forking block; switching peers"
+                );
                 return;
             }
         }
