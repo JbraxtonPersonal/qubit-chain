@@ -136,6 +136,12 @@ impl ConsensusEngine {
         self.prevotes.remove(&id);
         self.precommits.remove(&id);
         self.refresh_halt_state();
+        tracing::info!(
+            validator = id,
+            active = self.participating_count(),
+            floor = self.min_active_floor(),
+            "validator marked absent"
+        );
         if ValidatorSet::proposer(self.height, self.round) == id {
             return self.enter_round(self.round + 1);
         }
@@ -149,6 +155,12 @@ impl ConsensusEngine {
             return Vec::new();
         }
         self.refresh_halt_state();
+        tracing::info!(
+            validator = id,
+            active = self.participating_count(),
+            floor = self.min_active_floor(),
+            "validator marked present"
+        );
         if was_halted && !self.halted_insufficient_validators {
             // Phase-1 recovery policy: resume automatically once validator floor
             // is restored, restarting from the next live height.

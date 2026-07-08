@@ -10,6 +10,8 @@
 
 use tracing_subscriber::filter::EnvFilter;
 
+use super::NodeHealth;
+
 /// Install the global subscriber. Idempotent: safe to call more than once (e.g.
 /// tests) — a second call is a no-op rather than a panic.
 pub fn init() {
@@ -23,4 +25,32 @@ pub fn init() {
         .with_target(true)
         .with_level(true)
         .try_init();
+}
+
+/// Emit the periodic health heartbeat. Single definition shared by the runtime
+/// tick and tests so the log line cannot drift from [`NodeHealth`].
+pub fn log_health_snapshot(h: &NodeHealth) {
+    tracing::info!(
+        status = h.status_label(),
+        validator = h.validator_id,
+        finalized_height = h.finalized_height,
+        live_height = h.live_height,
+        round = h.round,
+        halted = h.halted,
+        active_validators = h.active_validators,
+        min_active_floor = h.min_active_floor,
+        quorum = h.quorum,
+        absent_validators = h.absent_validators,
+        connected_peers = h.connected_peers,
+        known_peers = h.known_peers,
+        blocks_behind = h.blocks_behind,
+        syncing = h.syncing,
+        slash_events = h.slash_count,
+        state_root = %hex4(&h.state_root),
+        "node health"
+    );
+}
+
+fn hex4(bytes: &[u8; 32]) -> String {
+    format!("{:02x}{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2], bytes[3])
 }

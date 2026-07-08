@@ -90,13 +90,28 @@ impl ConsensusEngine {
             return Vec::new();
         }
         if block.header.height != self.finalized_height + 1 {
+            tracing::warn!(
+                height = block.header.height,
+                expected = self.finalized_height + 1,
+                "gossip: rejected finalized block: unexpected height"
+            );
             return Vec::new();
         }
         if block.header.prev_hash != self.last_finalized_hash {
+            tracing::warn!(
+                height = block.header.height,
+                expected = %hex4(&self.last_finalized_hash),
+                got = %hex4(&block.header.prev_hash),
+                "gossip: rejected finalized block: prev_hash does not link"
+            );
             return Vec::new();
         }
         if let Some(local) = &self.proposal {
             if local.proposal_hash() != block.proposal_hash() {
+                tracing::warn!(
+                    height = block.header.height,
+                    "gossip: rejected finalized block: proposal hash mismatch"
+                );
                 return Vec::new();
             }
         }
@@ -149,7 +164,17 @@ impl ConsensusEngine {
         let height = block.header.height;
         let snapshot = match self.apply_catch_up_block(&block) {
             Ok(snapshot) => snapshot,
-            Err(_) => return Vec::new(),
+            Err(e) => {
+                // Do NOT discard the reason: a sync peer serving a plausible but
+                // invalid block (forged commit_participants, tampered root, bad
+                // linkage) must be as diagnosable as a rejected gossip block.
+                tracing::warn!(
+                    height,
+                    error = %format!("{e:?}"),
+                    "sync: rejected caught-up block failing verification"
+                );
+                return Vec::new();
+            }
         };
         let mut events = vec![ConsensusEvent::Finalized {
             height,
@@ -193,4 +218,8 @@ impl ConsensusEngine {
         });
         events
     }
+}
+
+fn hex4(bytes: &[u8; 32]) -> String {
+    format!("{:02x}{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2], bytes[3])
 }

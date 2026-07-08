@@ -111,13 +111,9 @@ fn drain_peer(
             if apply_verified_block(consensus, store, block, events) {
                 applied_any = true;
             } else {
-                // Verification/linkage failure: this peer's data is bad or forks
-                // from our verified chain. Abandon it (do not reset our chain).
-                tracing::warn!(
-                    %peer,
-                    height,
-                    "sync: peer served an unverifiable/forking block; switching peers"
-                );
+                // `catch_up_block` already logged the specific rejection reason;
+                // only note that we are abandoning this peer for another.
+                tracing::debug!(%peer, height, "sync: abandoning peer after block rejection");
                 return;
             }
         }

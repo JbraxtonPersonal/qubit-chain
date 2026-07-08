@@ -199,22 +199,7 @@ impl NodeRuntime {
 
         if tick % HEALTH_LOG_EVERY == 0 {
             let h: NodeHealth = observe::snapshot(&self.consensus, &self.registry);
-            tracing::info!(
-                status = h.status_label(),
-                validator = h.validator_id,
-                finalized_height = h.finalized_height,
-                live_height = h.live_height,
-                round = h.round,
-                halted = h.halted,
-                active_validators = h.active_validators,
-                connected_peers = h.connected_peers,
-                known_peers = h.known_peers,
-                blocks_behind = h.blocks_behind,
-                syncing = h.syncing,
-                slash_events = h.slash_count,
-                state_root = %hex4(&h.state_root),
-                "node health"
-            );
+            observe::logging::log_health_snapshot(&h);
         }
     }
 
