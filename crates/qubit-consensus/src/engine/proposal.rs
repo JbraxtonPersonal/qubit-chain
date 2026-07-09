@@ -60,13 +60,13 @@ impl ConsensusEngine {
             return self.cast_prevote();
         }
         if self.step == ConsensusStep::Prevote {
-            let hash = self
-                .proposal
-                .as_ref()
-                .map(|b| b.proposal_hash())
-                .unwrap_or([0u8; 32]);
             let my_vote = self.prevotes.get(&self.validator).map(|v| v.block_hash);
-            if my_vote != Some(hash) {
+            // Safety invariant: once this validator has prevoted at a given
+            // height/round (nil or block), it must never sign a second,
+            // different prevote in that same height/round. A late proposal is
+            // therefore ignored for THIS round; progress comes from normal
+            // round advance.
+            if my_vote.is_none() {
                 return self.cast_prevote();
             }
         }

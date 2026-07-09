@@ -494,6 +494,64 @@ fn synchronized_wipe_restart_does_not_slash_honest_validators() {
 
 #[test]
 #[ignore = "diagnostic; run with --ignored --nocapture"]
+fn cold_start_with_latency_jitter_does_not_equivocate() {
+    let base = data_dir();
+    let _ = std::fs::remove_dir_all(&base);
+    cleanup_old_nodes();
+    eprintln!("\n########## COLD-START REGRESSION: latency-jitter genesis boot ##########");
+
+    // Real cluster analogue: all nodes restart from wiped genesis, but network/
+    // scheduler jitter means effective message timing is uneven in early rounds.
+    let _ = std::fs::remove_dir_all(&base);
+    let startup_jitter_ms = [0u64, 220, 470, 130];
+    let mut nodes = Vec::with_capacity(4);
+    for id in 0..4u8 {
+        thread::sleep(Duration::from_millis(startup_jitter_ms[id as usize]));
+        nodes.push(spawn_node(id, &base, &peers_except(id)));
+    }
+    for id in 0..4u8 {
+        wait_rpc_ready(rpc(id), Duration::from_secs(60));
+    }
+
+    let start = Instant::now();
+    let timeout = Duration::from_secs(120);
+    let mut reached_progress = false;
+    while start.elapsed() < timeout {
+        let mut all_ready = true;
+        for id in 0..4u8 {
+            let h = rpc_get_node_health(rpc(id))
+                .unwrap_or_else(|e| panic!("health RPC failed for v{id}: {e}"));
+            if h.slash_count > 0 {
+                panic!(
+                    "unexpected slash during jittered cold start: v{id} slash_count={} recent={:?}",
+                    h.slash_count, h.recent_slash
+                );
+            }
+            if h.finalized_height < 3 {
+                all_ready = false;
+            }
+        }
+        if all_ready {
+            reached_progress = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    assert!(
+        reached_progress,
+        "jittered cold-start cluster failed to progress to finalized height >= 3"
+    );
+
+    for child in nodes.iter_mut() {
+        crash(child);
+    }
+    cleanup_old_nodes();
+    let _ = std::fs::remove_dir_all(&base);
+    eprintln!("COLD-START REGRESSION: PASS");
+}
+
+#[test]
+#[ignore = "diagnostic; run with --ignored --nocapture"]
 fn atomicity_crash_during_commits_never_tears() {
     let base = data_dir();
     let _ = std::fs::remove_dir_all(&base);

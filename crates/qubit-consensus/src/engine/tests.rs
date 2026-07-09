@@ -826,6 +826,42 @@ fn nil_precommitted_validator_follows_network_round_jump() {
 }
 
 #[test]
+fn cold_start_delayed_round0_proposal_does_not_equivocate_precommit_or_prevote() {
+    let (state, genesis) = dev_genesis();
+    // Height-1 cold start; proposer for (1,0) is validator 1.
+    let mut proposer = ConsensusEngine::with_dev_genesis(1, state.clone(), &genesis);
+    let mut victim = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+
+    proposer.start_height(1);
+    victim.start_height(1);
+
+    // Victim does not receive round-0 proposal in time and nil-prevotes.
+    for _ in 0..(super::PROPOSE_GRACE_TICKS + 1) {
+        let _ = victim.periodic_tick();
+    }
+    let nil = [0u8; 32];
+    assert_eq!(victim.prevotes.get(&0).map(|v| v.block_hash), Some(nil));
+
+    // Delayed proposal arrives for the SAME height/round.
+    let proposal_msg = collect_broadcasts(proposer.start_height(1))
+        .into_iter()
+        .find(|m| matches!(m, ConsensusMessage::Proposal(_)))
+        .expect("proposer emits proposal");
+    let _ = victim.handle_message(proposal_msg);
+
+    // Regression target: no conflicting second vote for same height/round.
+    assert!(
+        victim.pending_evidence.is_empty(),
+        "delayed round-0 proposal after local nil vote must not queue equivocation evidence"
+    );
+    assert_eq!(
+        victim.prevotes.get(&0).map(|v| v.block_hash),
+        Some(nil),
+        "victim must retain original round-0 nil prevote"
+    );
+}
+
+#[test]
 fn unsigned_proposal_is_rejected() {
     let (state, genesis) = dev_genesis();
     // Validator 2 is not proposer at height 1 round 0.
