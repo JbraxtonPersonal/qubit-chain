@@ -28,7 +28,9 @@ use qubit_core::genesis::DEV_GENESIS_BALANCE;
 use qubit_core::state::StateMachine;
 use qubit_core::ValidatorSetKeys;
 use qubit_core::transaction::{SignedTransaction, Transaction};
-use qubit_node::rpc::{rpc_get_balance, rpc_get_status, rpc_get_validator_bond, rpc_submit_tx};
+use qubit_node::rpc::{
+    rpc_get_balance, rpc_get_node_health, rpc_get_status, rpc_get_validator_bond, rpc_submit_tx,
+};
 use qubit_storage::{ChainSnapshot, ChainStore};
 
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -408,6 +410,86 @@ fn scenario_c_isolated_restart_resumes_from_disk() {
     cleanup_old_nodes();
     let _ = std::fs::remove_dir_all(&base);
     eprintln!("SCENARIO C: PASS");
+}
+
+#[test]
+#[ignore = "diagnostic; run with --ignored --nocapture"]
+fn synchronized_wipe_restart_does_not_slash_honest_validators() {
+    let base = data_dir();
+    let _ = std::fs::remove_dir_all(&base);
+    cleanup_old_nodes();
+    eprintln!("\n########## RESTART REGRESSION: no honest equivocation on synchronized wipe+restart ##########");
+
+    // Bring up a healthy cluster first (matches real operator flow before restart).
+    let mut nodes: Vec<Child> = (0..4u8)
+        .map(|id| spawn_node(id, &base, &peers_except(id)))
+        .collect();
+    for id in 0..4u8 {
+        wait_rpc_ready(rpc(id), Duration::from_secs(60));
+    }
+    assert!(
+        wait_until(
+            "initial cluster reaches finalized height >= 2",
+            || {
+                let hs: Vec<_> = (0..4u8)
+                    .filter_map(|id| rpc_get_status(rpc(id)).ok().map(|(h, _)| h))
+                    .collect();
+                hs.len() == 4 && hs.iter().all(|h| *h >= 2)
+            },
+            Duration::from_secs(90),
+        ),
+        "initial cluster failed to start/finalize"
+    );
+    for child in nodes.iter_mut() {
+        crash(child);
+    }
+
+    // Synchronized clean restart from wiped genesis (the real-world symptom path).
+    let _ = std::fs::remove_dir_all(&base);
+    let restarted: Vec<Child> = (0..4u8)
+        .map(|id| spawn_node(id, &base, &peers_except(id)))
+        .collect();
+    for id in 0..4u8 {
+        wait_rpc_ready(rpc(id), Duration::from_secs(60));
+    }
+
+    // Watch early rounds closely: no equivocation slash events should appear
+    // from honest restart timing alone.
+    let start = Instant::now();
+    let timeout = Duration::from_secs(90);
+    let mut reached_progress = false;
+    while start.elapsed() < timeout {
+        let mut all_ready = true;
+        for id in 0..4u8 {
+            let h = rpc_get_node_health(rpc(id))
+                .unwrap_or_else(|e| panic!("health RPC failed for v{id}: {e}"));
+            if h.slash_count > 0 {
+                panic!(
+                    "unexpected slash after synchronized honest restart: v{id} slash_count={} recent={:?}",
+                    h.slash_count, h.recent_slash
+                );
+            }
+            if h.finalized_height < 3 {
+                all_ready = false;
+            }
+        }
+        if all_ready {
+            reached_progress = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    assert!(
+        reached_progress,
+        "cluster failed to make normal post-restart progress to finalized height >= 3"
+    );
+
+    for mut child in restarted {
+        crash(&mut child);
+    }
+    cleanup_old_nodes();
+    let _ = std::fs::remove_dir_all(&base);
+    eprintln!("RESTART REGRESSION: PASS");
 }
 
 #[test]

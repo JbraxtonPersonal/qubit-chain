@@ -73,6 +73,17 @@ impl ConsensusEngine {
         if evidence.verify(&self.validator_set).is_err() {
             return;
         }
+        tracing::warn!(
+            validator = evidence.vote_a.vote.validator,
+            vote_type = ?evidence.vote_a.vote.vote_type,
+            height = evidence.vote_a.vote.height,
+            round = evidence.vote_a.vote.round,
+            hash_a = ?evidence.vote_a.vote.block_hash,
+            hash_b = ?evidence.vote_b.vote.block_hash,
+            local_validator = self.validator,
+            is_local = evidence.vote_a.vote.validator == self.validator,
+            "equivocation evidence queued from conflicting signed votes"
+        );
         let hash = evidence.evidence_hash();
         if !self.pending_evidence_hashes.insert(hash) {
             return;

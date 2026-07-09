@@ -686,6 +686,146 @@ fn catch_up_rejects_block_that_does_not_link() {
 }
 
 #[test]
+fn late_proposal_after_nil_precommit_is_ignored_and_round_advances() {
+    let (state, genesis) = dev_genesis();
+    let mut proposer = ConsensusEngine::with_dev_genesis(1, state.clone(), &genesis);
+    let mut victim = ConsensusEngine::with_dev_genesis(3, state, &genesis);
+
+    proposer.start_height(1);
+    victim.start_height(1);
+
+    // Victim never sees the proposal and times out to nil prevote.
+    for _ in 0..(super::PROPOSE_GRACE_TICKS + 1) {
+        let _ = victim.periodic_tick();
+    }
+    assert_eq!(
+        victim.prevotes.get(&3).map(|v| v.block_hash),
+        Some([0u8; 32]),
+        "victim should have nil-prevoted before proposal arrival"
+    );
+
+    // Feed matching nil prevotes from two peers to reach quorum=3 and force
+    // victim into nil precommit at the same height/round.
+    for peer in [0u8, 2u8] {
+        let vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: [0u8; 32],
+            validator: peer,
+        };
+        let sig = signing::sign_vote(&vote, &keys::validator_keypair(peer));
+        let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
+            vote,
+            signature: sig,
+        }));
+    }
+
+    let nil = [0u8; 32];
+    assert_eq!(
+        victim.precommits.get(&3).map(|v| v.block_hash),
+        Some(nil),
+        "victim should have nil-precommitted before receiving a proposal"
+    );
+
+    // Now deliver the proposer's height/round-matching proposal late.
+    let proposal_msg = collect_broadcasts(proposer.start_height(1))
+        .into_iter()
+        .find(|m| matches!(m, ConsensusMessage::Proposal(_)))
+        .expect("proposer emits proposal");
+    let _ = victim.handle_message(proposal_msg);
+
+    // Regression target: no second conflicting precommit is cast for this
+    // height/round when a late proposal arrives.
+    assert!(
+        victim.pending_evidence.is_empty(),
+        "late proposal after precommit must not create equivocation evidence"
+    );
+    assert_eq!(
+        victim.precommits.get(&3).map(|v| v.block_hash),
+        Some(nil),
+        "victim keeps its original round-0 nil precommit"
+    );
+
+    // Liveness check: normal timeout/round-advance still moves forward.
+    for peer in [0u8, 2u8] {
+        let vote = Vote {
+            vote_type: VoteType::Precommit,
+            height: 1,
+            round: 0,
+            block_hash: nil,
+            validator: peer,
+        };
+        let sig = signing::sign_vote(&vote, &keys::validator_keypair(peer));
+        let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
+            vote,
+            signature: sig,
+        }));
+    }
+    assert_eq!(
+        victim.round(),
+        1,
+        "victim should advance to next round after nil-precommit quorum"
+    );
+}
+
+#[test]
+fn nil_precommitted_validator_follows_network_round_jump() {
+    let (state, genesis) = dev_genesis();
+    let mut victim = ConsensusEngine::with_dev_genesis(3, state, &genesis);
+    victim.start_height(1);
+
+    // Victim times out and nil-prevotes.
+    for _ in 0..(super::PROPOSE_GRACE_TICKS + 1) {
+        let _ = victim.periodic_tick();
+    }
+    let nil = [0u8; 32];
+    assert_eq!(
+        victim.prevotes.get(&3).map(|v| v.block_hash),
+        Some(nil),
+        "victim should have nil-prevoted"
+    );
+
+    // Feed quorum nil prevotes so victim nil-precommits round 0.
+    for peer in [0u8, 2u8] {
+        let vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: nil,
+            validator: peer,
+        };
+        let sig = signing::sign_vote(&vote, &keys::validator_keypair(peer));
+        let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
+            vote,
+            signature: sig,
+        }));
+    }
+    assert_eq!(
+        victim.precommits.get(&3).map(|v| v.block_hash),
+        Some(nil),
+        "victim should have nil-precommitted round 0"
+    );
+
+    // Network has already moved on: a higher-round vote arrives.
+    let ahead_vote = Vote {
+        vote_type: VoteType::Prevote,
+        height: 1,
+        round: 2,
+        block_hash: nil,
+        validator: 1,
+    };
+    let ahead_sig = signing::sign_vote(&ahead_vote, &keys::validator_keypair(1));
+    let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
+        vote: ahead_vote,
+        signature: ahead_sig,
+    }));
+
+    // Must follow network round advancement (not stall waiting on local round-0 quorum).
+    assert_eq!(victim.round(), 2, "victim should jump to network round");
+}
+
+#[test]
 fn unsigned_proposal_is_rejected() {
     let (state, genesis) = dev_genesis();
     // Validator 2 is not proposer at height 1 round 0.

@@ -77,7 +77,11 @@ impl ConsensusEngine {
                 .map(|b| b.proposal_hash())
                 .unwrap_or([0u8; 32]);
             let my_pc = self.precommits.get(&self.validator).map(|v| v.block_hash);
-            if my_pc != Some(hash) {
+            // Safety invariant: once this validator has precommitted at a given
+            // height/round (nil or block), it must never sign a second, different
+            // precommit in that same height/round. A late proposal is therefore
+            // ignored for THIS round; progress comes from normal round advance.
+            if my_pc.is_none() {
                 return self.cast_precommit(hash);
             }
             return self.try_commit();
