@@ -70,13 +70,20 @@ impl ConsensusEngine {
         }
 
         let my_prevote = self.prevotes.get(&self.validator).map(|v| v.block_hash);
-        if my_prevote != Some(nil) {
+        if my_prevote.is_none() {
             return self.cast_prevote();
         }
 
         if self.nil_prevote_quorum() >= quorum {
             self.step = ConsensusStep::Precommit;
             return self.cast_precommit(nil);
+        }
+
+        // Already prevoted (block or nil) but nil quorum not reached yet: never
+        // re-cast a conflicting prevote on timeout — precommit what we locked in.
+        if my_prevote != Some(nil) {
+            self.step = ConsensusStep::Precommit;
+            return self.ensure_own_precommit();
         }
 
         Vec::new()

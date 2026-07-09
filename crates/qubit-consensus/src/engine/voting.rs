@@ -50,6 +50,11 @@ impl ConsensusEngine {
         let quorum = self.effective_quorum();
         let nil = [0u8; 32];
 
+        if self.nil_prevote_quorum() >= quorum {
+            self.step = ConsensusStep::Precommit;
+            return self.cast_precommit(nil);
+        }
+
         if let Some(block) = &self.proposal {
             let hash = block.proposal_hash();
             let my_pv = self.prevotes.get(&self.validator).map(|v| v.block_hash);
@@ -60,7 +65,13 @@ impl ConsensusEngine {
         }
 
         let my_pv = self.prevotes.get(&self.validator).map(|v| v.block_hash);
-        if my_pv == Some(nil) || self.nil_prevote_quorum() >= quorum {
+        if let Some(my_hash) = my_pv {
+            if my_hash != nil {
+                self.step = ConsensusStep::Precommit;
+                return self.cast_precommit(my_hash);
+            }
+        }
+        if my_pv == Some(nil) {
             self.step = ConsensusStep::Precommit;
             return self.cast_precommit(nil);
         }

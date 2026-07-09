@@ -90,6 +90,12 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn cast_prevote(&mut self) -> Vec<ConsensusEvent> {
+        // Safety invariant: one signed prevote per height/round, enforced at the
+        // signing boundary so every caller (timeouts, proposals, round entry)
+        // shares the same rule.
+        if self.signed_prevotes.contains_key(&self.validator) {
+            return Vec::new();
+        }
         self.round_waiting_ticks = 0;
         let block_hash = self
             .proposal
@@ -111,6 +117,9 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn cast_precommit(&mut self, block_hash: [u8; 32]) -> Vec<ConsensusEvent> {
+        if self.signed_precommits.contains_key(&self.validator) {
+            return Vec::new();
+        }
         self.round_waiting_ticks = 0;
         let vote = Vote {
             vote_type: VoteType::Precommit,

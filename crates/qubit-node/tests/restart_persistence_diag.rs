@@ -552,6 +552,57 @@ fn cold_start_with_latency_jitter_does_not_equivocate() {
 
 #[test]
 #[ignore = "diagnostic; run with --ignored --nocapture"]
+fn steady_state_long_run_does_not_equivocate() {
+    let base = data_dir();
+    let _ = std::fs::remove_dir_all(&base);
+    cleanup_old_nodes();
+    eprintln!("\n########## STEADY-STATE REGRESSION: long run slash watch ##########");
+
+    let nodes: Vec<Child> = (0..4u8)
+        .map(|id| spawn_node(id, &base, &peers_except(id)))
+        .collect();
+    for id in 0..4u8 {
+        wait_rpc_ready(rpc(id), Duration::from_secs(60));
+    }
+
+    let target_height = 40u64;
+    let start = Instant::now();
+    let timeout = Duration::from_secs(180);
+    let mut reached = false;
+    while start.elapsed() < timeout {
+        for id in 0..4u8 {
+            let h = rpc_get_node_health(rpc(id))
+                .unwrap_or_else(|e| panic!("health RPC failed for v{id}: {e}"));
+            if h.slash_count > 0 {
+                panic!(
+                    "unexpected slash during steady-state long run: v{id} slash_count={} recent={:?}",
+                    h.slash_count, h.recent_slash
+                );
+            }
+            if h.finalized_height >= target_height {
+                reached = true;
+            }
+        }
+        if reached {
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    assert!(
+        reached,
+        "cluster failed to reach steady-state target height {target_height}"
+    );
+
+    for mut child in nodes {
+        crash(&mut child);
+    }
+    cleanup_old_nodes();
+    let _ = std::fs::remove_dir_all(&base);
+    eprintln!("STEADY-STATE REGRESSION: PASS");
+}
+
+#[test]
+#[ignore = "diagnostic; run with --ignored --nocapture"]
 fn atomicity_crash_during_commits_never_tears() {
     let base = data_dir();
     let _ = std::fs::remove_dir_all(&base);
