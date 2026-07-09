@@ -1,6 +1,7 @@
 //! Node event loop: wires gossip, consensus, RPC tx intake, and periodic maintenance.
 
 use std::net::SocketAddr;
+use std::collections::HashSet;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,7 +34,7 @@ pub struct NodeRuntime {
     registry: Arc<HealthRegistry>,
     outbound: Receiver<OutboundMsg>,
     tick_count: std::cell::Cell<u32>,
-    peer_rpc_failures: std::cell::RefCell<Vec<u8>>,
+    peer_connect_failures: std::cell::RefCell<[u8; 4]>,
 }
 
 impl NodeRuntime {
@@ -53,12 +54,13 @@ impl NodeRuntime {
             registry,
             outbound,
             tick_count: std::cell::Cell::new(0),
-            peer_rpc_failures: std::cell::RefCell::new(vec![0; peer_rpcs.len()]),
+            peer_connect_failures: std::cell::RefCell::new([0; 4]),
         }
     }
 
     pub fn run(self) {
         let mut last_tick = Instant::now();
+        tracing::info!(peer_rpcs = ?self.peer_rpcs, "runtime peer-rpc targets initialized");
 
         // Catch up blocks missed while offline before joining live consensus.
         let startup_events =
@@ -120,6 +122,21 @@ impl NodeRuntime {
         while let Some(msg) = self.gossip.try_recv() {
             match msg {
                 NetworkMessage::Consensus(cm) => {
+                    match &cm {
+                        qubit_consensus::message::ConsensusMessage::Proposal(p) => tracing::debug!(
+                            height = p.height,
+                            round = p.round,
+                            proposer = p.proposer,
+                            "consensus msg recv: proposal"
+                        ),
+                        qubit_consensus::message::ConsensusMessage::Vote(v) => tracing::debug!(
+                            height = v.vote.height,
+                            round = v.vote.round,
+                            validator = v.vote.validator,
+                            vote_type = ?v.vote.vote_type,
+                            "consensus msg recv: vote"
+                        ),
+                    }
                     let mut engine = self.consensus.lock().unwrap();
                     let events = engine.handle_message(cm);
                     drop(engine);
@@ -232,23 +249,42 @@ impl NodeRuntime {
         engine.sync_to_round(max_round)
     }
 
-    /// Mark peers absent only after repeated RPC failures (avoids transient false positives).
+    /// Mark validators absent/present from encrypted gossip connectivity, not RPC.
+    ///
+    /// Consensus messages travel on gossip; tying validator presence to RPC
+    /// reachability can false-halt consensus when gossip is healthy but peer RPC
+    /// addresses are wrong/unreachable (e.g. real deployments with heterogeneous
+    /// rpc/listen port mappings).
+    ///
+    /// This aligns with the deployment security model in `deploy/scripts/setup-firewall.sh`:
+    /// validator-to-validator gossip is allowed, while RPC/metrics are admin-only.
+    /// Validators must not depend on peer-RPC reachability for consensus liveness.
     fn probe_absent_peers(&self, events: &mut Vec<ConsensusEvent>) {
         let our_id = self.consensus.lock().unwrap().validator_id();
-        let peer_validator_ids: Vec<u8> = (0..4u8).filter(|&id| id != our_id).collect();
-        let mut failures = self.peer_rpc_failures.borrow_mut();
-        for (idx, peer) in self.peer_rpcs.iter().enumerate() {
-            if crate::rpc::rpc_get_status(*peer).is_ok() {
-                failures[idx] = 0;
-                if let Some(&vid) = peer_validator_ids.get(idx) {
-                    events.extend(self.consensus.lock().unwrap().mark_validator_present(vid));
-                }
+        let connected: HashSet<u8> = self.gossip.connected_peer_ids().into_iter().collect();
+        let mut failures = self.peer_connect_failures.borrow_mut();
+        for vid in (0..4u8).filter(|&id| id != our_id) {
+            if connected.contains(&vid) {
+                failures[vid as usize] = 0;
+                events.extend(self.consensus.lock().unwrap().mark_validator_present(vid));
             } else {
-                failures[idx] = failures[idx].saturating_add(1);
-                if failures[idx] >= ABSENCE_FAILURE_THRESHOLD {
-                    if let Some(&vid) = peer_validator_ids.get(idx) {
-                        events.extend(self.consensus.lock().unwrap().mark_validator_absent(vid));
-                    }
+                failures[vid as usize] = failures[vid as usize].saturating_add(1);
+                tracing::debug!(
+                    validator = vid,
+                    connected = false,
+                    failures = failures[vid as usize],
+                    threshold = ABSENCE_FAILURE_THRESHOLD,
+                    connected_peer_ids = ?connected,
+                    "validator connectivity miss"
+                );
+                if failures[vid as usize] >= ABSENCE_FAILURE_THRESHOLD {
+                    tracing::warn!(
+                        validator = vid,
+                        failures = failures[vid as usize],
+                        threshold = ABSENCE_FAILURE_THRESHOLD,
+                        "marking validator absent due to gossip disconnection"
+                    );
+                    events.extend(self.consensus.lock().unwrap().mark_validator_absent(vid));
                 }
             }
         }
@@ -265,6 +301,21 @@ pub fn dispatch_events(
     for event in events {
         match event {
             ConsensusEvent::Broadcast(msg) => {
+                match &msg {
+                    qubit_consensus::message::ConsensusMessage::Proposal(p) => tracing::debug!(
+                        height = p.height,
+                        round = p.round,
+                        proposer = p.proposer,
+                        "consensus msg send: proposal"
+                    ),
+                    qubit_consensus::message::ConsensusMessage::Vote(v) => tracing::debug!(
+                        height = v.vote.height,
+                        round = v.vote.round,
+                        validator = v.vote.validator,
+                        vote_type = ?v.vote.vote_type,
+                        "consensus msg send: vote"
+                    ),
+                }
                 gossip.broadcast_consensus(&msg);
                 crate::rpc::relay_consensus_to_peers(peer_rpcs, &msg);
             }
