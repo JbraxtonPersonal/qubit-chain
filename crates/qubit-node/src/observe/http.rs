@@ -89,6 +89,8 @@ fn handle(
             let health = snapshot(consensus, registry);
             let (code, body) = if health.halted {
                 (503, "halted\n".to_string())
+            } else if health.stalled {
+                (503, "stalled\n".to_string())
             } else {
                 (200, format!("ok {}\n", health.status_label()))
             };

@@ -20,6 +20,7 @@ pub fn render(h: &NodeHealth) -> String {
     gauge(&mut s, "round", "Current consensus round", h.round as u64);
     gauge(&mut s, "consensus_step", "Consensus step (0=propose,1=prevote,2=precommit,3=commit)", h.step as u64);
     gauge(&mut s, "halted", "1 if consensus halted for insufficient validators", h.halted as u64);
+    gauge(&mut s, "finalization_stalled", "1 if finalized height has not advanced within tolerance", h.stalled as u64);
     gauge(&mut s, "active_validators", "Validators currently participating", h.active_validators as u64);
     gauge(&mut s, "min_active_floor", "Minimum active validators required to progress", h.min_active_floor as u64);
     gauge(&mut s, "quorum", "Votes required for quorum (0 while halted)", h.quorum as u64);
@@ -70,7 +71,15 @@ mod tests {
             live_height: 11,
             round: 0,
             step: 1,
+            has_proposal: false,
+            prevote_count: 4,
+            precommit_count: 0,
+            block_prevotes: 4,
+            nil_prevotes: 0,
+            block_precommits: 0,
+            nil_precommits: 0,
             halted: false,
+            stalled: false,
             active_validators: 4,
             min_active_floor: 3,
             quorum: 3,

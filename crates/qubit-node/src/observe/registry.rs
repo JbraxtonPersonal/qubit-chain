@@ -10,10 +10,18 @@
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use qubit_core::VALIDATOR_COUNT;
 
 use super::slashing::{SlashEvent, SlashSummary, SlashWatcher};
+
+/// Observed mean block time on the dev testnet (~2.6s). Used only for stall
+/// detection — not a consensus parameter.
+pub const EXPECTED_BLOCK_INTERVAL: Duration = Duration::from_millis(2600);
+/// Finalization is considered stalled when height has not advanced for this many
+/// expected block intervals (~31s at the default interval).
+pub const STALL_TOLERANCE_MULTIPLIER: u32 = 12;
 
 /// Process-wide observability state, shared behind an `Arc`.
 pub struct HealthRegistry {
@@ -22,6 +30,12 @@ pub struct HealthRegistry {
     /// Highest finalized height reported by any reachable peer (0 if none).
     peer_max_height: AtomicU64,
     slash: Mutex<SlashState>,
+    liveness: Mutex<LivenessState>,
+}
+
+struct LivenessState {
+    last_height: u64,
+    last_advanced: Instant,
 }
 
 struct SlashState {
@@ -44,6 +58,10 @@ impl HealthRegistry {
                 watcher: SlashWatcher::new(initial_bonds),
                 summary: SlashSummary::default(),
                 last_height: 0,
+            }),
+            liveness: Mutex::new(LivenessState {
+                last_height: 0,
+                last_advanced: Instant::now(),
             }),
         }
     }
@@ -98,5 +116,32 @@ impl HealthRegistry {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .summary
+    }
+
+    /// Record the latest locally finalized height and advance the liveness clock
+    /// when progress is observed. Idempotent when height is unchanged.
+    pub fn observe_finalized_height(&self, height: u64) {
+        let mut state = self.liveness.lock().unwrap_or_else(|p| p.into_inner());
+        if height > state.last_height {
+            state.last_height = height;
+            state.last_advanced = Instant::now();
+        }
+    }
+
+    /// True when finalized height has not advanced for longer than the configured
+    /// tolerance. Suppressed at height 0 (genesis / cold start).
+    pub fn is_finalization_stalled(&self) -> bool {
+        let state = self.liveness.lock().unwrap_or_else(|p| p.into_inner());
+        if state.last_height == 0 {
+            return false;
+        }
+        let limit = EXPECTED_BLOCK_INTERVAL.saturating_mul(STALL_TOLERANCE_MULTIPLIER);
+        state.last_advanced.elapsed() > limit
+    }
+
+    #[cfg(test)]
+    pub fn backdate_finalization_for_test(&self, by: Duration) {
+        let mut state = self.liveness.lock().unwrap_or_else(|p| p.into_inner());
+        state.last_advanced = Instant::now().checked_sub(by).unwrap_or_else(Instant::now);
     }
 }

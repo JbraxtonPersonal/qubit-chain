@@ -75,7 +75,15 @@ pub struct NodeHealth {
     pub live_height: u64,
     pub round: u32,
     pub step: u8,
+    pub has_proposal: bool,
+    pub prevote_count: u32,
+    pub precommit_count: u32,
+    pub block_prevotes: u32,
+    pub nil_prevotes: u32,
+    pub block_precommits: u32,
+    pub nil_precommits: u32,
     pub halted: bool,
+    pub stalled: bool,
     pub active_validators: u8,
     pub min_active_floor: u8,
     pub quorum: u8,
@@ -105,6 +113,8 @@ impl NodeHealth {
         validators: [ValidatorStatus; VALIDATOR_COUNT],
         registry: &HealthRegistry,
     ) -> Self {
+        registry.observe_finalized_height(view.finalized_height);
+        let stalled = !view.halted_insufficient_validators && registry.is_finalization_stalled();
         let peer_max_height = registry.peer_max_height();
         let blocks_behind = peer_max_height.saturating_sub(view.finalized_height);
         let summary = registry.slash_summary();
@@ -121,7 +131,15 @@ impl NodeHealth {
             live_height: view.live_height,
             round: view.round,
             step: step_code(view.step),
+            has_proposal: view.has_proposal,
+            prevote_count: view.prevote_count,
+            precommit_count: view.precommit_count,
+            block_prevotes: view.block_prevotes,
+            nil_prevotes: view.nil_prevotes,
+            block_precommits: view.block_precommits,
+            nil_precommits: view.nil_precommits,
             halted: view.halted_insufficient_validators,
+            stalled,
             active_validators: view.active_count,
             min_active_floor: view.min_active_floor,
             quorum: view.quorum,
@@ -141,6 +159,8 @@ impl NodeHealth {
     pub fn status_label(&self) -> &'static str {
         if self.halted {
             "HALTED"
+        } else if self.stalled {
+            "STALLED"
         } else if self.syncing {
             "SYNCING"
         } else {
@@ -184,7 +204,15 @@ impl Encode for NodeHealth {
         self.live_height.encode(out);
         self.round.encode(out);
         self.step.encode(out);
+        (self.has_proposal as u8).encode(out);
+        self.prevote_count.encode(out);
+        self.precommit_count.encode(out);
+        self.block_prevotes.encode(out);
+        self.nil_prevotes.encode(out);
+        self.block_precommits.encode(out);
+        self.nil_precommits.encode(out);
         (self.halted as u8).encode(out);
+        (self.stalled as u8).encode(out);
         self.active_validators.encode(out);
         self.min_active_floor.encode(out);
         self.quorum.encode(out);
@@ -228,7 +256,15 @@ impl Decode for NodeHealth {
         let live_height = take!(u64);
         let round = take!(u32);
         let step = take!(u8);
+        let has_proposal = take!(u8) != 0;
+        let prevote_count = take!(u32);
+        let precommit_count = take!(u32);
+        let block_prevotes = take!(u32);
+        let nil_prevotes = take!(u32);
+        let block_precommits = take!(u32);
+        let nil_precommits = take!(u32);
         let halted = take!(u8) != 0;
+        let stalled = take!(u8) != 0;
         let active_validators = take!(u8);
         let min_active_floor = take!(u8);
         let quorum = take!(u8);
@@ -267,7 +303,15 @@ impl Decode for NodeHealth {
                 live_height,
                 round,
                 step,
+                has_proposal,
+                prevote_count,
+                precommit_count,
+                block_prevotes,
+                nil_prevotes,
+                block_precommits,
+                nil_precommits,
                 halted,
+                stalled,
                 active_validators,
                 min_active_floor,
                 quorum,
@@ -298,7 +342,15 @@ mod tests {
             live_height: 43,
             round: 1,
             step: 2,
+            has_proposal: true,
+            prevote_count: 3,
+            precommit_count: 2,
+            block_prevotes: 3,
+            nil_prevotes: 0,
+            block_precommits: 2,
+            nil_precommits: 0,
             halted: false,
+            stalled: false,
             active_validators: 4,
             min_active_floor: 3,
             quorum: 3,
@@ -354,5 +406,53 @@ mod tests {
         assert_eq!(h.status_label(), "HEALTHY");
         h.halted = true;
         assert_eq!(h.status_label(), "HALTED");
+        h.halted = false;
+        h.stalled = true;
+        assert_eq!(h.status_label(), "STALLED");
+    }
+
+    #[test]
+    fn finalization_stall_detected_after_tolerance() {
+        use std::time::Duration;
+
+        use crate::observe::registry::{
+            HealthRegistry, EXPECTED_BLOCK_INTERVAL, STALL_TOLERANCE_MULTIPLIER,
+        };
+        use qubit_consensus::engine::DebugView;
+
+        let registry = HealthRegistry::new([100_000; VALIDATOR_COUNT]);
+        let view = DebugView {
+            finalized_height: 42,
+            live_height: 43,
+            round: 0,
+            step: ConsensusStep::Precommit,
+            mempool_len: 0,
+            has_proposal: true,
+            proposal_txs: 0,
+            prevote_count: 4,
+            precommit_count: 4,
+            block_prevotes: 2,
+            nil_prevotes: 2,
+            block_precommits: 2,
+            nil_precommits: 2,
+            halted_insufficient_validators: false,
+            active_count: 4,
+            min_active_floor: 3,
+            quorum: 3,
+            absent_count: 0,
+            expected_proposer: 0,
+        };
+        let validators = [ValidatorStatus {
+            bonded: 100_000,
+            active: true,
+        }; VALIDATOR_COUNT];
+        let h = NodeHealth::assemble(0, &view, [0u8; 32], validators, &registry);
+        assert!(!h.stalled, "fresh height observation must not be stalled");
+
+        let limit = EXPECTED_BLOCK_INTERVAL.saturating_mul(STALL_TOLERANCE_MULTIPLIER);
+        registry.backdate_finalization_for_test(limit + Duration::from_secs(1));
+        let h = NodeHealth::assemble(0, &view, [0u8; 32], validators, &registry);
+        assert!(h.stalled, "height unchanged past tolerance must be stalled");
+        assert_eq!(h.status_label(), "STALLED");
     }
 }
