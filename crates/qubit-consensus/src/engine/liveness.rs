@@ -86,7 +86,46 @@ impl ConsensusEngine {
             return self.ensure_own_precommit();
         }
 
+        self.log_prevote_stall_if_fully_voted(quorum);
         Vec::new()
+    }
+
+    fn log_prevote_stall_if_fully_voted(&self, quorum: usize) {
+        let nil = [0u8; 32];
+        let voted = self
+            .prevotes
+            .keys()
+            .filter(|id| self.is_participating(**id))
+            .count();
+        if voted < self.participating_count() {
+            return;
+        }
+        let block_hashes: HashSet<_> = self
+            .prevotes
+            .values()
+            .filter(|v| self.is_participating(v.validator) && v.block_hash != nil)
+            .map(|v| v.block_hash)
+            .collect();
+        let top_block = block_hashes
+            .iter()
+            .map(|h| self.prevote_quorum_for(*h))
+            .max()
+            .unwrap_or(0);
+        let nil_count = self.nil_prevote_quorum();
+        if top_block >= quorum || nil_count >= quorum {
+            return;
+        }
+        tracing::warn!(
+            height = self.height,
+            round = self.round,
+            step = ?self.step,
+            quorum,
+            voted,
+            nil_prevotes = nil_count,
+            top_block_prevotes = top_block,
+            has_proposal = self.proposal.is_some(),
+            "consensus STALL: all validators prevoted but no precommit quorum path"
+        );
     }
 
     /// Advance round when precommits cannot reach quorum (e.g. proposer died).
@@ -132,7 +171,49 @@ impl ConsensusEngine {
             return self.ensure_own_precommit();
         }
 
+        if self.irreconcilable_precommit_split(quorum) {
+            let next = self.round + 1;
+            if next < VALIDATOR_COUNT as u32 * 10 {
+                tracing::warn!(
+                    height = self.height,
+                    round = self.round,
+                    next_round = next,
+                    quorum,
+                    "irreconcilable precommit split: advancing round"
+                );
+                return self.enter_round(next);
+            }
+            return Vec::new();
+        }
+
         Vec::new()
+    }
+
+    /// All participating validators have precommitted but neither a block nor nil
+    /// vote can reach quorum — the split that previously deadlocked the round.
+    fn irreconcilable_precommit_split(&self, quorum: usize) -> bool {
+        let nil = [0u8; 32];
+        let voted = self
+            .precommits
+            .keys()
+            .filter(|id| self.is_participating(**id))
+            .count();
+        if voted < self.participating_count() {
+            return false;
+        }
+        let block_hashes: HashSet<_> = self
+            .precommits
+            .values()
+            .filter(|v| self.is_participating(v.validator) && v.block_hash != nil)
+            .map(|v| v.block_hash)
+            .collect();
+        let top_block = block_hashes
+            .iter()
+            .map(|h| self.precommit_quorum_for(*h))
+            .max()
+            .unwrap_or(0);
+        let nil_count = self.precommit_quorum_for(nil);
+        top_block < quorum && nil_count < quorum
     }
 
     /// Mark a validator unreachable; purge its votes so dead peers cannot fake quorum.

@@ -14,8 +14,27 @@ fn collect_broadcasts(events: Vec<ConsensusEvent>) -> Vec<ConsensusMessage> {
 }
 
 fn dispatch_events(engines: &mut [ConsensusEngine], events: Vec<ConsensusEvent>) {
+    dispatch_events_selective_proposals(engines, events, None);
+}
+
+/// Like [`dispatch_events`], but when `proposal_recipients` is set only those
+/// validators receive proposal broadcasts — simulates sustained gossip loss.
+fn dispatch_events_selective_proposals(
+    engines: &mut [ConsensusEngine],
+    events: Vec<ConsensusEvent>,
+    proposal_recipients: Option<&[u8]>,
+) {
     for event in events {
         match event {
+            ConsensusEvent::Broadcast(ConsensusMessage::Proposal(msg)) => {
+                let targets: Vec<u8> = match proposal_recipients {
+                    Some(ids) => ids.to_vec(),
+                    None => (0..engines.len() as u8).collect(),
+                };
+                for id in targets {
+                    engines[id as usize].handle_message(ConsensusMessage::Proposal(msg.clone()));
+                }
+            }
             ConsensusEvent::Broadcast(msg) => {
                 for e in engines.iter_mut() {
                     e.handle_message(msg.clone());
@@ -28,6 +47,306 @@ fn dispatch_events(engines: &mut [ConsensusEngine], events: Vec<ConsensusEvent>)
             }
             ConsensusEvent::EnterRound { .. } => {}
         }
+    }
+}
+
+fn tick_all_dispatch(engines: &mut [ConsensusEngine], steps: usize) {
+    for _ in 0..steps {
+        let mut all_events = Vec::new();
+        for e in engines.iter_mut() {
+            all_events.extend(e.periodic_tick());
+        }
+        dispatch_events(engines, all_events);
+    }
+}
+
+fn tick_all_dispatch_selective_proposals(
+    engines: &mut [ConsensusEngine],
+    steps: usize,
+    proposal_recipients: &[u8],
+) {
+    for _ in 0..steps {
+        let mut all_events = Vec::new();
+        for e in engines.iter_mut() {
+            all_events.extend(e.periodic_tick());
+        }
+        dispatch_events_selective_proposals(engines, all_events, Some(proposal_recipients));
+    }
+}
+
+/// Peers that see the proposal under sustained gossip loss: the round proposer
+/// plus validator 0 (deterministic subset).
+fn partial_proposal_recipients(height: u64, round: u32) -> Vec<u8> {
+    let proposer = ValidatorSet::proposer(height, round);
+    if proposer == 0 {
+        vec![0]
+    } else {
+        vec![proposer, 0]
+    }
+}
+
+fn bootstrap_live_height(engines: &mut [ConsensusEngine], height: u64) {
+    let proposer = ValidatorSet::proposer(height, 0) as usize;
+    let mut events = Vec::new();
+    events.extend(engines[proposer].start_height(height));
+    for (i, e) in engines.iter_mut().enumerate() {
+        if i != proposer {
+            events.extend(e.start_height(height));
+        }
+    }
+    dispatch_events_selective_proposals(
+        engines,
+        events,
+        Some(&partial_proposal_recipients(height, 0)),
+    );
+}
+
+fn gossip_all_prevotes(engines: &mut [ConsensusEngine]) {
+    let mut msgs = Vec::new();
+    for engine in engines.iter() {
+        for (id, vote) in &engine.prevotes {
+            let signed = SignedVote {
+                vote: vote.clone(),
+                signature: signing::sign_vote(vote, &keys::validator_keypair(*id)),
+            };
+            if !msgs.iter().any(|existing: &ConsensusMessage| {
+                matches!(
+                    existing,
+                    ConsensusMessage::Vote(s)
+                        if s.vote.validator == *id
+                            && s.vote.height == vote.height
+                            && s.vote.round == vote.round
+                            && s.vote.vote_type == vote.vote_type
+                )
+            }) {
+                msgs.push(ConsensusMessage::Vote(signed));
+            }
+        }
+    }
+    for msg in msgs {
+        for e in engines.iter_mut() {
+            let _ = e.handle_message(msg.clone());
+        }
+    }
+}
+
+fn gossip_all_precommits(engines: &mut [ConsensusEngine]) {
+    let mut msgs = Vec::new();
+    for engine in engines.iter() {
+        for (id, vote) in &engine.precommits {
+            let signed = SignedVote {
+                vote: vote.clone(),
+                signature: signing::sign_vote(vote, &keys::validator_keypair(*id)),
+            };
+            if !msgs.iter().any(|existing: &ConsensusMessage| {
+                matches!(
+                    existing,
+                    ConsensusMessage::Vote(s)
+                        if s.vote.validator == *id
+                            && s.vote.height == vote.height
+                            && s.vote.round == vote.round
+                            && s.vote.vote_type == vote.vote_type
+                )
+            }) {
+                msgs.push(ConsensusMessage::Vote(signed));
+            }
+        }
+    }
+    for msg in msgs {
+        for e in engines.iter_mut() {
+            let _ = e.handle_message(msg.clone());
+        }
+    }
+}
+
+/// Drive the live round until validators form a 2+2 precommit split, then
+/// return once every engine has advanced past `round`.
+fn drive_past_split_precommit(engines: &mut [ConsensusEngine], height: u64, round: u32) {
+    assert_eq!(
+        engines[0].round(),
+        round,
+        "drive_past_split_precommit expects all engines at round {round}"
+    );
+
+    let recipients = partial_proposal_recipients(height, round);
+    let missed = missed_proposal_validators(height, round);
+    let nil = [0u8; 32];
+
+    for _ in 0..(super::PROPOSE_GRACE_TICKS + 4) {
+        tick_all_dispatch_selective_proposals(engines, 1, &recipients);
+    }
+    for id in &missed {
+        assert_eq!(
+            engines[*id as usize].prevotes.get(id).map(|v| v.block_hash),
+            Some(nil),
+            "v{id} should nil-prevote without the proposal at round {round}"
+        );
+    }
+    gossip_all_prevotes(engines);
+
+    let mut saw_split = false;
+    for _ in 0..40 {
+        tick_all_dispatch(engines, 1);
+        if engines.iter().all(|e| e.round() == round) {
+            let block_pc = engines
+                .iter()
+                .filter(|e| {
+                    e.precommits
+                        .get(&e.validator_id())
+                        .map(|v| v.block_hash)
+                        .is_some_and(|h| h != nil)
+                })
+                .count();
+            let nil_pc = engines
+                .iter()
+                .filter(|e| {
+                    e.precommits
+                        .get(&e.validator_id())
+                        .map(|v| v.block_hash)
+                        == Some(nil)
+                })
+                .count();
+            if block_pc == 2 && nil_pc == 2 {
+                saw_split = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_split, "expected a 2+2 precommit split at height {height} round {round}");
+    advance_past_irreconcilable_split(engines, height, round);
+}
+
+fn advance_past_irreconcilable_split(
+    engines: &mut [ConsensusEngine],
+    height: u64,
+    round: u32,
+) {
+    gossip_all_precommits(engines);
+    let next_recipients = partial_proposal_recipients(height, round + 1);
+    for _ in 0..60 {
+        if engines.iter().all(|e| e.round() > round) {
+            return;
+        }
+        let mut all_events = Vec::new();
+        for e in engines.iter_mut() {
+            all_events.extend(e.periodic_tick());
+        }
+        dispatch_events_selective_proposals(engines, all_events, Some(&next_recipients));
+    }
+    panic!(
+        "failed to advance past irreconcilable split at round {round}; rounds={:?}",
+        engines.iter().map(|e| e.round()).collect::<Vec<_>>()
+    );
+}
+
+fn missed_proposal_validators(height: u64, round: u32) -> Vec<u8> {
+    let recipients = partial_proposal_recipients(height, round);
+    (0..4u8)
+        .filter(|id| !recipients.contains(id))
+        .collect()
+}
+
+/// Deterministic setup for round 0 at `height`: proposer plus validator 0 see
+/// the proposal; the rest nil-prevote; all prevotes cross-delivered.
+fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
+    bootstrap_live_height(engines, height);
+
+    let nil = [0u8; 32];
+    for id in missed_proposal_validators(height, 0) {
+        for _ in 0..(super::PROPOSE_GRACE_TICKS + 2) {
+            let _ = engines[id as usize].periodic_tick();
+        }
+        assert_eq!(
+            engines[id as usize].prevotes.get(&id).map(|v| v.block_hash),
+            Some(nil),
+            "v{id} should nil-prevote without the proposal"
+        );
+    }
+
+    let prevote_msgs: Vec<_> = (0..4u8)
+        .filter_map(|id| {
+            engines[id as usize]
+                .prevotes
+                .get(&id)
+                .map(|vote| {
+                    ConsensusMessage::Vote(SignedVote {
+                        vote: vote.clone(),
+                        signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
+                    })
+                })
+        })
+        .collect();
+    for msg in prevote_msgs {
+        for e in engines.iter_mut() {
+            let _ = e.handle_message(msg.clone());
+        }
+    }
+
+    for _ in 0..20 {
+        let mut all_events = Vec::new();
+        for e in engines.iter_mut() {
+            all_events.extend(e.periodic_tick());
+        }
+        dispatch_events(engines, all_events);
+    }
+
+    // Ensure every node sees the full precommit set (as on a connected testnet).
+    let precommit_msgs: Vec<_> = (0..4u8)
+        .flat_map(|id| {
+            engines[id as usize]
+                .precommits
+                .get(&id)
+                .map(|vote| {
+                    ConsensusMessage::Vote(SignedVote {
+                        vote: vote.clone(),
+                        signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
+                    })
+                })
+        })
+        .collect();
+    for msg in precommit_msgs {
+        for e in engines.iter_mut() {
+            let _ = e.handle_message(msg.clone());
+        }
+    }
+
+    let block_pc = engines
+        .iter()
+        .filter(|e| {
+            e.precommits
+                .get(&e.validator_id())
+                .map(|v| v.block_hash)
+                .is_some_and(|h| h != nil)
+        })
+        .count();
+    let nil_pc = engines
+        .iter()
+        .filter(|e| {
+            e.precommits
+                .get(&e.validator_id())
+                .map(|v| v.block_hash)
+                == Some(nil)
+        })
+        .count();
+    assert_eq!(
+        (block_pc, nil_pc),
+        (2, 2),
+        "expected a 2+2 precommit split at height {height} round 0"
+    );
+
+    for e in engines.iter() {
+        assert_eq!(
+            e.precommits.len(),
+            4,
+            "validator {} must observe all precommits before irreconcilable advance",
+            e.validator_id()
+        );
+        assert_eq!(
+            e.step,
+            ConsensusStep::Precommit,
+            "validator {} should be in Precommit after split setup",
+            e.validator_id()
+        );
     }
 }
 
@@ -1100,4 +1419,143 @@ fn unsigned_proposal_is_rejected() {
     assert!(!unsigned.verify(&ValidatorSetKeys::dev_derived()));
     engine.handle_message(ConsensusMessage::Proposal(unsigned));
     assert!(engine.proposal.is_none());
+}
+
+/// Regression for the silent network-wide stall on the real Hetzner cluster:
+/// uneven proposal delivery splits prevotes; block precommits from the proposer
+/// pair pull nil-prevoters into Precommit where they nil-precommit; the round
+/// ends with 2 block + 2 nil precommits (quorum=3). The fix advances the round
+/// instead of deadlocking, and the height eventually finalizes.
+#[test]
+fn split_precommit_advances_round_and_finalizes() {
+    let height = 1u64;
+    let (state, genesis) = dev_genesis();
+    let mut engines: Vec<_> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+
+    setup_round0_split_prevotes(&mut engines, height);
+    advance_past_irreconcilable_split(&mut engines, height, 0);
+    assert!(
+        engines.iter().all(|e| e.round() >= 1),
+        "split precommit must advance past round 0, got {:?}",
+        engines.iter().map(|e| e.round()).collect::<Vec<_>>()
+    );
+
+    continue_consensus_until(&mut engines, |engines| {
+        engines
+            .iter()
+            .filter(|e| e.finalized_height() >= height)
+            .count()
+            >= QUORUM
+    });
+    assert!(
+        engines
+            .iter()
+            .filter(|e| e.finalized_height() >= height)
+            .count()
+            >= QUORUM,
+        "quorum must finalize height {height} after round advance"
+    );
+    for e in &engines {
+        assert!(
+            e.pending_evidence.is_empty(),
+            "validator {} must not equivocate across round advance",
+            e.validator_id()
+        );
+    }
+}
+
+/// Round advance after an irreconcilable precommit split must allow fresh votes
+/// at the new round without re-signing at the deadlocked round.
+#[test]
+fn split_precommit_round_advance_allows_new_round_votes_without_equivocation() {
+    let height = 1u64;
+    let (state, genesis) = dev_genesis();
+    let mut engines: Vec<_> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+
+    setup_round0_split_prevotes(&mut engines, height);
+    advance_past_irreconcilable_split(&mut engines, height, 0);
+    let round_after = engines[0].round();
+    assert!(round_after >= 1, "must leave deadlocked round 0");
+
+    // New-round votes must exist; old round maps were cleared on enter_round.
+    for e in &engines {
+        assert!(
+            e.signed_prevotes.values().all(|v| v.vote.round >= round_after),
+            "validator {} must not retain signed prevotes from deadlocked rounds",
+            e.validator_id()
+        );
+        assert!(
+            e.signed_precommits.values().all(|v| v.vote.round >= round_after),
+            "validator {} must not retain signed precommits from deadlocked rounds",
+            e.validator_id()
+        );
+    }
+
+    tick_all_dispatch(&mut engines, 40);
+    for e in &engines {
+        assert!(
+            e.pending_evidence.is_empty(),
+            "validator {} must not queue equivocation after round advance",
+            e.validator_id()
+        );
+    }
+}
+
+/// Sustained partial proposal delivery across consecutive rounds must not
+/// livelock: each split advances the round, and full delivery eventually
+/// finalizes the height.
+#[test]
+fn repeated_split_precommit_eventually_finalizes_height() {
+    let height = 1u64;
+    let (state, genesis) = dev_genesis();
+    let mut engines: Vec<_> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+
+    setup_round0_split_prevotes(&mut engines, height);
+    advance_past_irreconcilable_split(&mut engines, height, 0);
+    assert!(
+        engines[0].round() >= 1,
+        "round 0 split must advance before repeated splits"
+    );
+
+    for round in 1..3 {
+        assert_eq!(
+            engines[0].round(),
+            round,
+            "all engines should start split attempt at round {round}"
+        );
+        drive_past_split_precommit(&mut engines, height, round);
+    }
+    assert!(
+        engines[0].round() >= 3,
+        "three consecutive splits must advance through rounds 0..2"
+    );
+
+    continue_consensus_until(&mut engines, |engines| {
+        engines
+            .iter()
+            .filter(|e| e.finalized_height() >= height)
+            .count()
+            >= QUORUM
+    });
+    assert!(
+        engines
+            .iter()
+            .filter(|e| e.finalized_height() >= height)
+            .count()
+            >= QUORUM,
+        "must finalize height {height} after repeated splits and recovery"
+    );
+    for e in &engines {
+        assert!(
+            e.pending_evidence.is_empty(),
+            "validator {} must not equivocate during repeated split recovery",
+            e.validator_id()
+        );
+    }
 }
