@@ -47,9 +47,26 @@ pub fn bootstrap_engine(
             assert_local(&validator_set, validator_id, &material)?;
 
             let height = snapshot.finalized_height;
-            let chain = store
-                .load_chain(height)
-                .map_err(|e| format!("load chain 0..={height}: {e}"))?;
+            // Tip-only integrity check: refuse a torn store, but do NOT load
+            // 0..=height into RAM (ML-DSA commit certs make that O(height) GiB).
+            match store
+                .load_block(height)
+                .map_err(|e| format!("load tip block {height}: {e}"))?
+            {
+                Some(tip) => {
+                    let tip_hash = tip.hash();
+                    if tip_hash != snapshot.last_finalized_hash {
+                        return Err(format!(
+                            "inconsistent store: tip block {height} hash mismatch vs snapshot"
+                        ));
+                    }
+                }
+                None => {
+                    return Err(format!(
+                        "inconsistent store: missing tip block at height {height}"
+                    ));
+                }
+            }
             tracing::info!(
                 validator = validator_id,
                 height,
@@ -59,7 +76,6 @@ pub fn bootstrap_engine(
             let engine = ConsensusEngine::from_snapshot(
                 validator_id,
                 snapshot,
-                chain,
                 material.dsa.clone(),
                 validator_set.clone(),
             );

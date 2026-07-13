@@ -6,10 +6,11 @@ Post-quantum Layer-1 blockchain (Milestone 1).
 
 | Crate | Description |
 |-------|-------------|
-| `qubit-crypto` | ML-DSA-65 signatures, ML-KEM-768 KEM, SHA3 hashing |
-| `qubit-core` | Account model, transactions, state machine |
+| `qubit-crypto` | ML-DSA-65, ML-KEM-768, SHA3, ChaCha20-Poly1305 session AEAD |
+| `qubit-core` | Account model, transactions, state machine, evidence/slashing |
+| `qubit-storage` | redb-backed crash-safe chain + snapshot persistence |
 | `qubit-consensus` | BFT consensus with 4 fixed validators |
-| `qubit-network` | TCP gossip transport |
+| `qubit-network` | Encrypted TCP gossip + peer discovery |
 | `qubit-node` | Node binary wiring all components |
 
 ## Build & Test
@@ -52,19 +53,36 @@ QBT_LOG=debug cargo run -p qubit-node -- --id 0 --listen 127.0.0.1:9000
 Every node also exposes an always-on health surface (no shell access needed).
 A single `NodeHealth` snapshot backs all of these, so they always agree:
 
-- **`GET /metrics`** — Prometheus text exposition (finalized height/root, per
+- **`GET /metrics`** — Prometheus text exposition (finalized height, per
   validator bonded/active, peer count known vs. connected, sync status, halt
-  state, slash tally).
-- **`GET /healthz`** — `200 ok` while progressing, `503` when halted.
+  state, finalization stall, slash tally).
+- **`GET /healthz`** — `200 ok {LABEL}` while progressing; `503` when
+  `halted` or `stalled` (bodies `halted` / `stalled`).
 - **RPC `GetNodeHealth`** — the same snapshot as a typed response
   (`qubit_node::rpc::rpc_get_node_health`).
 
+With default listen `127.0.0.1:9000`, RPC is `10000` and metrics is `11000`
+(`rpc + 1000`):
+
 ```bash
-curl 127.0.0.1:10000/metrics   # default metrics port for --rpc 127.0.0.1:9000+... 
-curl 127.0.0.1:10000/healthz
+curl 127.0.0.1:11000/metrics
+curl 127.0.0.1:11000/healthz
 ```
 
 Slash events are inferred from validator bond changes and classified by two
 independent signals — in-block evidence and drop magnitude (100% equivocation
 vs. 25% downtime) — that must agree; a disagreement is logged as a bug rather
 than silently resolved.
+
+## Design docs
+
+Info docs and engineering writeups live under [`docs/`](docs/). Root `README.md` is the GitHub entry only.
+
+| Doc | Role |
+|-----|------|
+| [`docs/QUBIT_WHITEPAPER_V0_4.md`](docs/QUBIT_WHITEPAPER_V0_4.md) | Current whitepaper (v0.4.1 engineering sync) |
+| [`docs/QBT_LAUNCH_PLAN.md`](docs/QBT_LAUNCH_PLAN.md) | Phase-gated engineering launch plan |
+| [`docs/QBG_DESIGN_DOC.md`](docs/QBG_DESIGN_DOC.md) | QBG (store-of-value) design — not yet built |
+| [`docs/QBT_GOVERNANCE_DESIGN_DOC.md`](docs/QBT_GOVERNANCE_DESIGN_DOC.md) | QBT governance scope — not yet built |
+| [`docs/slashing-evidence.md`](docs/slashing-evidence.md) | Phase 1 slashing evidence model (test/engineering writeup) |
+| [`docs/oom-finalized-chain.md`](docs/oom-finalized-chain.md) | Full-chain RAM OOM writeup (test/engineering writeup) |

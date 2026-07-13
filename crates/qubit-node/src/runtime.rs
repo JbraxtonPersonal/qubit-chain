@@ -29,7 +29,9 @@ pub struct NodeRuntime {
     pub peer_rpcs: Vec<SocketAddr>,
     /// Durable chain store. The node — not the consensus engine — owns
     /// persistence: finalized blocks and their snapshots are written here.
-    store: ChainStore,
+    /// Shared with the RPC server so GetBlock/GetBlockRange read history from
+    /// disk instead of an in-memory full-chain copy.
+    store: Arc<ChainStore>,
     /// Shared observability handle (peer counts, sync target, slash tally).
     registry: Arc<HealthRegistry>,
     outbound: Receiver<OutboundMsg>,
@@ -42,7 +44,7 @@ impl NodeRuntime {
         gossip: GossipNode,
         consensus: Arc<Mutex<ConsensusEngine>>,
         peer_rpcs: Vec<SocketAddr>,
-        store: ChainStore,
+        store: Arc<ChainStore>,
         registry: Arc<HealthRegistry>,
         outbound: Receiver<OutboundMsg>,
     ) -> Self {

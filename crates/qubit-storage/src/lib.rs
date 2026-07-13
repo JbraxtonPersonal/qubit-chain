@@ -229,6 +229,11 @@ impl ChainStore {
 
     /// Load the contiguous chain `0..=up_to`, verifying every block is present.
     ///
+    /// **Not for node startup.** Materializing the full history into a `Vec`
+    /// costs ~10–13 KiB per height (ML-DSA commit certificates) and OOMs a
+    /// typical 2 GiB validator around height ~100k. Production resume loads only
+    /// the tip + snapshot; RPC serves history via [`Self::load_block`].
+    ///
     /// Returns [`StorageError::InconsistentStore`] if any height in range is
     /// missing — which would indicate a torn write that the atomic commit is
     /// designed to prevent, so it is treated as fatal rather than silently

@@ -9,6 +9,7 @@ use std::thread;
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent, ConsensusStep};
 use qubit_core::codec::Decode;
 use qubit_core::transaction::SignedTransaction;
+use qubit_storage::ChainStore;
 
 use crate::observe::registry::HealthRegistry;
 use crate::observe::{snapshot, NodeHealth};
@@ -34,6 +35,8 @@ pub enum OutboundMsg {
 pub fn spawn_rpc_server(
     addr: SocketAddr,
     consensus: Arc<Mutex<ConsensusEngine>>,
+    // Durable history for GetBlock / GetBlockRange (not held in the engine).
+    store: Arc<ChainStore>,
     peer_rpcs: Vec<SocketAddr>,
     registry: Arc<HealthRegistry>,
     outbound: Sender<OutboundMsg>,
@@ -50,11 +53,14 @@ pub fn spawn_rpc_server(
 
         for stream in listener.incoming().flatten() {
             let consensus = Arc::clone(&consensus);
+            let store = Arc::clone(&store);
             let peer_rpcs = peer_rpcs.clone();
             let registry = Arc::clone(&registry);
             let outbound = outbound.clone();
             thread::spawn(move || {
-                if let Err(e) = handle_client(stream, consensus, peer_rpcs, registry, outbound) {
+                if let Err(e) =
+                    handle_client(stream, consensus, store, peer_rpcs, registry, outbound)
+                {
                     tracing::debug!(error = %e, "rpc client error");
                 }
             });
@@ -65,6 +71,7 @@ pub fn spawn_rpc_server(
 fn handle_client(
     mut stream: TcpStream,
     consensus: Arc<Mutex<ConsensusEngine>>,
+    store: Arc<ChainStore>,
     peer_rpcs: Vec<SocketAddr>,
     registry: Arc<HealthRegistry>,
     outbound: Sender<OutboundMsg>,
@@ -131,23 +138,26 @@ fn handle_client(
                 state_root,
             }
         }
-        RpcRequest::GetBlock(height) => {
-            let engine = consensus.lock().unwrap();
-            match engine.finalized_block(height) {
-                Some(block) => RpcResponse::Block(block.clone()),
-                None => RpcResponse::BlockNotFound,
-            }
-        }
+        RpcRequest::GetBlock(height) => match store.load_block(height) {
+            Ok(Some(block)) => RpcResponse::Block(block),
+            Ok(None) => RpcResponse::BlockNotFound,
+            Err(e) => RpcResponse::Error(format!("store: {e}")),
+        },
         RpcRequest::GetBlockRange { start, count } => {
             // Cap the batch so one request can't force an unbounded response or
             // exceed the 4 MiB frame limit; the client loops for more.
             let count = (count as usize).min(MAX_BLOCKS_PER_RANGE);
-            let engine = consensus.lock().unwrap();
             let mut blocks = Vec::with_capacity(count);
             for height in start..start.saturating_add(count as u64) {
-                match engine.finalized_block(height) {
-                    Some(block) => blocks.push(block.clone()),
-                    None => break, // contiguous only; stop at first gap
+                match store.load_block(height) {
+                    Ok(Some(block)) => blocks.push(block),
+                    Ok(None) => break, // contiguous only; stop at first gap
+                    Err(e) => {
+                        return write_response(
+                            &mut stream,
+                            &RpcResponse::Error(format!("store: {e}")),
+                        );
+                    }
                 }
             }
             RpcResponse::Blocks(blocks)

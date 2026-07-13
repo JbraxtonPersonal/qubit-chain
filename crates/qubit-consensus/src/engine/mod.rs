@@ -114,7 +114,6 @@ pub struct ConsensusEngine {
     last_finalized_hash: [u8; 32],
     mempool: Vec<SignedTransaction>,
     seen_tx_hashes: HashSet<[u8; 32]>,
-    finalized_chain: Vec<Block>,
     /// Ticks spent waiting for a proposal this round (incremented by periodic_tick).
     round_waiting_ticks: u32,
     /// Peers confirmed unreachable (e.g. killed validator); votes do not count toward quorum.
@@ -158,7 +157,6 @@ impl ConsensusEngine {
             last_finalized_hash: [0u8; 32],
             mempool: Vec::new(),
             seen_tx_hashes: HashSet::new(),
-            finalized_chain: Vec::new(),
             round_waiting_ticks: 0,
             absent_validators: HashSet::new(),
 
@@ -191,20 +189,18 @@ impl ConsensusEngine {
         let mut engine = Self::new(validator, state, signing_key, validator_set);
         engine.finalized_height = genesis.header.height;
         engine.last_finalized_hash = genesis.hash();
-        engine.finalized_chain.push(genesis.clone());
         engine
     }
 
     /// Rebuild an engine directly from a durable snapshot loaded off disk.
     ///
-    /// `chain` must be the contiguous finalized blocks `0..=finalized_height`
-    /// (used to serve peers and confirm linkage). The reconstructed engine
-    /// resumes at the persisted `finalized_height` with the exact prior state,
-    /// pending evidence, and mempool — no genesis reset, no history replay.
+    /// Historical blocks stay on disk (`ChainStore`); the engine only needs the
+    /// tip hash/height plus state. Serving peers reads from storage, so resume
+    /// must not re-materialize `0..=finalized_height` into RAM (that OOM'd at
+    /// ~98k heights with ML-DSA commit certificates).
     pub fn from_snapshot(
         validator: ValidatorId,
         snapshot: ChainSnapshot,
-        chain: Vec<Block>,
         signing_key: DsaKeypair,
         validator_set: ValidatorSetKeys,
     ) -> Self {
@@ -212,7 +208,6 @@ impl ConsensusEngine {
         let mut engine = Self::new(validator, state, signing_key, validator_set);
         engine.finalized_height = snapshot.finalized_height;
         engine.last_finalized_hash = snapshot.last_finalized_hash;
-        engine.finalized_chain = chain;
         engine.mempool = snapshot.mempool;
         engine.seen_tx_hashes = engine.mempool.iter().map(|tx| tx.hash()).collect();
         engine.pending_evidence_hashes =
@@ -263,10 +258,6 @@ impl ConsensusEngine {
 
     pub fn last_finalized_hash(&self) -> [u8; 32] {
         self.last_finalized_hash
-    }
-
-    pub fn finalized_block(&self, height: u64) -> Option<&Block> {
-        self.finalized_chain.get(height as usize)
     }
 
     pub fn status(&self) -> (u64, [u8; 32]) {

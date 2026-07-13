@@ -65,6 +65,7 @@ fn run_node() {
             std::process::exit(1);
         }
     };
+    let store = Arc::new(store);
 
     // The RPC catch-up/liveness plane targets the explicitly-configured peers.
     // Gossip discovery (below) is a separate plane and does not mutate this set.
@@ -107,6 +108,7 @@ fn run_node() {
     rpc::spawn_rpc_server(
         config.rpc,
         Arc::clone(&consensus),
+        Arc::clone(&store),
         peer_rpcs.clone(),
         Arc::clone(&registry),
         outbound_tx,

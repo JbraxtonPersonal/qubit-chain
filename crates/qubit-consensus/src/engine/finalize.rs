@@ -150,7 +150,6 @@ impl ConsensusEngine {
         self.mempool.retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
-        self.finalized_chain.push(block.clone());
         Ok(self.chain_snapshot())
     }
 
@@ -201,7 +200,6 @@ impl ConsensusEngine {
         self.mempool.retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
-        self.finalized_chain.push(block.clone());
         self.step = ConsensusStep::Commit;
 
         // Snapshot BEFORE advancing: start_height may drain pending_evidence into
