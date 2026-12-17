@@ -33,6 +33,12 @@ fn peers_except(id: u8) -> String {
         .join(",")
 }
 
+/// Per-process durable-state dir so a node never starts from chain data a
+/// previous test left behind.
+fn data_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("qubit-txdiag-{}", std::process::id()))
+}
+
 fn spawn_node(id: u8) -> Child {
     let bin = env!("CARGO_BIN_EXE_qubit-node");
     Command::new(bin)
@@ -45,6 +51,8 @@ fn spawn_node(id: u8) -> Child {
             &rpc(id).to_string(),
             "--peers",
             &peers_except(id),
+            "--data-dir",
+            data_dir().to_str().unwrap(),
             "--dev-keys",
         ])
         .stderr(Stdio::null())
@@ -73,6 +81,7 @@ fn snapshot(label: &str, addr0: Address, addr1: Address) {
 #[test]
 #[ignore]
 fn diagnose_transfer_finalization() {
+    let _ = std::fs::remove_dir_all(data_dir());
     let _ = Command::new("taskkill")
         .args(["/F", "/IM", "qubit-node.exe", "/T"])
         .status();

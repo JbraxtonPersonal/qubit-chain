@@ -404,8 +404,16 @@ impl ConsensusEngine {
     }
 
     /// Who proposes at `height` and `round`, among the current view.
+    ///
+    /// Under staking validators propose in proportion to their weight; before
+    /// it every validator weighs the same and they simply take turns.
     pub(crate) fn proposer_for(&self, height: u64, round: u32) -> ValidatorId {
-        ValidatorSet::proposer_among(self.view.len(), height, round)
+        if self.state.protocol_version_at(height) >= STAKING_VERSION {
+            self.view
+                .weighted_proposer(self.state.chain_id(), height, round)
+        } else {
+            ValidatorSet::proposer_among(self.view.len(), height, round)
+        }
     }
 
     /// Snapshot for integration-test diagnostics.

@@ -37,6 +37,12 @@ fn peers_except(id: u8) -> String {
         .join(",")
 }
 
+/// Per-process durable-state dir, wiped at each test boundary so a node never
+/// starts from chain data a previous test left behind.
+fn data_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("qubit-slashing-{}", std::process::id()))
+}
+
 fn spawn_node(id: u8) -> Child {
     let bin = env!("CARGO_BIN_EXE_qubit-node");
     Command::new(bin)
@@ -49,6 +55,8 @@ fn spawn_node(id: u8) -> Child {
             &rpc(id).to_string(),
             "--peers",
             &peers_except(id),
+            "--data-dir",
+            data_dir().to_str().unwrap(),
             "--dev-keys",
         ])
         .stdout(Stdio::null())
@@ -64,6 +72,7 @@ fn cleanup_old_nodes() {
         .stderr(Stdio::null())
         .status();
     thread::sleep(Duration::from_secs(1));
+    let _ = std::fs::remove_dir_all(data_dir());
 }
 
 fn stop_child(mut child: Child) {

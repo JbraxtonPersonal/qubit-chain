@@ -317,6 +317,17 @@ dropped when the set changes. Equivocation
 evidence and downtime counting still work by genesis validator number and are
 refused or left alone under staking until step 4 moves them to registry keys.
 
+Who proposes at a given height and round is drawn by voting power under
+staking. Hash the domain `qubit/proposer/v1`, the chain id, the height and the
+round; read the first 16 bytes of the hash as a number; take it modulo the
+view's total power; and walk the seats in key order until the running total
+passes that number. Every node computes the same answer from public data, a seat
+is chosen about as often as its share of power, and a seat with no power is
+never chosen. This is proportional in the long run, not an exact repeating
+schedule: a small validator can propose twice in a row, and a large one can wait
+a while. Before staking the proposer is still `(height + round) % count`, so
+version 1 chains behave as before.
+
 Numbers are protocol constants, not state. The unbonding period is 21 days of
 blocks assuming a 6 second block, which is a placeholder until the real block
 time is measured.

@@ -14,6 +14,8 @@ use crate::bitmap::ValidatorBitmap;
 use crate::validator::ValidatorId;
 use crate::validator_set::ValidatorSetKeys;
 
+const PROPOSER_DOMAIN: &[u8] = b"qubit/proposer/v1";
+
 /// Anything that can say which key a validator number signs with.
 pub trait SigningKeys {
     fn signing_key(&self, id: ValidatorId) -> Option<&DsaPublicKey>;
@@ -90,6 +92,41 @@ impl ValidatorView {
             .fold(0, Amount::saturating_add)
     }
 
+    /// Who proposes at `height` and `round`: a draw weighted by voting power,
+    /// so a validator with twice the weight proposes about twice as often.
+    ///
+    /// The draw is a hash of public values only (chain id, height, round), so
+    /// every node computes the same answer and nobody can steer it by what
+    /// they put in a block. It is a long-run proportion, not a repeating
+    /// schedule: a validator with 10% of the weight proposes about one height
+    /// in ten, not exactly every tenth. The 128-bit draw is reduced modulo the
+    /// total weight; the weights in play are many orders of magnitude below
+    /// 2^128, so the bias that introduces is negligible.
+    pub fn weighted_proposer(&self, chain_id: &[u8; 32], height: u64, round: u32) -> ValidatorId {
+        let total = self.total_power();
+        if total == 0 {
+            // No weight to draw from; any fixed rule is as good, and this one
+            // cannot divide by zero.
+            return ((height.wrapping_add(round as u64)) % self.len().max(1) as u64) as ValidatorId;
+        }
+        let mut input = Vec::with_capacity(PROPOSER_DOMAIN.len() + 32 + 8 + 4);
+        input.extend_from_slice(PROPOSER_DOMAIN);
+        input.extend_from_slice(chain_id);
+        input.extend_from_slice(&height.to_be_bytes());
+        input.extend_from_slice(&round.to_be_bytes());
+        let digest = qubit_crypto::hash256(&input);
+        let draw = u128::from_be_bytes(digest[..16].try_into().expect("16 bytes")) % total;
+
+        let mut upto: Amount = 0;
+        for id in self.ids() {
+            upto += self.power(id); // cannot pass `total`, which fits
+            if draw < upto {
+                return id;
+            }
+        }
+        unreachable!("the draw is below the total, so some validator holds it")
+    }
+
     /// The number a public key has in this view, if it is a member.
     pub fn position_of(&self, key: &[u8; qubit_crypto::DSA_PUBKEY_LEN]) -> Option<ValidatorId> {
         self.keys
@@ -154,6 +191,53 @@ mod tests {
         let v = view(&[5, 5, 5]);
         assert_eq!(v.position_of(&[1u8; DSA_PUBKEY_LEN]), Some(1));
         assert_eq!(v.position_of(&[9u8; DSA_PUBKEY_LEN]), None);
+    }
+
+    #[test]
+    fn the_proposer_draw_is_deterministic_and_never_picks_a_zero_weight_seat() {
+        let v = view(&[0, 5, 0, 5]);
+        let chain = [1u8; 32];
+        for h in 0..200u64 {
+            let p = v.weighted_proposer(&chain, h, 0);
+            assert_eq!(p, v.weighted_proposer(&chain, h, 0));
+            assert!(p == 1 || p == 3, "height {h} picked {p}");
+        }
+    }
+
+    #[test]
+    fn proposers_come_up_in_proportion_to_weight() {
+        let v = view(&[700, 100, 100, 100]);
+        let chain = [2u8; 32];
+        let mut counts = [0u32; 4];
+        let draws = 20_000u64;
+        for h in 1..=draws {
+            counts[v.weighted_proposer(&chain, h, 0) as usize] += 1;
+        }
+        let share = |i: usize| counts[i] as f64 / draws as f64;
+        assert!((share(0) - 0.7).abs() < 0.02, "whale share {}", share(0));
+        for i in 1..4 {
+            assert!((share(i) - 0.1).abs() < 0.02, "seat {i} share {}", share(i));
+        }
+    }
+
+    #[test]
+    fn a_later_round_can_pick_someone_else_and_other_chains_draw_differently() {
+        let v = view(&[100; 8]);
+        let a = [3u8; 32];
+        let b = [4u8; 32];
+        let by_round: std::collections::HashSet<_> =
+            (0..32).map(|r| v.weighted_proposer(&a, 10, r)).collect();
+        assert!(by_round.len() > 1, "rounds must not all pick the same seat");
+        let differs =
+            (0..64u64).any(|h| v.weighted_proposer(&a, h, 0) != v.weighted_proposer(&b, h, 0));
+        assert!(differs);
+    }
+
+    #[test]
+    fn an_empty_weight_falls_back_without_dividing_by_zero() {
+        let v = view(&[0, 0, 0]);
+        let p = v.weighted_proposer(&[0u8; 32], 7, 1);
+        assert!(v.contains(p));
     }
 
     #[test]

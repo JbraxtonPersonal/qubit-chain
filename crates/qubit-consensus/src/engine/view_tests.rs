@@ -157,3 +157,25 @@ fn a_late_precommit_across_an_epoch_boundary_is_read_against_the_old_set() {
         "counted as present for that block"
     );
 }
+
+#[test]
+fn proposers_are_drawn_by_weight_under_staking_and_take_turns_before() {
+    let set = set_of(STAKING_FROM + 1, &[(4, 700), (5, 100), (6, 100), (7, 100)]);
+    let mut engine = engine_for(4, staking_state(vec![set]));
+    engine.start_height(STAKING_FROM + 2);
+    let drawn = engine
+        .view
+        .weighted_proposer(engine.state.chain_id(), engine.height, engine.round);
+    assert_eq!(engine.proposer_now(), drawn);
+
+    // Before staking, plain turns: height + round, modulo the count.
+    let (state, _) = dev_genesis();
+    let mut old = ConsensusEngine::new(
+        0,
+        state,
+        dev_validator_keypair(0),
+        ValidatorSetKeys::dev_derived(),
+    );
+    old.start_height(3);
+    assert_eq!(old.proposer_now(), (3 % 4) as ValidatorId);
+}
