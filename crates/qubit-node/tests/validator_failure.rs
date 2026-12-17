@@ -89,7 +89,7 @@ fn wait_rpc_ready(addr: SocketAddr, timeout: Duration) {
     panic!("rpc {addr} not ready within {timeout:?}");
 }
 
-fn wait_until<F>(desc: &str, mut condition: F, timeout: Duration)
+fn wait_until<F>(desc: &str, condition: F, timeout: Duration)
 where
     F: FnMut() -> bool,
 {

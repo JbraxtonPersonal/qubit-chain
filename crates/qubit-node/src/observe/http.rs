@@ -24,6 +24,8 @@ use super::registry::HealthRegistry;
 use super::{metrics, snapshot};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Scrapes served at once; a monitor needs one or two.
+const MAX_CONCURRENT_SCRAPES: usize = 16;
 /// The request line alone is read; cap it so a client cannot stream forever.
 const MAX_REQUEST_LINE: usize = 8 * 1024;
 
@@ -55,10 +57,15 @@ pub fn serve(
     registry: Arc<HealthRegistry>,
 ) {
     thread::spawn(move || {
+        let limit = crate::limits::ConcurrencyLimit::new(MAX_CONCURRENT_SCRAPES);
         for stream in listener.incoming().flatten() {
+            let Some(permit) = limit.try_acquire() else {
+                continue;
+            };
             let consensus = Arc::clone(&consensus);
             let registry = Arc::clone(&registry);
             thread::spawn(move || {
+                let _permit = permit;
                 if let Err(e) = handle(stream, &consensus, &registry) {
                     tracing::debug!(error = %e, "metrics client error");
                 }

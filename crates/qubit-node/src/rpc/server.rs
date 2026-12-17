@@ -2,7 +2,10 @@
 //! against the shared consensus engine.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
+use std::time::Duration;
+
+use crate::limits::ConcurrencyLimit;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -32,6 +35,15 @@ pub enum OutboundMsg {
     IngestEvents(Vec<ConsensusEvent>),
 }
 
+/// Requests served at once. Peers and wallets need a handful; this only has to
+/// stop a flood from exhausting threads.
+const MAX_CONCURRENT_RPC: usize = 128;
+/// Background relays of a submitted transaction at once; excess ones are
+/// skipped because gossip carries the transaction anyway.
+const MAX_CONCURRENT_RELAYS: usize = 16;
+/// A client that stalls mid-request is dropped after this long.
+const RPC_IO_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub fn spawn_rpc_server(
     addr: SocketAddr,
     consensus: Arc<Mutex<ConsensusEngine>>,
@@ -39,7 +51,7 @@ pub fn spawn_rpc_server(
     store: Arc<ChainStore>,
     peer_rpcs: Vec<SocketAddr>,
     registry: Arc<HealthRegistry>,
-    outbound: Sender<OutboundMsg>,
+    outbound: SyncSender<OutboundMsg>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let listener = match TcpListener::bind(addr) {
@@ -51,16 +63,24 @@ pub fn spawn_rpc_server(
         };
         tracing::info!(%addr, "rpc listening");
 
+        let limit = ConcurrencyLimit::new(MAX_CONCURRENT_RPC);
+        let relays = ConcurrencyLimit::new(MAX_CONCURRENT_RELAYS);
         for stream in listener.incoming().flatten() {
+            let Some(permit) = limit.try_acquire() else {
+                tracing::warn!("rpc busy: connection refused");
+                continue;
+            };
+            let relays = relays.clone();
             let consensus = Arc::clone(&consensus);
             let store = Arc::clone(&store);
             let peer_rpcs = peer_rpcs.clone();
             let registry = Arc::clone(&registry);
             let outbound = outbound.clone();
             thread::spawn(move || {
-                if let Err(e) =
-                    handle_client(stream, consensus, store, peer_rpcs, registry, outbound)
-                {
+                let _permit = permit;
+                if let Err(e) = handle_client(
+                    stream, consensus, store, peer_rpcs, registry, outbound, relays,
+                ) {
                     tracing::debug!(error = %e, "rpc client error");
                 }
             });
@@ -74,8 +94,11 @@ fn handle_client(
     store: Arc<ChainStore>,
     peer_rpcs: Vec<SocketAddr>,
     registry: Arc<HealthRegistry>,
-    outbound: Sender<OutboundMsg>,
+    outbound: SyncSender<OutboundMsg>,
+    relays: ConcurrencyLimit,
 ) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(RPC_IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(RPC_IO_TIMEOUT))?;
     let payload = read_frame(&mut stream)?;
     let (req, _) = RpcRequest::decode(&payload)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))?;
@@ -106,7 +129,12 @@ fn handle_client(
                         drop(engine);
                         let _ = outbound.send(OutboundMsg::LocalSubmit((tx.clone(), events)));
                         let peers = peer_rpcs.clone();
-                        std::thread::spawn(move || relay_tx_to_peers(&peers, &tx));
+                        if let Some(permit) = relays.try_acquire() {
+                            std::thread::spawn(move || {
+                                let _permit = permit;
+                                relay_tx_to_peers(&peers, &tx)
+                            });
+                        }
                         RpcResponse::SubmitOk
                     }
                     Err(e) => RpcResponse::Error(format!("{e:?}")),
@@ -120,6 +148,10 @@ fn handle_client(
             } else {
                 match engine.ingest_transaction(tx) {
                     Ok(events) => {
+                        // Release the engine before the send: it can wait for
+                        // room in the queue, and the runtime needs the engine
+                        // to make that room.
+                        drop(engine);
                         if !events.is_empty() {
                             let _ = outbound.send(OutboundMsg::IngestEvents(events));
                         }

@@ -23,6 +23,9 @@ use qubit_node::observe::{self, registry::HealthRegistry};
 use qubit_node::rpc;
 use qubit_node::runtime::NodeRuntime;
 
+/// Messages from RPC threads waiting for the runtime loop.
+const OUTBOUND_QUEUE_CAPACITY: usize = 4096;
+
 use bootstrap::{bootstrap_engine, Bootstrapped};
 use config::{parse_node_config, print_node_help, resolve_seeds, validator_node_ids};
 
@@ -105,7 +108,9 @@ fn run_node() {
             std::process::exit(1);
         }
     };
-    let (outbound_tx, outbound_rx) = mpsc::channel();
+    // Bounded: if the runtime falls behind, RPC threads wait here instead of
+    // queueing messages without limit. RPC threads are themselves capped.
+    let (outbound_tx, outbound_rx) = mpsc::sync_channel(OUTBOUND_QUEUE_CAPACITY);
 
     // Seed observability with the bonds already in effect so the slash watcher's
     // baseline is genesis/resumed state, not a spurious set of "slashes".
