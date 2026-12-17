@@ -134,7 +134,10 @@ Operational note: a validator key running on two machines at once will equivocat
 - Quorum, skip threshold and proposer schedule are computed from the validator set in state (fixes D1, D11). The engine has no notion of "reachable validators" in quorum maths.
 - The existing `absent_validators` concept moves to the proposer-wait logic only: if the expected proposer is unreachable, we may shorten our own propose timeout. It never changes how many votes make a quorum.
 - If fewer than a quorum of weight is online, the chain stops finalizing. That is the correct behavior of a BFT chain, not a fault to engineer around. The current "halt floor" and automatic resume go away; the chain resumes when enough validators are back.
-- Slashing and bonding rules stay as they are for now; open validator admission is a separate document.
+- Voting weight is bonded stake. Quorum is two thirds of total voting weight in the validator set that state defines for that height, never a count of validators. The active set is the top 100 validators by stake, and no validator may carry more than 20% of weight.
+- Validator-set changes (bonding, unbonding, jailing, slashing) are recorded in state during a block and take effect at the next epoch boundary, which is every 1,000 blocks. A block finalized in an epoch is always judged against that epoch's set, so in-flight rounds never see the set change.
+- The proposer schedule is weighted round-robin over the epoch's set, computed from state, with nothing random to grind.
+- Slashing amounts and the economics are in `QBT_TOKENOMICS.md`.
 
 ## 11. Evidence and slashing
 
@@ -165,13 +168,15 @@ These are the statements the tests and the model must establish.
 
 ## 14. Migration
 
-Pre-mainnet, so a clean cut is acceptable: this changes vote and certificate formats, so all validators must upgrade together and the testnet restarts from genesis, or the new rules activate at a coordinated height behind a protocol version. Protocol versioning and activation heights are already needed for later features; this is their first use. Decide which when the work is scheduled.
+Pre-mainnet, so a clean cut is acceptable: this changes vote and certificate formats, so all validators must upgrade together and the testnet restarts from genesis, or the new rules activate at a coordinated height behind a protocol version. Protocol versioning and activation heights are already needed for later features; this is their first use.
+
+Decision: build the version number and activation height first, as the next piece of work. Each protocol version names the rules it uses, a new version switches on at an agreed block height, and any state migration runs at that height. The chain id goes into vote and proposal signing (D10) in the same change. The open validator set is the first rule set that ships behind it.
 
 ## 15. Open questions
 
 - Timeout defaults, and the cost of verifying 3,309-byte signatures, which sets a floor on round time (QC-07).
 - Whether to follow Tendermint's "last commit in next block" exactly or keep a separate certificate store.
-- How stake-weighted proposer selection stays deterministic and resists grinding.
+- Weighted round-robin is the working answer for proposer selection. Confirm it gives fair turns when voting weights are very uneven.
 - How validator-set changes take effect at height boundaries, and how the first change interacts with in-flight rounds.
 - Whether to adopt an existing audited Rust implementation of the consensus core instead of maintaining our own. This is worth a real look before we spend weeks on it.
 - Who reviews the finished spec. A model-checked specification plus an outside protocol reviewer is the standard this deserves.
@@ -182,4 +187,7 @@ Pre-mainnet, so a clean cut is acceptable: this changes vote and certificate for
 2. Done: the deterministic simulator exists and its first results are in section 2.1. Extend it with randomized Byzantine strategies to look for a D2/D3 split.
 3. Rewrite the engine rules to section 6, with the journal, chain-id signing, quorum from state and certificate rules above.
 4. Re-run the simulator, add the property tests, and then model-check.
-5. Only then build the open validator set on top.
+5. Protocol version number and activation heights, with the chain id in vote and proposal signing (D10).
+6. The open validator set on top of that: stake-weighted set in state, quorum from state, bonding and unbonding, epochs, dynamic minting and base fee burn, the 20% cap and non-voting vesting stake. Peer identity is already separate from validator identity at the network layer.
+7. Run the randomized Byzantine search, the property tests and the durability tests against those final rules. Then model-check, ideally by a specialist.
+8. Genesis allocations and the key ceremony, once at least ten independent validators have joined a public testnet.

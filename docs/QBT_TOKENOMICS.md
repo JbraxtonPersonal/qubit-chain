@@ -1,54 +1,102 @@
 # QBT genesis allocation and tokenomics
 
-Dec 16, 2026 · @James
+Dec 17, 2026 · @James
+
+Replaces the Dec 16 version. Earlier tokenomics drafts (including the July 2026 issuance and burn model) are retired.
 
 ## Summary
 
-QBT launches with no token sale and no set price: the market decides what it is worth. At genesis, 10% of the starting supply goes to the founder on a 4-year vest, 25% to a treasury held by a non-profit Foundation, 25% to testnet participants and early validators, and 40% to a staking reward reserve. The founder’s and the treasury’s coins carry no voting weight, so control of consensus spreads out as outside validators join.
+QBT launches with no token sale and no set price: the market decides what it is worth. The starting supply is 1 billion QBT. At genesis, 40% goes to a locked liquidity pool, 25% to a Foundation treasury, 25% to a strategic pool for validators and contributors, and 10% to the founder on a 4-year vest.
 
-The total starting supply is not set yet. This document fixes the percentages, not the coin count.
+New QBT is minted continuously and paid to stakers, at a rate that moves between 3% and 5% a year depending on how much voting stake is bonded. A base fee on every transaction is burned. There is no hard cap.
+
+Decided means James has chosen it. Proposed means it is my default and still open. Anything not marked is proposed.
 
 ## Allocation
 
-| Bucket | Share of genesis supply | Who controls it | Voting weight |
-| --- | --- | --- | --- |
-| Founder | 10% | James Braxton | None until vested and staked |
-| Treasury | 25% | Foundation, under published rules | None |
-| Testnet participants and early validators | 25% | Earned by participants | Yes, once staked |
-| Staking reward reserve | 40% | Protocol, paid out as block rewards | Yes, once paid out and staked |
-| **Total** | **100%** |  |  |
+| Bucket | Share | Coins | Who controls it | Voting weight |
+| --- | --- | --- | --- | --- |
+| Liquidity pool | 40% | 400M | Locked by the protocol, released on a schedule | Only through rule-based delegation to independent validators |
+| Treasury | 25% | 250M | Foundation, under published rules | None |
+| Strategic pool | 25% | 250M | Paid to independent validators, testnet participants and contributors | Yes, once staked |
+| Founder | 10% | 100M | James Braxton, 4-year vest | None while vesting |
+| **Total** | **100%** | **1,000,000,000** |  |  |
 
-These percentages are a first proposal and are not yet in the whitepaper.
+The four percentages are decided. The 1 billion total, the vesting lengths and the release schedules are proposed.
 
-## Voting weight
+### How each bucket works
 
-Qubit’s consensus tolerates up to one third of voting weight being faulty or offline. Anyone holding more than one third can halt the chain alone, and anyone above two thirds controls it. The founder’s staked share must therefore stay under 33% of total voting weight at all times.
+**Liquidity pool (40%).** The lock is a rule in the genesis state, not a smart contract, because the contract layer does not exist yet. It releases gradually over about 4 years. Part of it funds trading liquidity (market makers, exchange pairs). Part of it is delegated, by a fixed rule and not by anyone's choice, across independent validators, for example an equal share to each validator that is under the cap. The rule is what stops anyone from picking favorites.
 
-To keep that true while few outsiders are staking:
+**Treasury (25%).** Held by the non-profit Foundation. It is locked and released on a published schedule, with a published yearly spending cap, public grant announcements and a multisig wallet so no single key can move funds. It cannot vote.
 
-- Treasury coins cannot be staked or vote.
-- Unvested founder coins cannot be staked or vote.
-- Testnet and reserve coins gain voting weight only when their holders stake them.
+**Strategic pool (25%).** A validator and contributor program: independent validators, testnet participants and builders, paid over 2 to 4 years. It is not an investor round. Selling or granting coins to investors waits for securities counsel, and any later investor deal is a separate, counseled arrangement. This pool is also where genesis validator stake comes from.
+
+**Founder (10%).** 100M QBT vesting monthly over 4 years, with no cliff (decided). Vesting coins can be staked but carry no voting weight. Staking rewards on them are newly minted coins and are spendable from day one. Only the original 100M stays subject to the vest.
+
+## Minting and burning
+
+**Dynamic minting.** Each epoch the protocol compares the voting stake that is bonded with a target. Below the target, the yearly issuance rate moves up toward 5%. Above it, the rate moves down toward 3%. The rate moves in small fixed steps, so yield changes smoothly. The floor, the ceiling and the target are protocol constants that the upgrade path can change. All of the minted coins go to stakers.
+
+| Setting | Proposed value |
+| --- | --- |
+| Issuance floor and ceiling | 3% and 5% of supply per year |
+| Target bonded ratio | 40% of voting-eligible supply at launch, rising toward 60% as the chain matures |
+| Rate adjustment | A small fixed step each epoch |
+
+**Bonded ratio.** The share of voting-eligible supply that is bonded as voting stake. Only voting stake counts toward the target. Non-voting stake (vesting founder coins) earns rewards but does not move the rate, because it adds no security.
+
+**Yield.** A staker's yield is the minted amount divided by the amount staked. On 1B supply, 5% issuance is 50M QBT a year. If 300M QBT were staked, that is about 16.7% a year. If 500M were staked, it is 10%.
+
+**Base fee burn.** Every block has a base fee that rises when blocks are full and falls when they are empty. The base fee is burned. A separate tip goes to the validator that includes the transaction. When usage is high, burning can exceed minting and supply shrinks. When usage is low, supply grows 3% to 5% a year. Nothing forces either outcome.
+
+**No hard cap** (decided). Supply is uncapped, so the chain keeps paying for security indefinitely.
+
+**Who pays for staking rewards.** Everyone who does not stake is diluted by the minted rate. Treasury and founder coins would be diluted too if they could not stake, which is why vesting coins are allowed to stake with no voting weight (decided).
+
+## Voting weight and decentralization
+
+Qubit tolerates up to one third of voting weight being faulty or offline. A group above one third can halt the chain, and a group above two thirds controls it.
+
+**Rules in code (proposed):**
+
+- No single validator may carry more than 20% of voting weight.
+- Treasury coins never vote.
+- Vesting founder coins never vote. Once vested, they follow the same rules and cap as any other coins.
+- Quorum is two thirds of voting weight, not of validator count.
+
+**Honest launch state.** If James runs all four starting validators, he holds 100% of voting weight at launch. That is normal for a young chain, but the docs should say so, and the plan is built to change it: at least 10 independent genesis validators, so no operator starts above about 10%. The strategic pool is how those operators get their stake.
+
+## Validators and slashing (proposed)
+
+| Setting | Value |
+| --- | --- |
+| Minimum bond | A fixed share of supply (0.01% to start), so the number holds up whatever the price is |
+| Active validators | Top 100 by stake |
+| Set changes | Take effect each epoch of 1,000 blocks |
+| Unbonding (time to withdraw) | 21 days. Evidence stays valid at least that long. |
+| Equivocation (two conflicting votes) | 5% of stake slashed, permanent ban |
+| Downtime | 0.1% slashed, jailed, can rejoin |
+
+Equivocation is 5% and not 100% because an honest mistake such as a key running on two machines is the most common cause. The old 100% value was a development placeholder.
 
 ## Vesting and treasury controls
 
-The founder’s 10% vests over 4 years. The vesting schedule is written into the genesis state, so anyone can verify it.
-
-The treasury’s 25% is held by the Foundation and spent under written rules: a published budget, grants announced in public, and a multisig wallet so no single key moves funds. Buyers and lawyers will look first at who controls the treasury, so the Foundation’s rules go public before launch.
+Vesting schedules and lock schedules are written into the genesis state so anyone can verify them. The Foundation's budget, signers and rules go public before launch.
 
 ## Labs and Foundation
 
-The project is split into two organizations. The Foundation is a non-profit with no owners. It holds the treasury, pays grants to developers, and stewards the protocol. Labs is a for-profit company that builds products on the chain, such as wallets and apps, and uses the network on the same terms as anyone else.
+The Foundation is a non-profit with no owners. It holds the treasury, pays grants and stewards the protocol. Labs is a for-profit company that builds products on the chain and uses the network on the same terms as anyone else. Labs receives nothing from the treasury except grants and contracts the Foundation approves at normal terms. The Foundation only helps if it is independent in practice: several board members who are not the founder, published spending rules and no power for the founder to overrule the board. Counsel sets up both entities. James holds this as a sole proprietorship until they exist.
 
-Labs receives nothing from the treasury except grants and contracts that the Foundation approves at normal terms. The founder’s 10% stays with the founder, on the 4-year vest.
+## Governance
 
-The split only helps if the Foundation is independent in practice. It needs several board members who are not the founder, published spending rules, and no power for the founder to overrule the board. Counsel sets up both entities.
+Governance is not built. When it is, the weight is bonded stake, counted linearly, with the per-validator cap, a supermajority and a time delay on changes. Square-root weighting is rejected: without an identity check it rewards splitting stake across many validators. Genesis supply and the uncapped design are never governable.
 
 ## Open source and later upgrades
 
-The code is released under the Business Source License 1.1 when the public testnet opens. The source is public and anyone can read, audit, modify and run it, including running nodes and validators on the Qubit network. The one thing the license does not allow is launching a competing network from the code. Four years after each version is published, that version converts automatically to Apache-2.0. The network, the validators and the name are not part of the license either way.
+The code is released under the Business Source License 1.1 when the public testnet opens. Anyone can read, audit, modify and run it, including running validators on the Qubit network. The license does not allow launching a competing network from the code. Four years after each version is published, that version converts to Apache-2.0.
 
-Adding QBG, USDQ or the private coin later takes a network upgrade, and outside validators decide whether to install it. Version 1 therefore needs a protocol version number and a block height at which new rules switch on.
+Adding QBG, USDQ or the private coin later takes a network upgrade that outside validators choose to install. Version 1 therefore carries a protocol version number and an activation height, the block height at which new rules switch on. The first use is the open validator set.
 
 | Later launch | What it needs first |
 | --- | --- |
@@ -58,12 +106,13 @@ Adding QBG, USDQ or the private coin later takes a network upgrade, and outside 
 
 ## Open questions
 
-- [ ] Total genesis supply in coins, and whether it stays uncapped as the whitepaper describes
-- [ ] Block reward schedule that pays out the 40% reserve, and over how many years
+- [ ] Whether non-voting stake earns the full reward rate. At launch, if few others stake, the founder's 100M would take a large share of each year's mint. A reduced rate for non-voting stake would fix that.
+- [ ] Target bonded ratio and the size of the rate step
+- [ ] Liquidity release schedule and the delegation rule
 - [ ] How testnet participation is measured and rewarded
-- [ ] Securities counsel review of the founder and treasury holdings (Phase 5 of the launch plan)
-- [ ] Treasury multisig signers and the published budget
+- [ ] Securities counsel review of the founder, treasury and strategic holdings
+- [ ] Treasury release schedule, yearly spending cap and multisig signers
+- [ ] Smallest unit. With 9 decimals, 1 billion QBT is 10^18 base units, close to the u64 limit of about 1.8 x 10^19, and supply is uncapped. Use 8 decimals or a wider integer.
 - [ ] Ticker check: other projects already use QBT
-
-* [ ] Where the Foundation is registered, and who sits on its board besides the founder
-* [ ] Whether Labs is a new company or an existing entity
+- [ ] Where the Foundation is registered, and who sits on its board besides the founder
+- [ ] Whether Labs is a new company or an existing entity
