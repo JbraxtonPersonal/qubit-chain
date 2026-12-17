@@ -29,7 +29,7 @@ use qubit_node::observe::slashing::{SlashReason, SlashWatcher};
 
 fn signed_vote(vote: Vote) -> SignedVote {
     let sig = validator_keypair(vote.validator)
-        .sign(&vote_signing_bytes(&vote))
+        .sign(&vote_signing_bytes(&qubit_core::dev_chain_id(), &vote))
         .0;
     SignedVote {
         vote,

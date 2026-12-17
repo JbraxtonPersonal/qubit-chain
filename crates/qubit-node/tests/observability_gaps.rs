@@ -75,7 +75,11 @@ fn honest_height1_block(state: &StateMachine, genesis: &Block) -> Block {
             block_hash: proposal_hash,
             validator: vid,
         };
-        let signature = signing::sign_vote(&precommit, &keys::validator_keypair(vid));
+        let signature = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &precommit,
+            &keys::validator_keypair(vid),
+        );
         cert.push(SignedVote {
             vote: precommit,
             signature,

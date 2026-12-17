@@ -200,7 +200,7 @@ impl StateMachine {
                 }
                 Some(_) => {}
             }
-            if !verify_signed_vote(&self.validator_set, vote, &signed.signature) {
+            if !verify_signed_vote(&self.chain_id, &self.validator_set, vote, &signed.signature) {
                 return Err(CoreError::InvalidCommitCertificate(
                     "invalid signature in last commit".into(),
                 ));
@@ -283,7 +283,7 @@ impl StateMachine {
                     "precommit from inactive/slashed validator".into(),
                 ));
             }
-            if !verify_signed_vote(&self.validator_set, vote, &signed.signature) {
+            if !verify_signed_vote(&self.chain_id, &self.validator_set, vote, &signed.signature) {
                 return Err(CoreError::InvalidCommitCertificate(
                     "invalid precommit signature".into(),
                 ));
@@ -312,7 +312,7 @@ impl StateMachine {
         &mut self,
         evidence: &EquivocationEvidence,
     ) -> Result<(), CoreError> {
-        evidence.verify(&self.validator_set)?;
+        evidence.verify(&self.chain_id, &self.validator_set)?;
         let hash = evidence.evidence_hash();
         if !self.applied_evidence_hashes.insert(hash) {
             return Err(CoreError::EvidenceReplay { hash });
@@ -601,7 +601,7 @@ mod tests {
 
     fn signed_vote(vote: Vote) -> SignedVote {
         let sig = validator_keypair(vote.validator)
-            .sign(&vote_signing_bytes(&vote))
+            .sign(&vote_signing_bytes(&crate::genesis::dev_chain_id(), &vote))
             .0;
         SignedVote {
             vote,

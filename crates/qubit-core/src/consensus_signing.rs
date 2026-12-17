@@ -1,19 +1,25 @@
 //! Vote/proposal signing domains used by evidence verification.
+//!
+//! Every signature covers the chain id, so a vote signed on one network (a
+//! testnet, say) can never be replayed on another, and a validator reusing a key
+//! across networks cannot be framed for equivocation by mixing their votes.
 
 use crate::codec::Encode;
 use crate::consensus_vote::Vote;
 use crate::validator_set::ValidatorSetKeys;
 
-const VOTE_DOMAIN: &[u8] = b"qubit/vote/v1";
+const VOTE_DOMAIN: &[u8] = b"qubit/vote/v2";
 
-pub fn vote_signing_bytes(vote: &Vote) -> Vec<u8> {
-    let mut out = Vec::with_capacity(VOTE_DOMAIN.len() + 64);
+pub fn vote_signing_bytes(chain_id: &[u8; 32], vote: &Vote) -> Vec<u8> {
+    let mut out = Vec::with_capacity(VOTE_DOMAIN.len() + 32 + 64);
     out.extend_from_slice(VOTE_DOMAIN);
+    out.extend_from_slice(chain_id);
     vote.encode(&mut out);
     out
 }
 
 pub fn verify_signed_vote(
+    chain_id: &[u8; 32],
     set: &ValidatorSetKeys,
     vote: &Vote,
     signature: &[u8; qubit_crypto::DSA_SIG_LEN],
@@ -21,7 +27,7 @@ pub fn verify_signed_vote(
     crate::validator_keys::verify_validator_signature(
         set,
         vote.validator,
-        &vote_signing_bytes(vote),
+        &vote_signing_bytes(chain_id, vote),
         signature,
     )
 }

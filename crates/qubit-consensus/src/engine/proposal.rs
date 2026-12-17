@@ -28,7 +28,7 @@ impl ConsensusEngine {
         if !self.is_participating(proposal.proposer) {
             return Vec::new();
         }
-        if !proposal.verify(&self.validator_set) {
+        if !proposal.verify(self.state.chain_id(), &self.validator_set) {
             return Vec::new();
         }
         if proposal.round > self.round {
@@ -49,7 +49,10 @@ impl ConsensusEngine {
             return Vec::new();
         }
         for evidence in &proposal.block.evidence {
-            if evidence.verify(&self.validator_set).is_err() {
+            if evidence
+                .verify(self.state.chain_id(), &self.validator_set)
+                .is_err()
+            {
                 return Vec::new();
             }
         }
@@ -180,7 +183,7 @@ impl ConsensusEngine {
     pub(crate) fn sign_vote(&self, vote: &Vote) -> SignedVote {
         SignedVote {
             vote: vote.clone(),
-            signature: signing::sign_vote(vote, &self.signing_key),
+            signature: signing::sign_vote(self.state.chain_id(), vote, &self.signing_key),
         }
     }
 }

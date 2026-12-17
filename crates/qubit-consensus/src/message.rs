@@ -18,8 +18,8 @@ pub struct SignedProposal {
 }
 
 impl SignedProposal {
-    pub fn verify(&self, set: &qubit_core::ValidatorSetKeys) -> bool {
-        signing::verify_proposal(set, self)
+    pub fn verify(&self, chain_id: &[u8; 32], set: &qubit_core::ValidatorSetKeys) -> bool {
+        signing::verify_proposal(chain_id, set, self)
     }
 }
 
@@ -108,7 +108,14 @@ mod tests {
         let mut block = genesis.clone();
         block.header.height = 1;
         block.header.proposer = 1;
-        let sig = sign_proposal(1, 0, 1, &block.proposal_hash(), &validator_keypair(1));
+        let sig = sign_proposal(
+            &qubit_core::dev_chain_id(),
+            1,
+            0,
+            1,
+            &block.proposal_hash(),
+            &validator_keypair(1),
+        );
         let msg = ConsensusMessage::Proposal(SignedProposal {
             height: 1,
             round: 0,
@@ -121,7 +128,10 @@ mod tests {
         let (decoded, _) = ConsensusMessage::decode(&buf).unwrap();
         assert_eq!(decoded, msg);
         if let ConsensusMessage::Proposal(p) = decoded {
-            assert!(p.verify(&qubit_core::ValidatorSetKeys::dev_derived()));
+            assert!(p.verify(
+                &qubit_core::dev_chain_id(),
+                &qubit_core::ValidatorSetKeys::dev_derived()
+            ));
         }
     }
 }

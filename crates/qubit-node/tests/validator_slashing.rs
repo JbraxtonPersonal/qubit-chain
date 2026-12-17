@@ -165,7 +165,11 @@ fn slashing_equivocation_is_detected_and_agreed() {
         block_hash: h_a,
         validator: target,
     };
-    let sig_a = sign_vote(&vote_a, &validator_keypair(target));
+    let sig_a = sign_vote(
+        &qubit_core::dev_chain_id(),
+        &vote_a,
+        &validator_keypair(target),
+    );
 
     let vote_b = Vote {
         vote_type: VoteType::Prevote,
@@ -174,7 +178,11 @@ fn slashing_equivocation_is_detected_and_agreed() {
         block_hash: h_b,
         validator: target,
     };
-    let sig_b = sign_vote(&vote_b, &validator_keypair(target));
+    let sig_b = sign_vote(
+        &qubit_core::dev_chain_id(),
+        &vote_b,
+        &validator_keypair(target),
+    );
 
     let msg_a = ConsensusMessage::Vote(SignedVote {
         vote: vote_a,

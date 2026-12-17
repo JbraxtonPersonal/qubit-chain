@@ -53,7 +53,7 @@ impl ConsensusEngine {
             events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(
                 SignedVote {
                     vote: vote.clone(),
-                    signature: signing::sign_vote(vote, &self.signing_key),
+                    signature: signing::sign_vote(self.state.chain_id(), vote, &self.signing_key),
                 },
             )));
         }
@@ -61,7 +61,7 @@ impl ConsensusEngine {
             events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(
                 SignedVote {
                     vote: vote.clone(),
-                    signature: signing::sign_vote(vote, &self.signing_key),
+                    signature: signing::sign_vote(self.state.chain_id(), vote, &self.signing_key),
                 },
             )));
         }
@@ -141,6 +141,7 @@ impl ConsensusEngine {
     pub(crate) fn sign_proposal(&self, block: Block) -> SignedProposal {
         let proposer = self.validator;
         let signature = signing::sign_proposal(
+            self.state.chain_id(),
             self.height,
             self.round,
             proposer,

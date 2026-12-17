@@ -31,13 +31,13 @@ impl EquivocationEvidence {
     }
 
     /// Independent verification: both signatures valid and votes truly conflict.
-    pub fn verify(&self, set: &ValidatorSetKeys) -> Result<(), CoreError> {
-        if !verify_signed_vote(set, &self.vote_a.vote, &self.vote_a.signature) {
+    pub fn verify(&self, chain_id: &[u8; 32], set: &ValidatorSetKeys) -> Result<(), CoreError> {
+        if !verify_signed_vote(chain_id, set, &self.vote_a.vote, &self.vote_a.signature) {
             return Err(CoreError::InvalidEvidence(
                 "equivocation vote_a signature invalid".into(),
             ));
         }
-        if !verify_signed_vote(set, &self.vote_b.vote, &self.vote_b.signature) {
+        if !verify_signed_vote(chain_id, set, &self.vote_b.vote, &self.vote_b.signature) {
             return Err(CoreError::InvalidEvidence(
                 "equivocation vote_b signature invalid".into(),
             ));
@@ -106,7 +106,7 @@ mod tests {
 
     fn signed(vote: Vote) -> SignedVote {
         let sig = validator_keypair(vote.validator)
-            .sign(&vote_signing_bytes(&vote))
+            .sign(&vote_signing_bytes(&crate::genesis::dev_chain_id(), &vote))
             .0;
         SignedVote {
             vote,
@@ -135,6 +135,34 @@ mod tests {
         ev.encode(&mut buf);
         let (decoded, _) = EquivocationEvidence::decode(&buf).unwrap();
         assert_eq!(decoded, ev);
-        assert!(ev.verify(&ValidatorSetKeys::dev_derived()).is_ok());
+        assert!(ev
+            .verify(
+                &crate::genesis::dev_chain_id(),
+                &ValidatorSetKeys::dev_derived()
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn evidence_from_another_chain_does_not_verify() {
+        let vote_a = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: [1u8; 32],
+            validator: 2,
+        };
+        let vote_b = Vote {
+            block_hash: [2u8; 32],
+            ..vote_a
+        };
+        let ev = EquivocationEvidence {
+            vote_a: signed(vote_a),
+            vote_b: signed(vote_b),
+        };
+        // Same key on a different network: those two votes are not a crime here.
+        assert!(ev
+            .verify(&[0x42; 32], &ValidatorSetKeys::dev_derived())
+            .is_err());
     }
 }

@@ -249,14 +249,22 @@ fn drive_equivocation_until_slashed(
             &peers,
             &ConsensusMessage::Vote(SignedVote {
                 vote: vote_a.clone(),
-                signature: sign_vote(&vote_a, &validator_keypair(target)),
+                signature: sign_vote(
+                    &qubit_core::dev_chain_id(),
+                    &vote_a,
+                    &validator_keypair(target),
+                ),
             }),
         );
         relay_consensus_to_peers(
             &peers,
             &ConsensusMessage::Vote(SignedVote {
                 vote: vote_b.clone(),
-                signature: sign_vote(&vote_b, &validator_keypair(target)),
+                signature: sign_vote(
+                    &qubit_core::dev_chain_id(),
+                    &vote_b,
+                    &validator_keypair(target),
+                ),
             }),
         );
 
@@ -423,7 +431,11 @@ fn chaos_byzantine_votes_are_rejected_without_liveness_loss() {
         block_hash: [9u8; 32],
         validator: 3,
     };
-    let forged_sig = sign_vote(&bad_sig_vote, &validator_keypair(0));
+    let forged_sig = sign_vote(
+        &qubit_core::dev_chain_id(),
+        &bad_sig_vote,
+        &validator_keypair(0),
+    );
     relay_consensus_to_peers(
         &[rpc(0), rpc(1), rpc(2), rpc(3)],
         &ConsensusMessage::Vote(SignedVote {
@@ -444,7 +456,11 @@ fn chaos_byzantine_votes_are_rejected_without_liveness_loss() {
         &[rpc(0), rpc(1), rpc(2), rpc(3)],
         &ConsensusMessage::Vote(SignedVote {
             vote: nonsense_vote.clone(),
-            signature: sign_vote(&nonsense_vote, &validator_keypair(2)),
+            signature: sign_vote(
+                &qubit_core::dev_chain_id(),
+                &nonsense_vote,
+                &validator_keypair(2),
+            ),
         }),
     );
 

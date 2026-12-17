@@ -103,7 +103,11 @@ fn prime_last_commit(engine: &mut ConsensusEngine, height: u64) {
                 validator: v,
             };
             SignedVote {
-                signature: signing::sign_vote(&vote, &keys::validator_keypair(v)),
+                signature: signing::sign_vote(
+                    &qubit_core::dev_chain_id(),
+                    &vote,
+                    &keys::validator_keypair(v),
+                ),
                 vote,
             }
         })
@@ -136,7 +140,11 @@ fn gossip_all_prevotes(engines: &mut [ConsensusEngine]) {
         for (id, vote) in &engine.prevotes {
             let signed = SignedVote {
                 vote: vote.clone(),
-                signature: signing::sign_vote(vote, &keys::validator_keypair(*id)),
+                signature: signing::sign_vote(
+                    &qubit_core::dev_chain_id(),
+                    vote,
+                    &keys::validator_keypair(*id),
+                ),
             };
             if !msgs.iter().any(|existing: &ConsensusMessage| {
                 matches!(
@@ -165,7 +173,11 @@ fn gossip_all_precommits(engines: &mut [ConsensusEngine]) {
         for (id, vote) in &engine.precommits {
             let signed = SignedVote {
                 vote: vote.clone(),
-                signature: signing::sign_vote(vote, &keys::validator_keypair(*id)),
+                signature: signing::sign_vote(
+                    &qubit_core::dev_chain_id(),
+                    vote,
+                    &keys::validator_keypair(*id),
+                ),
             };
             if !msgs.iter().any(|existing: &ConsensusMessage| {
                 matches!(
@@ -292,7 +304,11 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
             engines[id as usize].prevotes.get(&id).map(|vote| {
                 ConsensusMessage::Vote(SignedVote {
                     vote: vote.clone(),
-                    signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
+                    signature: signing::sign_vote(
+                        &qubit_core::dev_chain_id(),
+                        vote,
+                        &keys::validator_keypair(id),
+                    ),
                 })
             })
         })
@@ -329,7 +345,11 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
             engines[id as usize].precommits.get(&id).map(|vote| {
                 ConsensusMessage::Vote(SignedVote {
                     vote: vote.clone(),
-                    signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
+                    signature: signing::sign_vote(
+                        &qubit_core::dev_chain_id(),
+                        vote,
+                        &keys::validator_keypair(id),
+                    ),
                 })
             })
         })
@@ -686,7 +706,11 @@ fn validator_catches_up_to_higher_round() {
         block_hash: [0u8; 32],
         validator: 2,
     };
-    let sig = signing::sign_vote(&second, &keys::validator_keypair(2));
+    let sig = signing::sign_vote(
+        &qubit_core::dev_chain_id(),
+        &second,
+        &keys::validator_keypair(2),
+    );
     lagging.handle_message(ConsensusMessage::Vote(SignedVote {
         vote: second,
         signature: sig,
@@ -711,7 +735,11 @@ fn the_same_validator_twice_does_not_count_as_two() {
             block_hash: [0u8; 32],
             validator: 1,
         };
-        let sig = signing::sign_vote(&vote, &keys::validator_keypair(1));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(1),
+        );
         lagging.handle_message(ConsensusMessage::Vote(SignedVote {
             vote,
             signature: sig,
@@ -735,7 +763,11 @@ fn skip_target_is_the_round_two_validators_have_reached() {
             block_hash: [0u8; 32],
             validator,
         };
-        let sig = signing::sign_vote(&vote, &keys::validator_keypair(validator));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(validator),
+        );
         lagging.handle_message(ConsensusMessage::Vote(SignedVote {
             vote,
             signature: sig,
@@ -1019,6 +1051,7 @@ fn forged_vote_is_rejected_and_does_not_count() {
         signature: [0u8; qubit_crypto::DSA_SIG_LEN],
     };
     assert!(!signing::verify_vote(
+        &qubit_core::dev_chain_id(),
         &ValidatorSetKeys::dev_derived(),
         &forged.vote,
         &forged.signature
@@ -1048,7 +1081,11 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
         block_hash: h_a,
         validator: equiv,
     };
-    let sig_a = signing::sign_vote(&vote_a, &keys::validator_keypair(equiv));
+    let sig_a = signing::sign_vote(
+        &qubit_core::dev_chain_id(),
+        &vote_a,
+        &keys::validator_keypair(equiv),
+    );
     engine.handle_message(ConsensusMessage::Vote(SignedVote {
         vote: vote_a,
         signature: sig_a,
@@ -1061,7 +1098,11 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
         block_hash: h_b,
         validator: equiv,
     };
-    let sig_b = signing::sign_vote(&vote_b, &keys::validator_keypair(equiv));
+    let sig_b = signing::sign_vote(
+        &qubit_core::dev_chain_id(),
+        &vote_b,
+        &keys::validator_keypair(equiv),
+    );
     engine.handle_message(ConsensusMessage::Vote(SignedVote {
         vote: vote_b,
         signature: sig_b,
@@ -1090,7 +1131,11 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
             block_hash: proposal_hash,
             validator: vid,
         };
-        let sig = signing::sign_vote(&precommit, &keys::validator_keypair(vid));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &precommit,
+            &keys::validator_keypair(vid),
+        );
         cert.push(SignedVote {
             vote: precommit,
             signature: sig,
@@ -1136,7 +1181,11 @@ fn honest_finalized_block(state: &StateMachine, genesis: &Block) -> Block {
             block_hash: proposal_hash,
             validator: vid,
         };
-        let sig = signing::sign_vote(&precommit, &keys::validator_keypair(vid));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &precommit,
+            &keys::validator_keypair(vid),
+        );
         cert.push(SignedVote {
             vote: precommit,
             signature: sig,
@@ -1219,7 +1268,11 @@ fn wrong_validator_signature_does_not_count_toward_quorum() {
             block_hash: proposal_hash,
             validator: vid,
         };
-        let sig = signing::sign_vote(&vote, &keys::validator_keypair(vid));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(vid),
+        );
         observer.handle_message(ConsensusMessage::Vote(SignedVote {
             vote,
             signature: sig,
@@ -1233,7 +1286,11 @@ fn wrong_validator_signature_does_not_count_toward_quorum() {
         block_hash: proposal_hash,
         validator: 3,
     };
-    let bad_sig = signing::sign_vote(&forged_vote, &keys::validator_keypair(0));
+    let bad_sig = signing::sign_vote(
+        &qubit_core::dev_chain_id(),
+        &forged_vote,
+        &keys::validator_keypair(0),
+    );
     observer.handle_message(ConsensusMessage::Vote(SignedVote {
         vote: forged_vote,
         signature: bad_sig,
@@ -1352,7 +1409,11 @@ fn late_proposal_after_nil_precommit_is_ignored_and_round_advances() {
             block_hash: [0u8; 32],
             validator: peer,
         };
-        let sig = signing::sign_vote(&vote, &keys::validator_keypair(peer));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(peer),
+        );
         let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
             vote,
             signature: sig,
@@ -1394,7 +1455,11 @@ fn late_proposal_after_nil_precommit_is_ignored_and_round_advances() {
             block_hash: nil,
             validator: peer,
         };
-        let sig = signing::sign_vote(&vote, &keys::validator_keypair(peer));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(peer),
+        );
         let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
             vote,
             signature: sig,
@@ -1433,7 +1498,11 @@ fn nil_precommitted_validator_follows_network_round_jump() {
             block_hash: nil,
             validator: peer,
         };
-        let sig = signing::sign_vote(&vote, &keys::validator_keypair(peer));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(peer),
+        );
         let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
             vote,
             signature: sig,
@@ -1454,7 +1523,11 @@ fn nil_precommitted_validator_follows_network_round_jump() {
             block_hash: nil,
             validator: peer,
         };
-        let ahead_sig = signing::sign_vote(&ahead_vote, &keys::validator_keypair(peer));
+        let ahead_sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &ahead_vote,
+            &keys::validator_keypair(peer),
+        );
         let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
             vote: ahead_vote,
             signature: ahead_sig,
@@ -1497,7 +1570,11 @@ fn steady_state_block_prevote_then_timeout_does_not_equivocate() {
             block_hash: [0u8; 32],
             validator: peer,
         };
-        let sig = signing::sign_vote(&vote, &keys::validator_keypair(peer));
+        let sig = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(peer),
+        );
         let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
             vote,
             signature: sig,
@@ -1572,7 +1649,10 @@ fn unsigned_proposal_is_rejected() {
         block,
         signature: [0u8; qubit_crypto::DSA_SIG_LEN],
     };
-    assert!(!unsigned.verify(&ValidatorSetKeys::dev_derived()));
+    assert!(!unsigned.verify(
+        &qubit_core::dev_chain_id(),
+        &ValidatorSetKeys::dev_derived()
+    ));
     engine.handle_message(ConsensusMessage::Proposal(unsigned));
     assert!(engine.proposal.is_none());
 }

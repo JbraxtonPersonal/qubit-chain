@@ -23,7 +23,12 @@ impl ConsensusEngine {
                 .any(|s| s.vote.validator == vote.validator)
             || !ValidatorSet::is_valid(vote.validator)
             || !self.is_participating(vote.validator)
-            || !signing::verify_vote(&self.validator_set, vote, &signed.signature)
+            || !signing::verify_vote(
+                self.state.chain_id(),
+                &self.validator_set,
+                vote,
+                &signed.signature,
+            )
         {
             return;
         }
@@ -50,7 +55,12 @@ impl ConsensusEngine {
         if !self.is_participating(signed.vote.validator) {
             return Vec::new();
         }
-        if !signing::verify_vote(&self.validator_set, &signed.vote, &signed.signature) {
+        if !signing::verify_vote(
+            self.state.chain_id(),
+            &self.validator_set,
+            &signed.vote,
+            &signed.signature,
+        ) {
             return Vec::new();
         }
         if signed.vote.round > self.round {
@@ -119,7 +129,10 @@ impl ConsensusEngine {
 
     pub(crate) fn queue_equivocation_evidence(&mut self, vote_a: SignedVote, vote_b: SignedVote) {
         let evidence = EquivocationEvidence { vote_a, vote_b };
-        if evidence.verify(&self.validator_set).is_err() {
+        if evidence
+            .verify(self.state.chain_id(), &self.validator_set)
+            .is_err()
+        {
             return;
         }
         tracing::warn!(
