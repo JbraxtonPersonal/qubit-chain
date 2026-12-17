@@ -9,12 +9,23 @@ use qubit_core::{ValidatorKeyMaterial, ValidatorSetKeys};
 #[derive(Clone, Debug)]
 pub enum KeyMode {
     /// Deterministic dev/test keys (`--dev-keys`). CI and local harnesses only.
-    Dev,
+    /// `validators` is the size of the dev set (`--dev-validators`, default 4).
+    Dev { validators: usize },
     /// Production: load/generate private key file + validator-set registry.
     File {
         key_file: PathBuf,
         validator_set: PathBuf,
     },
+}
+
+#[cfg(test)]
+impl KeyMode {
+    /// The default four-validator dev network.
+    pub fn dev() -> Self {
+        KeyMode::Dev {
+            validators: qubit_core::VALIDATOR_COUNT,
+        }
+    }
 }
 
 /// Resolve this node's own private key material (identity to sign/handshake).
@@ -25,7 +36,7 @@ pub enum KeyMode {
 /// whether the authoritative set is the durably-embedded one or a local file.
 pub fn resolve_material(mode: &KeyMode, validator_id: u8) -> Result<ValidatorKeyMaterial, String> {
     match mode {
-        KeyMode::Dev => Ok(ValidatorKeyMaterial::dev_derived(validator_id)),
+        KeyMode::Dev { .. } => Ok(ValidatorKeyMaterial::dev_derived(validator_id)),
         KeyMode::File { key_file, .. } => ValidatorKeyMaterial::load_or_generate(key_file)
             .map_err(|e| format!("key file {}: {e:?}", key_file.display())),
     }
@@ -38,7 +49,7 @@ pub fn resolve_material(mode: &KeyMode, validator_id: u8) -> Result<ValidatorKey
 /// reconciles the two sources). Dev mode always yields the deterministic set.
 pub fn load_external_set(mode: &KeyMode) -> Result<Option<ValidatorSetKeys>, String> {
     match mode {
-        KeyMode::Dev => Ok(Some(ValidatorSetKeys::dev_derived())),
+        KeyMode::Dev { validators } => Ok(Some(ValidatorSetKeys::dev_derived_n(*validators))),
         KeyMode::File { validator_set, .. } => {
             if validator_set.exists() {
                 ValidatorSetKeys::load(validator_set)
@@ -55,7 +66,7 @@ pub fn run_key_subcommand() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         return Err(
-            "usage: qubit-node key <export-pubkey|generate> --key-file <path> [--id <0-3>]".into(),
+            "usage: qubit-node key <export-pubkey|generate> --key-file <path> [--id <N>]".into(),
         );
     }
 
@@ -147,7 +158,7 @@ pub fn print_key_help() {
     eprintln!(
         "qubit-node key — validator key management\n\n\
          Subcommands:\n  \
-         key export-pubkey --key-file <path> [--id <0-3>]\n    \
+         key export-pubkey --key-file <path> [--id <N>]\n    \
          Print validator-set line (public keys only) for genesis ceremony.\n  \
          key generate --key-file <path>\n    \
          Generate a new random key file (refuses to overwrite).\n\n\
@@ -175,8 +186,8 @@ mod tests {
 
     #[test]
     fn dev_mode_matches_validator_set() {
-        let material = resolve_material(&KeyMode::Dev, 2).unwrap();
-        let set = load_external_set(&KeyMode::Dev).unwrap().unwrap();
+        let material = resolve_material(&KeyMode::dev(), 2).unwrap();
+        let set = load_external_set(&KeyMode::dev()).unwrap().unwrap();
         set.assert_local_keys(2, &material.dsa.public, &material.kem.public)
             .unwrap();
     }

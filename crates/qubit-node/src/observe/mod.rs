@@ -24,7 +24,8 @@ use std::sync::Mutex;
 use qubit_consensus::engine::{ConsensusEngine, ConsensusStep, DebugView};
 use qubit_core::codec::{Decode, Encode};
 use qubit_core::error::CoreError;
-use qubit_core::{ValidatorId, VALIDATOR_COUNT};
+use qubit_core::validator::MAX_VALIDATORS;
+use qubit_core::ValidatorId;
 
 use registry::HealthRegistry;
 use slashing::SlashReason;
@@ -38,15 +39,14 @@ pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -
     let validator_id = engine.validator_id();
     let view = engine.debug_view();
     let (_, state_root) = engine.status();
-    let mut validators = [ValidatorStatus {
-        bonded: 0,
-        active: false,
-    }; VALIDATOR_COUNT];
-    for (id, v) in validators.iter_mut().enumerate() {
-        let vid = id as ValidatorId;
-        v.bonded = engine.state().validator_bonded_stake(vid).unwrap_or(0);
-        v.active = engine.state().validator_active(vid).unwrap_or(false);
-    }
+    let validators: Vec<ValidatorStatus> = engine
+        .state()
+        .validator_ids()
+        .map(|vid| ValidatorStatus {
+            bonded: engine.state().validator_bonded_stake(vid).unwrap_or(0),
+            active: engine.state().validator_active(vid).unwrap_or(false),
+        })
+        .collect();
     drop(engine);
     NodeHealth::assemble(validator_id, &view, state_root, validators, registry)
 }
@@ -92,7 +92,7 @@ pub struct NodeHealth {
     pub min_active_floor: u8,
     pub quorum: u8,
     pub absent_validators: u8,
-    pub validators: [ValidatorStatus; VALIDATOR_COUNT],
+    pub validators: Vec<ValidatorStatus>,
     // Networking.
     pub connected_peers: u32,
     pub known_peers: u32,
@@ -114,7 +114,7 @@ impl NodeHealth {
         validator_id: ValidatorId,
         view: &DebugView,
         state_root: [u8; 32],
-        validators: [ValidatorStatus; VALIDATOR_COUNT],
+        validators: Vec<ValidatorStatus>,
         registry: &HealthRegistry,
     ) -> Self {
         registry.observe_finalized_height(view.finalized_height);
@@ -221,6 +221,7 @@ impl Encode for NodeHealth {
         self.min_active_floor.encode(out);
         self.quorum.encode(out);
         self.absent_validators.encode(out);
+        (self.validators.len() as u32).encode(out);
         for v in &self.validators {
             v.bonded.encode(out);
             (v.active as u8).encode(out);
@@ -273,13 +274,15 @@ impl Decode for NodeHealth {
         let min_active_floor = take!(u8);
         let quorum = take!(u8);
         let absent_validators = take!(u8);
-        let mut validators = [ValidatorStatus {
-            bonded: 0,
-            active: false,
-        }; VALIDATOR_COUNT];
-        for v in validators.iter_mut() {
-            v.bonded = take!(Amount);
-            v.active = take!(u8) != 0;
+        let validator_len = take!(u32) as usize;
+        if validator_len > MAX_VALIDATORS {
+            return Err(CoreError::InvalidEncoding);
+        }
+        let mut validators = Vec::with_capacity(validator_len);
+        for _ in 0..validator_len {
+            let bonded = take!(Amount);
+            let active = take!(u8) != 0;
+            validators.push(ValidatorStatus { bonded, active });
         }
         let connected_peers = take!(u32);
         let known_peers = take!(u32);
@@ -362,7 +365,7 @@ mod tests {
             min_active_floor: 3,
             quorum: 3,
             absent_validators: 0,
-            validators: [
+            validators: vec![
                 ValidatorStatus {
                     bonded: 100_000,
                     active: true,
@@ -406,6 +409,41 @@ mod tests {
     }
 
     #[test]
+    fn health_codec_carries_any_number_of_validators() {
+        let mut h = sample();
+        h.validators = vec![
+            ValidatorStatus {
+                bonded: 5,
+                active: true
+            };
+            7
+        ];
+        let mut bytes = Vec::new();
+        h.encode(&mut bytes);
+        let (decoded, _) = NodeHealth::decode(&bytes).unwrap();
+        assert_eq!(decoded.validators.len(), 7);
+        assert_eq!(decoded, h);
+    }
+
+    #[test]
+    fn health_decode_refuses_an_absurd_validator_count() {
+        let h = sample();
+        // The count is the first byte that differs between a copy with no
+        // validators and one with a single validator.
+        let mut empty = h.clone();
+        empty.validators.clear();
+        let mut one = h.clone();
+        one.validators.truncate(1);
+        let (mut short, mut longer) = (Vec::new(), Vec::new());
+        empty.encode(&mut short);
+        one.encode(&mut longer);
+        let at = short.iter().zip(&longer).position(|(a, b)| a != b).unwrap();
+        let mut bad = short.clone();
+        bad[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(NodeHealth::decode(&bad).is_err());
+    }
+
+    #[test]
     fn health_codec_roundtrips_without_recent_slash() {
         let mut h = sample();
         h.recent_slash = None;
@@ -438,8 +476,9 @@ mod tests {
             HealthRegistry, EXPECTED_BLOCK_INTERVAL, STALL_TOLERANCE_MULTIPLIER,
         };
         use qubit_consensus::engine::DebugView;
+        use qubit_core::VALIDATOR_COUNT;
 
-        let registry = HealthRegistry::new([100_000; VALIDATOR_COUNT]);
+        let registry = HealthRegistry::new(vec![100_000; VALIDATOR_COUNT]);
         let view = DebugView {
             finalized_height: 42,
             live_height: 43,
@@ -461,11 +500,14 @@ mod tests {
             absent_count: 0,
             expected_proposer: 0,
         };
-        let validators = [ValidatorStatus {
-            bonded: 100_000,
-            active: true,
-        }; VALIDATOR_COUNT];
-        let h = NodeHealth::assemble(0, &view, [0u8; 32], validators, &registry);
+        let validators = vec![
+            ValidatorStatus {
+                bonded: 100_000,
+                active: true,
+            };
+            VALIDATOR_COUNT
+        ];
+        let h = NodeHealth::assemble(0, &view, [0u8; 32], validators.clone(), &registry);
         assert!(!h.stalled, "fresh height observation must not be stalled");
 
         let limit = EXPECTED_BLOCK_INTERVAL.saturating_mul(STALL_TOLERANCE_MULTIPLIER);

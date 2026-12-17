@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
-use qubit_core::VALIDATOR_COUNT;
 use qubit_network::{GossipNode, NetworkMessage, NodeId};
 use qubit_storage::ChainStore;
 
@@ -37,10 +36,10 @@ pub struct NodeRuntime {
     registry: Arc<HealthRegistry>,
     outbound: Receiver<OutboundMsg>,
     tick_count: std::cell::Cell<u32>,
-    peer_connect_failures: std::cell::RefCell<[u8; VALIDATOR_COUNT]>,
+    peer_connect_failures: std::cell::RefCell<Vec<u8>>,
     /// Network identity of each validator, by validator id. Gossip knows peers
     /// by node id; consensus knows them by validator id; this is the bridge.
-    validator_nodes: [NodeId; VALIDATOR_COUNT],
+    validator_nodes: Vec<NodeId>,
 }
 
 impl NodeRuntime {
@@ -51,7 +50,7 @@ impl NodeRuntime {
         store: Arc<ChainStore>,
         registry: Arc<HealthRegistry>,
         outbound: Receiver<OutboundMsg>,
-        validator_nodes: [NodeId; VALIDATOR_COUNT],
+        validator_nodes: Vec<NodeId>,
     ) -> Self {
         Self {
             gossip,
@@ -61,7 +60,7 @@ impl NodeRuntime {
             registry,
             outbound,
             tick_count: std::cell::Cell::new(0),
-            peer_connect_failures: std::cell::RefCell::new([0; VALIDATOR_COUNT]),
+            peer_connect_failures: std::cell::RefCell::new(vec![0; validator_nodes.len()]),
             validator_nodes,
         }
     }
@@ -241,11 +240,16 @@ impl NodeRuntime {
         let our_id = self.consensus.lock().unwrap().validator_id();
         let connected_nodes: HashSet<NodeId> =
             self.gossip.connected_peer_ids().into_iter().collect();
-        let connected: HashSet<u8> = (0..VALIDATOR_COUNT as u8)
+        // Counted as usize and converted per id: a set of 256 has a count that
+        // does not fit in a validator id.
+        let ids: Vec<u8> = (0..self.validator_nodes.len()).map(|i| i as u8).collect();
+        let connected: HashSet<u8> = ids
+            .iter()
+            .copied()
             .filter(|&v| connected_nodes.contains(&self.validator_nodes[v as usize]))
             .collect();
         let mut failures = self.peer_connect_failures.borrow_mut();
-        for vid in (0..VALIDATOR_COUNT as u8).filter(|&id| id != our_id) {
+        for vid in ids.into_iter().filter(|&id| id != our_id) {
             if connected.contains(&vid) {
                 failures[vid as usize] = 0;
                 events.extend(self.consensus.lock().unwrap().mark_validator_present(vid));
@@ -363,14 +367,11 @@ fn record_slashing(
     snapshot: &qubit_core::snapshot::ChainSnapshot,
 ) {
     let evidence_validators: Vec<u8> = block.evidence.iter().map(|e| e.validator()).collect();
-    // Monitoring is still laid out for the four-validator dev network; skip it
-    // rather than guess if the chain ever has a different number.
-    let Ok(bonds) =
-        <[qubit_core::Amount; VALIDATOR_COUNT]>::try_from(snapshot.state.validator_bonds.clone())
-    else {
-        return;
-    };
-    let events = registry.record_finalized(height, &evidence_validators, &bonds);
+    let events = registry.record_finalized(
+        height,
+        &evidence_validators,
+        &snapshot.state.validator_bonds,
+    );
     for e in events {
         if e.consistent {
             tracing::warn!(

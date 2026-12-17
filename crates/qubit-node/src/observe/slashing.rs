@@ -22,7 +22,6 @@
 use qubit_core::Amount;
 use qubit_core::{
     ValidatorId, DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
-    VALIDATOR_COUNT,
 };
 
 /// Tolerance (in basis points) when matching an observed bond-drop magnitude to
@@ -81,14 +80,14 @@ pub struct SlashSummary {
 /// Diffs validator bonds across finalized blocks to infer slash events.
 #[derive(Clone, Debug)]
 pub struct SlashWatcher {
-    last_bonds: [Amount; VALIDATOR_COUNT],
+    last_bonds: Vec<Amount>,
 }
 
 impl SlashWatcher {
     /// Seed the baseline with the bonds already in effect (e.g. genesis or a
     /// resumed snapshot) so the first observation does not report spurious
     /// slashes for stake that was never actually reduced.
-    pub fn new(initial_bonds: [Amount; VALIDATOR_COUNT]) -> Self {
+    pub fn new(initial_bonds: Vec<Amount>) -> Self {
         Self {
             last_bonds: initial_bonds,
         }
@@ -101,8 +100,14 @@ impl SlashWatcher {
         &mut self,
         height: u64,
         evidence_validators: &[ValidatorId],
-        new_bonds: &[Amount; VALIDATOR_COUNT],
+        new_bonds: &[Amount],
     ) -> Vec<SlashEvent> {
+        // A different validator count means the set itself changed, which is
+        // not a slash: take the new bonds as the baseline and report nothing.
+        if new_bonds.len() != self.last_bonds.len() {
+            self.last_bonds = new_bonds.to_vec();
+            return Vec::new();
+        }
         let mut events = Vec::new();
         for (vid, (&prev, &now)) in self.last_bonds.iter().zip(new_bonds.iter()).enumerate() {
             // Only decreases are slashes; equal/increase are not.
@@ -115,7 +120,7 @@ impl SlashWatcher {
             let has_evidence = evidence_validators.contains(&vid);
             events.push(classify(height, vid, prev, now, drop_bps, has_evidence));
         }
-        self.last_bonds = *new_bonds;
+        self.last_bonds = new_bonds.to_vec();
         events
     }
 }
@@ -184,8 +189,8 @@ mod tests {
     use super::*;
     use qubit_core::DEV_TESTNET_BOND_AMOUNT as BOND;
 
-    fn bonds(v: [Amount; 4]) -> [Amount; VALIDATOR_COUNT] {
-        v
+    fn bonds(v: [Amount; 4]) -> Vec<Amount> {
+        v.to_vec()
     }
 
     #[test]

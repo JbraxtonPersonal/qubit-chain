@@ -211,6 +211,15 @@ impl ValidatorSetKeys {
         dsa: &DsaPublicKey,
         kem: &KemPublicKey,
     ) -> Result<(), CoreError> {
+        if !self.contains(validator_id) {
+            return Err(CoreError::KeyFile {
+                path: "validator-set".into(),
+                reason: format!(
+                    "validator id {validator_id} is not in the validator set of {}",
+                    self.len()
+                ),
+            });
+        }
         if dsa != self.dsa(validator_id) {
             return Err(CoreError::KeyFile {
                 path: "validator-set".into(),
@@ -304,6 +313,13 @@ pub(crate) fn cycled_dev_set(n: usize) -> ValidatorSetKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_keys_for_an_id_outside_the_set_are_refused_not_a_panic() {
+        let set = ValidatorSetKeys::dev_derived();
+        let k = ValidatorSetKeys::dev_derived_n(5);
+        assert!(set.assert_local_keys(4, k.dsa(4), k.kem(4)).is_err());
+    }
 
     /// A registry of `n` distinct dev validators (n <= 16: the dev seeds only
     /// differ in their low four bits).

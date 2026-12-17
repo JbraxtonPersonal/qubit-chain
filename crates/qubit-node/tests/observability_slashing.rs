@@ -214,7 +214,7 @@ fn assert_cross_check(
     expected_bps: u64,
 ) {
     // Baseline = genesis bonds (before any block in the timeline was applied).
-    let mut watcher = SlashWatcher::new(timeline[0].prev_bonds);
+    let mut watcher = SlashWatcher::new(timeline[0].prev_bonds.to_vec());
 
     let mut inferred = Vec::new();
     for f in timeline {

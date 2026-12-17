@@ -217,8 +217,9 @@ validator set is refused.
 Limits today:
 
 - A single-validator chain is not supported.
-- The node layer still identifies peers by a fixed four slots; moving it to
-  identify peers by validator key is the next step.
+- Dev networks (`--dev-keys`) are limited to 4-16 validators
+  (`--dev-validators`), because dev keys come from a small seed space. Real
+  networks use a validator-set file of any size up to `MAX_VALIDATORS`.
 
 
 ### Bounds on sizes and sums
@@ -264,4 +265,17 @@ at a later round. It moves to the highest round that much weight has reached.
 Counting validators instead would let many light ones outvote a few heavy ones,
 and a validator with no voting power never moves anyone. The count-based
 `skip_threshold` is gone.
+
+### The node layer and set size
+
+Peers are identified by a node id derived from the validator's own public key,
+so the network layer never depended on the number of validators. The lookup
+tables between validator id and node id, the connectivity tracking, the slash
+watcher, and the health report (status RPC, metrics, logs) are now sized from
+the validator set instead of four. The status encoding carries a validator
+count, refused above `MAX_VALIDATORS`. A change of validator count is taken as
+a new baseline by the slash watcher, not reported as a slash. An id outside the
+set fails at startup with a clear error. An end-to-end test (`validator_count`)
+runs seven node processes: they finalize, agree on a state root, keep going with
+two stopped, and stop with three stopped.
 

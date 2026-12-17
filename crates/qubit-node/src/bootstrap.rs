@@ -119,7 +119,7 @@ pub fn bootstrap_engine(
             // are derived from public constants, so on a real network anyone
             // could spend them.
             let (state, genesis_block) = match key_mode {
-                KeyMode::Dev => genesis(&validator_set),
+                KeyMode::Dev { .. } => genesis(&validator_set),
                 KeyMode::File { .. } => genesis_with_accounts(&validator_set, &[]),
             };
             let mut engine = ConsensusEngine::with_genesis(
@@ -233,7 +233,7 @@ mod tests {
         let data_dir = dir.join("data");
 
         // Validator 1 proposes height 1, so starting the height makes it sign.
-        let first = bootstrap_engine(1, &data_dir, &KeyMode::Dev).unwrap();
+        let first = bootstrap_engine(1, &data_dir, &KeyMode::dev()).unwrap();
         let mut engine = first.engine;
         engine.start_height(1);
         let saved = first.store.load_vote_records(1).unwrap();
@@ -241,7 +241,7 @@ mod tests {
         drop(engine);
         drop(first.store);
 
-        let second = bootstrap_engine(1, &data_dir, &KeyMode::Dev).unwrap();
+        let second = bootstrap_engine(1, &data_dir, &KeyMode::dev()).unwrap();
         assert_eq!(second.store.load_vote_records(1).unwrap(), saved);
         let _ = std::fs::remove_dir_all(dir);
     }

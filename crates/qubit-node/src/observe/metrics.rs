@@ -173,10 +173,13 @@ mod tests {
             min_active_floor: 3,
             quorum: 3,
             absent_validators: 0,
-            validators: [ValidatorStatus {
-                bonded: 100_000,
-                active: true,
-            }; VALIDATOR_COUNT],
+            validators: vec![
+                ValidatorStatus {
+                    bonded: 100_000,
+                    active: true,
+                };
+                VALIDATOR_COUNT
+            ],
             connected_peers: 3,
             known_peers: 3,
             peer_max_height: 12,

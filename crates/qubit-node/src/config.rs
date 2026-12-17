@@ -82,6 +82,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut data_dir: Option<PathBuf> = None;
     let mut metrics: Option<SocketAddr> = None;
     let mut dev_keys = false;
+    let mut dev_validators = qubit_core::VALIDATOR_COUNT;
     let mut key_file: Option<PathBuf> = None;
     let mut validator_set: Option<PathBuf> = None;
 
@@ -152,6 +153,17 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
             "--dev-keys" => {
                 dev_keys = true;
             }
+            "--dev-validators" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --dev-validators value")?;
+                dev_validators = raw
+                    .parse()
+                    .map_err(|e| format!("invalid --dev-validators: {e}"))?;
+                // Dev keys are derived from a small seed space.
+                if !(4..=16).contains(&dev_validators) {
+                    return Err("--dev-validators must be between 4 and 16".into());
+                }
+            }
             "--key-file" => {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --key-file value")?;
@@ -171,10 +183,6 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         i += 1;
     }
 
-    if validator_id as usize >= VALIDATOR_COUNT {
-        return Err(format!("validator id must be 0..3, got {validator_id}"));
-    }
-
     let listen = SocketAddr::from_str(&listen).map_err(|e| format!("invalid listen: {e}"))?;
     let rpc =
         rpc.unwrap_or_else(|| SocketAddr::new(listen.ip(), listen.port().saturating_add(1000)));
@@ -190,7 +198,9 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         if key_file.is_some() || validator_set.is_some() {
             return Err("--dev-keys cannot be combined with --key-file or --validator-set".into());
         }
-        KeyMode::Dev
+        KeyMode::Dev {
+            validators: dev_validators,
+        }
     } else {
         KeyMode::File {
             key_file: key_file.unwrap_or_else(default_key_file),
@@ -232,7 +242,9 @@ fn resolve_bootstrap(
         return Ok(Vec::new());
     }
     tracing::warn!("--peers is deprecated; use --bootstrap-peers id@addr,...");
-    // The legacy list is every other validator, in ascending index order.
+    // The legacy list is every other validator, in ascending index order. It
+    // predates variable-size sets and only ever described the four-node dev
+    // network, so it stays at that size; use --bootstrap-peers for anything else.
     let others: Vec<u8> = (0..VALIDATOR_COUNT as u8)
         .filter(|&id| id != validator_id)
         .collect();
@@ -254,11 +266,11 @@ pub fn print_node_help() {
     eprintln!(
         "qubit-node — post-quantum Layer-1 node\n\n\
          Usage:\n  \
-         qubit-node --id <0-3> --listen <addr> [--rpc <addr>] \
+         qubit-node --id <N> --listen <addr> [--rpc <addr>] \
          --bootstrap-peers <id@addr,...>\n  \
          qubit-node wallet <subcommand> [options]\n\n\
          Node options:\n  \
-         --id              Validator index (0-3)\n  \
+         --id              Validator index in the validator set\n  \
          --listen          TCP gossip listen address (default 127.0.0.1:9000)\n  \
          --rpc             TCP RPC listen address (default listen port + 1000)\n  \
          --bootstrap-peers Comma-separated seed peers as id@addr, where id is a validator index (1@127.0.0.1:9001) or a 64-hex node id\n  \
@@ -268,9 +280,10 @@ pub fn print_node_help() {
          --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
-         --dev-keys        DEV/CI ONLY: deterministic keys from validator id\n\n\
+         --dev-keys        DEV/CI ONLY: deterministic keys from validator id\n  \
+         --dev-validators  DEV/CI ONLY: size of the dev validator set with --dev-keys (4-16, default 4)\n\n\
          Key subcommands:\n  \
-         key export-pubkey --key-file <path> [--id <0-3>]\n  \
+         key export-pubkey --key-file <path> [--id <N>]\n  \
          key generate --key-file <path>\n\n\
          Wallet subcommands:\n  \
          wallet address --seed <N>\n  \
@@ -283,8 +296,10 @@ pub fn print_node_help() {
 /// Node id of every validator, indexed by validator id. A validator's node key is
 /// its consensus key, so this is derived from the validator set rather than
 /// configured separately.
-pub fn validator_node_ids(set: &ValidatorSetKeys) -> [NodeId; VALIDATOR_COUNT] {
-    std::array::from_fn(|i| NodeId::from_public_key(set.dsa(i as u8)))
+pub fn validator_node_ids(set: &ValidatorSetKeys) -> Vec<NodeId> {
+    (0..set.len())
+        .map(|i| NodeId::from_public_key(set.dsa(i as u8)))
+        .collect()
 }
 
 /// Turn command-line seeds into dialable peers, resolving validator-index
@@ -300,7 +315,7 @@ pub fn resolve_seeds(
             BootstrapSeed::Node(p) => Ok(*p),
             BootstrapSeed::Validator { index, addr } => {
                 let node = ids.get(*index as usize).ok_or_else(|| {
-                    format!("validator index {index} is out of range (0..{VALIDATOR_COUNT})")
+                    format!("validator index {index} is out of range (0..{})", ids.len())
                 })?;
                 Ok(PeerInfo {
                     addr: *addr,
@@ -314,6 +329,18 @@ pub fn resolve_seeds(
 #[cfg(test)]
 mod seed_tests {
     use super::*;
+
+    #[test]
+    fn node_ids_and_seed_shorthand_follow_the_size_of_the_validator_set() {
+        let set = ValidatorSetKeys::dev_derived_n(7);
+        let ids = validator_node_ids(&set);
+        assert_eq!(ids.len(), 7);
+        let seeds = [BootstrapSeed::parse("6@127.0.0.1:9006").unwrap()];
+        let peers = resolve_seeds(&seeds, &set).unwrap();
+        assert_eq!(peers[0].id, PeerId::from_node(ids[6]));
+        let past_the_end = [BootstrapSeed::parse("7@127.0.0.1:9007").unwrap()];
+        assert!(resolve_seeds(&past_the_end, &set).is_err());
+    }
 
     #[test]
     fn parses_validator_index_and_node_id_forms() {

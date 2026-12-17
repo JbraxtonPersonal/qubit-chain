@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use qubit_core::VALIDATOR_COUNT;
-
 use super::slashing::{SlashEvent, SlashSummary, SlashWatcher};
 
 /// Observed mean block time on the dev testnet (~2.6s). Used only for stall
@@ -50,7 +48,7 @@ struct SlashState {
 impl HealthRegistry {
     /// Create a registry seeded with the bonds already in effect so the slash
     /// watcher does not report the genesis/resume baseline as slashes.
-    pub fn new(initial_bonds: [Amount; VALIDATOR_COUNT]) -> Self {
+    pub fn new(initial_bonds: Vec<Amount>) -> Self {
         Self {
             connected_peers: AtomicUsize::new(0),
             known_peers: AtomicUsize::new(0),
@@ -97,7 +95,7 @@ impl HealthRegistry {
         &self,
         height: u64,
         evidence_validators: &[u8],
-        new_bonds: &[Amount; VALIDATOR_COUNT],
+        new_bonds: &[Amount],
     ) -> Vec<SlashEvent> {
         let mut state = self.slash.lock().unwrap_or_else(|p| p.into_inner());
         if height <= state.last_height {

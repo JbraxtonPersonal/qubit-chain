@@ -27,9 +27,10 @@ fn http_get(addr: std::net::SocketAddr, path: &str) -> String {
 fn start_server() -> std::net::SocketAddr {
     let engine = ConsensusEngine::rebuild_from_genesis(0);
     let consensus = Arc::new(Mutex::new(engine));
-    let registry = Arc::new(HealthRegistry::new(
-        [DEV_TESTNET_BOND_AMOUNT; VALIDATOR_COUNT],
-    ));
+    let registry = Arc::new(HealthRegistry::new(vec![
+        DEV_TESTNET_BOND_AMOUNT;
+        VALIDATOR_COUNT
+    ]));
     registry.set_peer_counts(3, 3);
 
     // Bind first (keeping the listener) so the concrete address is known and no

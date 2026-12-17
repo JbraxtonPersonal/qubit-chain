@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use qubit_core::VALIDATOR_COUNT;
 use qubit_network::{GossipIdentity, GossipNode, NodeIdentity};
 use qubit_node::observe::{self, registry::HealthRegistry};
 use qubit_node::rpc;
@@ -100,7 +99,7 @@ fn run_node() {
         seeds,
         config.max_peers,
         // Anyone may connect and relay, but only validators steer consensus.
-        Some(validator_nodes.to_vec()),
+        Some(validator_nodes.clone()),
     ) {
         Ok(g) => g,
         Err(e) => {
@@ -114,10 +113,11 @@ fn run_node() {
 
     // Seed observability with the bonds already in effect so the slash watcher's
     // baseline is genesis/resumed state, not a spurious set of "slashes".
-    let mut initial_bonds = [0; VALIDATOR_COUNT];
-    for (id, bond) in initial_bonds.iter_mut().enumerate() {
-        *bond = engine.state().validator_bonded_stake(id as u8).unwrap_or(0);
-    }
+    let initial_bonds: Vec<_> = engine
+        .state()
+        .validator_ids()
+        .map(|id| engine.state().validator_bonded_stake(id).unwrap_or(0))
+        .collect();
     let registry = Arc::new(HealthRegistry::new(initial_bonds));
 
     let consensus = Arc::new(Mutex::new(engine));

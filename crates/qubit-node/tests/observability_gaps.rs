@@ -100,9 +100,10 @@ fn health_log_carries_quorum_floor_and_absent_through_degradation() {
     let (state, genesis) = dev_genesis();
     let engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
     let consensus = Arc::new(Mutex::new(engine));
-    let registry = Arc::new(HealthRegistry::new(
-        [DEV_TESTNET_BOND_AMOUNT; VALIDATOR_COUNT],
-    ));
+    let registry = Arc::new(HealthRegistry::new(vec![
+        DEV_TESTNET_BOND_AMOUNT;
+        VALIDATOR_COUNT
+    ]));
 
     let logs = capture_logs(|| {
         // Step 0: full validator set participating.
