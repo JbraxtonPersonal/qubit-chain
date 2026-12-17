@@ -61,6 +61,11 @@ impl ConsensusEngine {
             return Vec::new();
         }
 
+        if self.locked_block_hash == Some(proposal.block.proposal_hash()) {
+            // Seeing the locked block again (e.g. after a restart) lets us
+            // re-propose it when our turn comes.
+            self.locked_block = Some(proposal.block.clone());
+        }
         self.proposal = Some(proposal.block);
         if self.step == ConsensusStep::Propose {
             self.step = ConsensusStep::Prevote;
@@ -89,7 +94,11 @@ impl ConsensusEngine {
             // precommit in that same height/round. A late proposal is therefore
             // ignored for THIS round; progress comes from normal round advance.
             if my_pc.is_none() {
-                return self.cast_precommit(hash);
+                // Only a prevote quorum justifies precommitting this block; a
+                // proposal arriving late is not one. Otherwise wait for the
+                // timeout, which precommits nil.
+                let _ = hash;
+                return self.ensure_own_precommit(false);
             }
             return self.try_commit();
         }
@@ -104,11 +113,21 @@ impl ConsensusEngine {
             return Vec::new();
         }
         self.round_waiting_ticks = 0;
-        let wanted = self
+        let proposed = self
             .proposal
             .as_ref()
             .map(|b| b.proposal_hash())
             .unwrap_or([0u8; 32]);
+        // Locking: once we precommitted a block at this height we only prevote
+        // that block, and prevote nil for anything else. A different block can
+        // still win this round without our prevote (3 others are enough at
+        // n=4); we unlock by precommitting it when we see its prevote quorum.
+        // Dropping this rule is what lets two different blocks each gather a
+        // precommit quorum across rounds.
+        let wanted = match self.locked_block_hash {
+            Some(locked) if proposed != locked => [0u8; 32],
+            _ => proposed,
+        };
         // An earlier decision for this slot wins over what we would pick now.
         let Some(block_hash) = self.commit_to_vote(VoteType::Prevote, wanted) else {
             return Vec::new();
@@ -135,6 +154,15 @@ impl ConsensusEngine {
         let Some(block_hash) = self.commit_to_vote(VoteType::Precommit, block_hash) else {
             return Vec::new();
         };
+        if block_hash != [0u8; 32] {
+            // Precommitting a block is what locks us on it.
+            self.locked_round = Some(self.round);
+            self.locked_block_hash = Some(block_hash);
+            self.locked_block = self
+                .proposal
+                .clone()
+                .filter(|b| b.proposal_hash() == block_hash);
+        }
         let vote = Vote {
             vote_type: VoteType::Precommit,
             height: self.height,

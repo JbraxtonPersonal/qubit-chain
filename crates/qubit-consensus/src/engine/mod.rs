@@ -116,6 +116,10 @@ pub struct ConsensusEngine {
     step: ConsensusStep,
     locked_round: Option<u32>,
     locked_block_hash: Option<[u8; 32]>,
+    /// Body of the locked block, kept so a locked validator can re-propose it
+    /// when it is the proposer. `None` after a restart until the block is seen
+    /// again; the lock itself survives through the signing journal.
+    locked_block: Option<Block>,
     valid_block_hash: Option<[u8; 32]>,
     proposal: Option<Block>,
     prevotes: HashMap<ValidatorId, Vote>,
@@ -149,6 +153,9 @@ pub struct ConsensusEngine {
 
 /// Main-loop ticks before non-proposers nil-vote (caller should tick every ~2s).
 pub const PROPOSE_GRACE_TICKS: u32 = 4;
+/// Extra ticks added per round, up to `ROUND_TIMEOUT_GROWTH_CAP` rounds.
+pub(crate) const ROUND_TIMEOUT_GROWTH_TICKS: u32 = 6;
+pub(crate) const ROUND_TIMEOUT_GROWTH_CAP: u32 = 16;
 /// Extra patience while mempools hold txs waiting for the proposer's block.
 pub(crate) const MEMPOOL_PROPOSE_GRACE_TICKS: u32 = 12;
 
@@ -169,6 +176,7 @@ impl ConsensusEngine {
             step: ConsensusStep::Propose,
             locked_round: None,
             locked_block_hash: None,
+            locked_block: None,
             valid_block_hash: None,
             proposal: None,
             prevotes: HashMap::new(),

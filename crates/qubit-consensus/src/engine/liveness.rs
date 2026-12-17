@@ -39,7 +39,7 @@ impl ConsensusEngine {
         self.round_waiting_ticks = 0;
 
         if self.step == ConsensusStep::Precommit && !self.precommits.contains_key(&self.validator) {
-            let events = self.ensure_own_precommit();
+            let events = self.ensure_own_precommit(true);
             if !events.is_empty() {
                 return events;
             }
@@ -79,15 +79,13 @@ impl ConsensusEngine {
             return self.cast_precommit(nil);
         }
 
-        // Already prevoted (block or nil) but nil quorum not reached yet: never
-        // re-cast a conflicting prevote on timeout — precommit what we locked in.
-        if my_prevote != Some(nil) {
-            self.step = ConsensusStep::Precommit;
-            return self.ensure_own_precommit();
-        }
-
+        // The prevote step timed out with no quorum for anything: precommit nil.
+        // This applies whatever we prevoted. Precommitting our own block prevote
+        // here (as the old code did) is what could lock a validator onto a block
+        // that most others never agreed to.
         self.log_prevote_stall_if_fully_voted(quorum);
-        Vec::new()
+        self.step = ConsensusStep::Precommit;
+        self.ensure_own_precommit(true)
     }
 
     fn log_prevote_stall_if_fully_voted(&self, quorum: usize) {
@@ -168,7 +166,7 @@ impl ConsensusEngine {
         }
 
         if !self.precommits.contains_key(&self.validator) {
-            return self.ensure_own_precommit();
+            return self.ensure_own_precommit(true);
         }
 
         if self.irreconcilable_precommit_split(quorum) {
@@ -307,11 +305,18 @@ impl ConsensusEngine {
         }
     }
 
+    /// How long each step waits before giving up on the round.
+    ///
+    /// Grows with the round number (capped) so that, once the network settles,
+    /// some round is long enough for its proposal and votes to arrive. A fixed
+    /// timeout shorter than the real message delay makes every round fail
+    /// forever, which is what strict locking would otherwise expose (gap D8).
     pub(crate) fn propose_grace_ticks(&self) -> u32 {
-        if self.mempool.is_empty() {
+        let base = if self.mempool.is_empty() {
             PROPOSE_GRACE_TICKS
         } else {
             MEMPOOL_PROPOSE_GRACE_TICKS
-        }
+        };
+        base + self.round.min(ROUND_TIMEOUT_GROWTH_CAP) * ROUND_TIMEOUT_GROWTH_TICKS
     }
 }

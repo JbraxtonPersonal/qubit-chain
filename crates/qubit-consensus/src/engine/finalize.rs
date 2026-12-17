@@ -14,8 +14,6 @@ impl ConsensusEngine {
         if let Some(hash) = proposal_hash {
             if self.prevote_quorum_for(hash) >= quorum {
                 self.valid_block_hash = Some(hash);
-                self.locked_round = Some(self.round);
-                self.locked_block_hash = Some(hash);
                 self.step = ConsensusStep::Precommit;
                 return self.cast_precommit(hash);
             }

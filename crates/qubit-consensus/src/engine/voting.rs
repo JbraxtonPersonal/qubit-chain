@@ -77,14 +77,20 @@ impl ConsensusEngine {
                 }
                 self.record_precommit(signed);
                 let mut events = self.try_commit();
-                events.extend(self.ensure_own_precommit());
+                events.extend(self.ensure_own_precommit(false));
                 events
             }
         }
     }
 
-    /// Cast our precommit when peers moved us to Precommit before we voted.
-    pub(crate) fn ensure_own_precommit(&mut self) -> Vec<ConsensusEvent> {
+    /// Cast our precommit once there is a safe value for it.
+    ///
+    /// A block is precommitted only after we saw a prevote quorum for it in this
+    /// round; our own prevote alone proves nothing, and precommitting on it is how
+    /// a validator ends up locked on a block most others never agreed to.
+    /// Without a quorum, `after_timeout` decides: before the prevote timeout we
+    /// wait, afterwards we precommit nil.
+    pub(crate) fn ensure_own_precommit(&mut self, after_timeout: bool) -> Vec<ConsensusEvent> {
         if self.precommits.contains_key(&self.validator) {
             return Vec::new();
         }
@@ -98,25 +104,16 @@ impl ConsensusEngine {
 
         if let Some(block) = &self.proposal {
             let hash = block.proposal_hash();
-            let my_pv = self.prevotes.get(&self.validator).map(|v| v.block_hash);
-            if my_pv == Some(hash) || self.prevote_quorum_for(hash) >= quorum {
+            if self.prevote_quorum_for(hash) >= quorum {
                 self.step = ConsensusStep::Precommit;
                 return self.cast_precommit(hash);
             }
         }
 
-        let my_pv = self.prevotes.get(&self.validator).map(|v| v.block_hash);
-        if let Some(my_hash) = my_pv {
-            if my_hash != nil {
-                self.step = ConsensusStep::Precommit;
-                return self.cast_precommit(my_hash);
-            }
-        }
-        if my_pv == Some(nil) {
+        if after_timeout {
             self.step = ConsensusStep::Precommit;
             return self.cast_precommit(nil);
         }
-
         Vec::new()
     }
 

@@ -36,6 +36,23 @@ impl ConsensusEngine {
                 self.vote_slots.insert(record.slot, record.block_hash);
             }
         }
+        // The lock is whatever block we last precommitted at the height we are
+        // about to run. Without this a restart would forget it.
+        let height = self.finalized_height + 1;
+        let lock = self
+            .vote_slots
+            .iter()
+            .filter(|(slot, hash)| {
+                slot.height == height
+                    && slot.vote_type == VoteType::Precommit
+                    && **hash != [0u8; 32]
+            })
+            .max_by_key(|(slot, _)| slot.round)
+            .map(|(slot, hash)| (slot.round, *hash));
+        if let Some((round, hash)) = lock {
+            self.locked_round = Some(round);
+            self.locked_block_hash = Some(hash);
+        }
     }
 
     /// Decide what to sign for the current slot.

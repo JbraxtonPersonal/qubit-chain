@@ -201,7 +201,7 @@ fn drive_past_split_precommit(engines: &mut [ConsensusEngine], height: u64, roun
     let missed = missed_proposal_validators(height, round);
     let nil = [0u8; 32];
 
-    for _ in 0..(super::PROPOSE_GRACE_TICKS + 4) {
+    for _ in 0..(engines[0].propose_grace_ticks() + 4) {
         tick_all_dispatch_selective_proposals(engines, 1, &recipients);
     }
     for id in &missed {
@@ -230,7 +230,10 @@ fn drive_past_split_precommit(engines: &mut [ConsensusEngine], height: u64, roun
                 .iter()
                 .filter(|e| e.precommits.get(&e.validator_id()).map(|v| v.block_hash) == Some(nil))
                 .count();
-            if block_pc == 2 && nil_pc == 2 {
+            // A 2/2 prevote split must NOT turn into a 2/2 precommit split:
+            // nobody may lock on a block without seeing a prevote quorum for it,
+            // so everyone precommits nil and the round simply advances.
+            if block_pc == 0 && nil_pc == 4 {
                 saw_split = true;
                 break;
             }
@@ -238,7 +241,7 @@ fn drive_past_split_precommit(engines: &mut [ConsensusEngine], height: u64, roun
     }
     assert!(
         saw_split,
-        "expected a 2+2 precommit split at height {height} round {round}"
+        "expected an all-nil precommit at height {height} round {round}"
     );
     advance_past_irreconcilable_split(engines, height, round);
 }
@@ -274,7 +277,7 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
 
     let nil = [0u8; 32];
     for id in missed_proposal_validators(height, 0) {
-        for _ in 0..(super::PROPOSE_GRACE_TICKS + 2) {
+        for _ in 0..(engines[0].propose_grace_ticks() + 2) {
             let _ = engines[id as usize].periodic_tick();
         }
         assert_eq!(
@@ -308,7 +311,19 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
         dispatch_events(engines, all_events);
     }
 
-    // Ensure every node sees the full precommit set (as on a connected testnet).
+    for _ in 0..80 {
+        if engines
+            .iter()
+            .all(|e| e.precommits.contains_key(&e.validator_id()))
+        {
+            break;
+        }
+        tick_all_dispatch(engines, 1);
+    }
+
+    // Delivering every precommit completes a nil quorum, so the round advances
+    // on its own. What matters is that the 2/2 prevote split did NOT produce a
+    // lock: nobody precommits a block without seeing a prevote quorum for it.
     let precommit_msgs: Vec<_> = (0..4u8)
         .flat_map(|id| {
             engines[id as usize].precommits.get(&id).map(|vote| {
@@ -319,42 +334,27 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
             })
         })
         .collect();
+    assert_eq!(
+        precommit_msgs.len(),
+        4,
+        "every validator precommits after the timeout"
+    );
+    assert!(
+        precommit_msgs.iter().all(|m| matches!(
+            m,
+            ConsensusMessage::Vote(s) if s.vote.block_hash == nil
+        )),
+        "a 2/2 prevote split must end in all-nil precommits at height {height} round 0"
+    );
     for msg in precommit_msgs {
         for e in engines.iter_mut() {
             let _ = e.handle_message(msg.clone());
         }
     }
-
-    let block_pc = engines
-        .iter()
-        .filter(|e| {
-            e.precommits
-                .get(&e.validator_id())
-                .map(|v| v.block_hash)
-                .is_some_and(|h| h != nil)
-        })
-        .count();
-    let nil_pc = engines
-        .iter()
-        .filter(|e| e.precommits.get(&e.validator_id()).map(|v| v.block_hash) == Some(nil))
-        .count();
-    assert_eq!(
-        (block_pc, nil_pc),
-        (2, 2),
-        "expected a 2+2 precommit split at height {height} round 0"
-    );
-
     for e in engines.iter() {
-        assert_eq!(
-            e.precommits.len(),
-            4,
-            "validator {} must observe all precommits before irreconcilable advance",
-            e.validator_id()
-        );
-        assert_eq!(
-            e.step,
-            ConsensusStep::Precommit,
-            "validator {} should be in Precommit after split setup",
+        assert!(
+            e.locked_block_hash.is_none(),
+            "validator {} must not lock without a prevote quorum",
             e.validator_id()
         );
     }
@@ -1683,11 +1683,13 @@ fn repeated_split_precommit_eventually_finalizes_height() {
         "round 0 split must advance before repeated splits"
     );
 
-    for round in 1..3 {
-        assert_eq!(
-            engines[0].round(),
-            round,
-            "all engines should start split attempt at round {round}"
+    for _ in 1..3 {
+        // Rounds can advance by more than one per split now that a stalled
+        // round ends in a nil quorum, so follow the network instead of counting.
+        let round = engines[0].round();
+        assert!(
+            engines.iter().all(|e| e.round() == round),
+            "all engines should start the split attempt in the same round"
         );
         drive_past_split_precommit(&mut engines, height, round);
     }
@@ -1818,4 +1820,102 @@ fn finalizing_a_height_forgets_its_vote_records() {
     engine.prune_vote_slots();
 
     assert!(engine.vote_slots.is_empty());
+}
+
+// --- Locking (gaps D2, D3) --------------------------------------------------
+
+/// A proposal for round 1 from the real proposer, built on a fresh engine.
+fn round_one_proposal(height: u64) -> (ConsensusMessage, [u8; 32]) {
+    let (state, genesis) = dev_genesis();
+    let proposer_id = ValidatorSet::proposer(height, 1);
+    let mut proposer = ConsensusEngine::with_dev_genesis(proposer_id, state, &genesis);
+    prime_last_commit(&mut proposer, height);
+    proposer.start_height(height);
+    let events = proposer.sync_to_round(1);
+    let msg = collect_broadcasts(events)
+        .into_iter()
+        .find(|m| matches!(m, ConsensusMessage::Proposal(_)))
+        .expect("round 1 proposer emits a proposal");
+    let hash = match &msg {
+        ConsensusMessage::Proposal(p) => p.block.proposal_hash(),
+        _ => unreachable!(),
+    };
+    (msg, hash)
+}
+
+#[test]
+fn a_locked_validator_prevotes_nil_for_a_different_block() {
+    let height = 1u64;
+    let (msg, proposed) = round_one_proposal(height);
+    let (state, genesis) = dev_genesis();
+    let mut locked = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    locked.start_height(height);
+    // Locked on some other block in round 0.
+    locked.locked_round = Some(0);
+    locked.locked_block_hash = Some([0xAA; 32]);
+    locked.sync_to_round(1);
+    locked.handle_message(msg);
+    let pv = locked.prevotes.get(&0).map(|v| v.block_hash);
+    assert_ne!(
+        pv,
+        Some(proposed),
+        "must not prevote a block that conflicts with the lock"
+    );
+    assert_eq!(pv, Some([0u8; 32]));
+}
+
+#[test]
+fn an_unlocked_validator_prevotes_the_proposed_block() {
+    let height = 1u64;
+    let (msg, proposed) = round_one_proposal(height);
+    let (state, genesis) = dev_genesis();
+    let mut free = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    free.start_height(height);
+    free.sync_to_round(1);
+    free.handle_message(msg);
+    assert_eq!(free.prevotes.get(&0).map(|v| v.block_hash), Some(proposed));
+}
+
+#[test]
+fn a_late_proposal_does_not_make_a_validator_precommit_a_block() {
+    let height = 1u64;
+    let (msg, _) = round_one_proposal(height);
+    let (state, genesis) = dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    e.start_height(height);
+    e.sync_to_round(1);
+    e.step = ConsensusStep::Precommit;
+    e.handle_message(msg);
+    assert!(
+        e.precommits.get(&0).is_none() && e.locked_block_hash.is_none(),
+        "no prevote quorum was seen, so no block precommit and no lock"
+    );
+}
+
+#[test]
+fn a_restart_keeps_the_lock_from_the_journal() {
+    use qubit_core::{VoteRecord, VoteSlot};
+    let (state, genesis) = dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    e.restore_vote_records([VoteRecord {
+        slot: VoteSlot {
+            height: 1,
+            round: 3,
+            vote_type: VoteType::Precommit,
+        },
+        block_hash: [0xBB; 32],
+    }]);
+    assert_eq!(e.locked_block_hash, Some([0xBB; 32]));
+    assert_eq!(e.locked_round, Some(3));
+}
+
+#[test]
+fn locks_do_not_carry_into_the_next_height() {
+    let (state, genesis) = dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    e.start_height(1);
+    e.locked_round = Some(0);
+    e.locked_block_hash = Some([0xAA; 32]);
+    e.start_height(2);
+    assert!(e.locked_block_hash.is_none() && e.locked_block.is_none());
 }

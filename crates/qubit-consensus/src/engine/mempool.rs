@@ -46,6 +46,14 @@ impl ConsensusEngine {
             return None;
         }
 
+        // A locked proposer re-proposes its locked block unchanged, so the
+        // network converges on it instead of splitting across new blocks.
+        if let Some(block) = &self.locked_block {
+            if block.header.height == self.height {
+                return Some(block.clone());
+            }
+        }
+
         let mut txs = Vec::new();
         for tx in &self.mempool {
             if self.state.validate_transaction(tx).is_ok() {

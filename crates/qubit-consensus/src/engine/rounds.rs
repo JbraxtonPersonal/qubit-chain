@@ -7,6 +7,13 @@ pub(crate) const MAX_ROUND_LOOKAHEAD: u32 = 64;
 
 impl ConsensusEngine {
     pub fn start_height(&mut self, height: u64) -> Vec<ConsensusEvent> {
+        if height != self.height {
+            // A lock only means something within one height.
+            self.locked_round = None;
+            self.locked_block_hash = None;
+            self.locked_block = None;
+            self.valid_block_hash = None;
+        }
         self.height = height;
         self.ahead.clear();
         self.enter_round(0)
