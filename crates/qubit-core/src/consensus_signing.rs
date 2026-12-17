@@ -6,7 +6,7 @@
 
 use crate::codec::Encode;
 use crate::consensus_vote::Vote;
-use crate::validator_set::ValidatorSetKeys;
+use crate::view::SigningKeys;
 
 const VOTE_DOMAIN: &[u8] = b"qubit/vote/v2";
 
@@ -20,14 +20,15 @@ pub fn vote_signing_bytes(chain_id: &[u8; 32], vote: &Vote) -> Vec<u8> {
 
 pub fn verify_signed_vote(
     chain_id: &[u8; 32],
-    set: &ValidatorSetKeys,
+    set: &impl SigningKeys,
     vote: &Vote,
     signature: &[u8; qubit_crypto::DSA_SIG_LEN],
 ) -> bool {
-    crate::validator_keys::verify_validator_signature(
-        set,
-        vote.validator,
+    let Some(key) = set.signing_key(vote.validator) else {
+        return false;
+    };
+    key.verify(
         &vote_signing_bytes(chain_id, vote),
-        signature,
+        &qubit_crypto::DsaSignature(*signature),
     )
 }

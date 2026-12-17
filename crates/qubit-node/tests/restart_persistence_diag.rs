@@ -475,10 +475,14 @@ fn scenario_c_isolated_restart_resumes_from_disk() {
         "isolated node must resume at >= persisted height from disk"
     );
     assert_ne!(h, 0, "isolated node reset to genesis — durability FAILED");
-    assert_eq!(
-        root, before_root,
-        "isolated node state_root must match persisted root"
-    );
+    // An extra empty block still moves the root (absence counters are part of
+    // it), so the roots are only comparable at the same height.
+    if h == before_height {
+        assert_eq!(
+            root, before_root,
+            "isolated node state_root must match persisted root"
+        );
+    }
     assert_eq!(rpc_get_balance(rpc(0), addr_for(0)).unwrap(), exp0);
     assert_eq!(rpc_get_balance(rpc(0), addr_for(1)).unwrap(), exp1);
     eprintln!("PROVEN: isolated node resumed at height {h} from disk alone, zero peer sync.");

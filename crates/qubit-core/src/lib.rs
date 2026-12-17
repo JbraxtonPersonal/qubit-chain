@@ -19,6 +19,7 @@ pub mod transaction;
 pub mod validator;
 pub mod validator_keys;
 pub mod validator_set;
+pub mod view;
 
 pub use account::{Account, AccountId, Address, Amount, ADDRESS_LEN};
 pub use active_set::{select_active_set, ActiveSet, Member};
@@ -49,3 +50,4 @@ pub use validator_keys::{
     validator_kem_public_key, validator_keypair, validator_public_key, verify_validator_signature,
 };
 pub use validator_set::ValidatorSetKeys;
+pub use view::{SigningKeys, ValidatorView};

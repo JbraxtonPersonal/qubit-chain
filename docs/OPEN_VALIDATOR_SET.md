@@ -1,6 +1,6 @@
 # Open validator set: draft rules (for review, not built)
 
-Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) and step 2 (the epoch boundary that computes the active set, the join limit, the 20% cap and the kept set history) are built and tested but not active; nothing in consensus uses them yet. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
+Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) step 2 (the epoch boundary that computes the active set, the join limit, the 20% cap and the kept set history) and the core half of step 3 (per-height validator views, so certificates and the previous block's commit are read against the set that signed them) are built and tested but not active; nothing in consensus uses them yet. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
 
 ## What changes
 

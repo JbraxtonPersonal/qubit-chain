@@ -22,6 +22,7 @@ use crate::validator_set::ValidatorSetKeys;
 
 mod epoch;
 mod snapshot;
+mod views;
 pub use epoch::ACTIVE_SET_HISTORY;
 pub use snapshot::StateSnapshot;
 
@@ -29,6 +30,8 @@ pub use snapshot::StateSnapshot;
 mod epoch_tests;
 #[cfg(test)]
 mod staking_tests;
+#[cfg(test)]
+mod view_tests;
 
 /// `bps` basis points (hundredths of a percent) of `amount`, rounded down.
 /// Split into whole and remainder parts so it cannot overflow, whatever the
@@ -287,9 +290,7 @@ impl StateMachine {
         // votes for the block, not after it fails to apply.
         let last_commit_mask = self.verify_last_commit(block)?;
 
-        for evidence in &block.evidence {
-            self.apply_equivocation_evidence(evidence)?;
-        }
+        self.apply_evidence(&block.evidence, expected)?;
 
         let ctx = TxContext {
             height,
@@ -303,9 +304,44 @@ impl StateMachine {
         // Height 1's parent is genesis, which has no commit, so there is nothing
         // to fold in yet.
         if block.header.height >= 2 {
-            self.apply_downtime_for_block(&last_commit_mask)?;
+            self.account_downtime(&last_commit_mask, expected)?;
         }
         Ok(())
+    }
+
+    /// Slash for equivocation. Under staking the evidence has to be matched to
+    /// a registry key and punished there, which is not built yet, so a block
+    /// carrying any is refused rather than punished against the wrong
+    /// validator.
+    fn apply_evidence(
+        &mut self,
+        evidence: &[EquivocationEvidence],
+        protocol_version: u32,
+    ) -> Result<(), CoreError> {
+        if protocol_version >= STAKING_VERSION && !evidence.is_empty() {
+            return Err(CoreError::InvalidEvidence(
+                "equivocation evidence is not supported under this protocol version yet".into(),
+            ));
+        }
+        for item in evidence {
+            self.apply_equivocation_evidence(item)?;
+        }
+        Ok(())
+    }
+
+    /// Count absences toward downtime slashing. The counters are indexed by the
+    /// genesis validator numbers, which stop meaning anything once the set
+    /// changes, so under staking they are left alone until accounting moves to
+    /// registry keys.
+    fn account_downtime(
+        &mut self,
+        commit_participants: &ValidatorBitmap,
+        protocol_version: u32,
+    ) -> Result<(), CoreError> {
+        if protocol_version >= STAKING_VERSION {
+            return Ok(());
+        }
+        self.apply_downtime_for_block(commit_participants)
     }
 
     /// Verify the previous block's commit carried in `block` and return the
@@ -329,10 +365,13 @@ impl StateMachine {
                     "block above genesis-only parent carries a last commit".into(),
                 ));
             }
-            return Ok(ValidatorBitmap::empty(self.validator_count()));
+            return Ok(ValidatorBitmap::empty(self.view_at(height).len()));
         }
-        let mut seen = vec![false; self.validator_count()];
-        let mut mask = ValidatorBitmap::empty(self.validator_count());
+        // Read against the validators of the block being certified, not of the
+        // one being built: the set can change between them.
+        let view = self.commit_view_at(height - 1);
+        let mut seen = vec![false; view.len()];
+        let mut mask = ValidatorBitmap::empty(view.len());
         let mut round: Option<u32> = None;
         for signed in &block.last_commit_precommits {
             let vote = &signed.vote;
@@ -344,7 +383,7 @@ impl StateMachine {
                     "last commit vote is not a precommit for the parent block".into(),
                 ));
             }
-            if !self.is_validator(vote.validator) {
+            if !view.contains(vote.validator) {
                 return Err(CoreError::InvalidValidator { id: vote.validator });
             }
             if seen[vote.validator as usize] {
@@ -361,7 +400,7 @@ impl StateMachine {
                 }
                 Some(_) => {}
             }
-            if !verify_signed_vote(&self.chain_id, &self.validator_set, vote, &signed.signature) {
+            if !verify_signed_vote(&self.chain_id, &view, vote, &signed.signature) {
                 return Err(CoreError::InvalidCommitCertificate(
                     "invalid signature in last commit".into(),
                 ));
@@ -369,15 +408,11 @@ impl StateMachine {
             seen[vote.validator as usize] = true;
             mask.set(vote.validator as usize);
         }
-        // Weighted by bonded stake. Signers are not filtered by activity here: a
+        // Weighted by stake. Signers are not filtered by activity here: a
         // validator that signed the previous block may have been slashed by
         // applying it, and its signature still counts for that block.
-        let signed_power = self
-            .validator_ids()
-            .filter(|id| mask.contains(*id as usize))
-            .map(|id| self.validator_bonds[id as usize])
-            .fold(0, Amount::saturating_add);
-        if signed_power < self.quorum_power() {
+        let signed_power = view.mask_power(&mask);
+        if signed_power < self.commit_quorum_at(height - 1) {
             return Err(CoreError::InvalidCommitCertificate(
                 "last commit below supermajority".into(),
             ));
@@ -406,8 +441,9 @@ impl StateMachine {
         }
 
         let proposal_hash = block.proposal_hash();
-        let mut seen = vec![false; self.validator_count()];
-        let mut derived_mask = ValidatorBitmap::empty(self.validator_count());
+        let view = self.view_at(block.header.height);
+        let mut seen = vec![false; view.len()];
+        let mut derived_mask = ValidatorBitmap::empty(view.len());
         // A quorum only means something within one round: precommits cast in
         // different rounds were never a single decision, so they cannot be
         // pooled into one certificate.
@@ -439,7 +475,7 @@ impl StateMachine {
                 }
                 Some(_) => {}
             }
-            if !self.is_validator(vote.validator) {
+            if !view.contains(vote.validator) {
                 return Err(CoreError::InvalidValidator { id: vote.validator });
             }
             if seen[vote.validator as usize] {
@@ -447,12 +483,12 @@ impl StateMachine {
                     "duplicate validator in certificate".into(),
                 ));
             }
-            if !self.validator_active(vote.validator)? {
+            if view.power(vote.validator) == 0 {
                 return Err(CoreError::InvalidCommitCertificate(
                     "precommit from inactive/slashed validator".into(),
                 ));
             }
-            if !verify_signed_vote(&self.chain_id, &self.validator_set, vote, &signed.signature) {
+            if !verify_signed_vote(&self.chain_id, &view, vote, &signed.signature) {
                 return Err(CoreError::InvalidCommitCertificate(
                     "invalid precommit signature".into(),
                 ));
@@ -467,7 +503,7 @@ impl StateMachine {
             ));
         }
 
-        if self.mask_voting_power(&derived_mask) < self.quorum_power() {
+        if view.mask_power(&derived_mask) < view.quorum_power() {
             return Err(CoreError::InvalidCommitCertificate(
                 "certificate below supermajority".into(),
             ));

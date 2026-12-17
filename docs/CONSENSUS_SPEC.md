@@ -297,6 +297,21 @@ Evidence against a validator that has left does not depend on this history,
 because a withdrawing validator stays in the registry for the whole unbonding
 period.
 
+### Reading votes against the right validators
+
+A vote names its validator by a number, which only means something together
+with the set it was assigned in. So every check that reads votes first asks for
+the view of the height in question: the signing keys and voting powers of that
+height's validators. Under staking the view is the active set of the epoch
+containing the height, with the powers fixed at the boundary; before staking it
+is the fixed genesis set weighed by current bonds, exactly as before. A block's
+commit certificate is read at the block's own height, and the previous block's
+commit (carried in the next block) at the previous block's height, so a
+certificate stays valid after the set changes. This closes the reviewer's R3-04.
+Quorum and skip thresholds are computed from the same view. Equivocation
+evidence and downtime counting still work by genesis validator number and are
+refused or left alone under staking until step 4 moves them to registry keys.
+
 Numbers are protocol constants, not state. The unbonding period is 21 days of
 blocks assuming a 6 second block, which is a placeholder until the real block
 time is measured.
