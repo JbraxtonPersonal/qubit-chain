@@ -66,6 +66,7 @@ impl ConsensusEngine {
 
         let mut block = Block {
             header: BlockHeader {
+                protocol_version: self.state.protocol_version_at(self.height),
                 height: self.height,
                 prev_hash: self.last_finalized_hash,
                 state_root: [0u8; 32],

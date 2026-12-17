@@ -1157,6 +1157,7 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
 fn honest_finalized_block(state: &StateMachine, genesis: &Block) -> Block {
     let mut block = Block {
         header: qubit_core::block::BlockHeader {
+            protocol_version: 1,
             height: 1,
             prev_hash: genesis.hash(),
             state_root: [0u8; 32],
@@ -2064,5 +2065,23 @@ fn a_journaled_vote_is_reused_after_re_syncing_to_its_height() {
     assert_eq!(
         e.commit_to_vote(VoteType::Prevote, [0xEE; 32]),
         Some([0xDD; 32])
+    );
+}
+
+#[test]
+fn an_engine_halts_at_a_protocol_version_it_does_not_implement() {
+    use qubit_core::protocol::{ProtocolSchedule, SUPPORTED_PROTOCOL_VERSION};
+    let (state, genesis) = qubit_core::dev_genesis();
+    let schedule =
+        ProtocolSchedule::new(vec![(0, 1), (3, SUPPORTED_PROTOCOL_VERSION + 1)]).unwrap();
+    let state = state.with_protocol_schedule(schedule);
+    let mut engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+
+    // Below the activation height the engine runs as usual.
+    assert!(!engine.start_height(2).is_empty());
+    // At it, the engine must not propose or vote under rules it lacks.
+    assert!(
+        engine.start_height(3).is_empty(),
+        "no votes or proposals past an unsupported activation height"
     );
 }

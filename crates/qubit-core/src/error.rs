@@ -27,6 +27,19 @@ pub enum CoreError {
         got: usize,
     },
     InvalidCommitCertificate(String),
+    /// The block was built under a different protocol version than the one the
+    /// schedule assigns to its height.
+    WrongProtocolVersion {
+        height: u64,
+        expected: u32,
+        got: u32,
+    },
+    /// The chain has reached a protocol version this build does not implement.
+    /// The node must stop and be upgraded rather than guess at the new rules.
+    UpgradeRequired {
+        height: u64,
+        version: u32,
+    },
     /// A persisted snapshot was written with a schema version this build does
     /// not understand. Fail loudly rather than misinterpret bytes (migration hook).
     UnsupportedSchema {

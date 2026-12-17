@@ -59,6 +59,7 @@ pub fn genesis_with_accounts(
     let state_root = state.state_root();
     let block = Block {
         header: BlockHeader {
+            protocol_version: 1,
             height: 0,
             prev_hash: [0u8; 32],
             state_root,

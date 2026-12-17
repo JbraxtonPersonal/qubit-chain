@@ -8,6 +8,8 @@ use crate::CoreError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockHeader {
+    /// Rule set this block was built under; must match the schedule for `height`.
+    pub protocol_version: u32,
     pub height: u64,
     pub prev_hash: [u8; 32],
     pub state_root: [u8; 32],
@@ -25,6 +27,7 @@ impl BlockHeader {
 
 impl Encode for BlockHeader {
     fn encode(&self, out: &mut Vec<u8>) {
+        self.protocol_version.encode(out);
         self.height.encode(out);
         self.prev_hash.encode(out);
         self.state_root.encode(out);
@@ -35,7 +38,9 @@ impl Encode for BlockHeader {
 
 impl Decode for BlockHeader {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
-        let (height, mut off) = u64::decode(buf)?;
+        let (protocol_version, mut off) = u32::decode(buf)?;
+        let (height, n) = u64::decode(&buf[off..])?;
+        off += n;
         let (prev_hash, n) = <[u8; 32]>::decode(&buf[off..])?;
         off += n;
         let (state_root, n) = <[u8; 32]>::decode(&buf[off..])?;
@@ -46,6 +51,7 @@ impl Decode for BlockHeader {
         off += n;
         Ok((
             BlockHeader {
+                protocol_version,
                 height,
                 prev_hash,
                 state_root,
@@ -206,6 +212,7 @@ impl GenesisConfig {
     pub fn genesis_block(&self) -> Block {
         Block {
             header: BlockHeader {
+                protocol_version: 1,
                 height: 0,
                 prev_hash: [0u8; 32],
                 state_root: [0u8; 32],

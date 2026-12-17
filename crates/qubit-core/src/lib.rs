@@ -9,6 +9,7 @@ pub mod error;
 pub mod evidence;
 pub mod genesis;
 pub mod keyfile;
+pub mod protocol;
 pub mod snapshot;
 pub mod state;
 pub mod transaction;

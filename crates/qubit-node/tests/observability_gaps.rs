@@ -51,6 +51,7 @@ fn capture_logs<F: FnOnce()>(f: F) -> String {
 fn honest_height1_block(state: &StateMachine, genesis: &Block) -> Block {
     let mut block = Block {
         header: BlockHeader {
+            protocol_version: 1,
             height: 1,
             prev_hash: genesis.hash(),
             state_root: [0u8; 32],

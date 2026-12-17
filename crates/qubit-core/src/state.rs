@@ -9,6 +9,7 @@ use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::VoteType;
 use crate::error::CoreError;
 use crate::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
+use crate::protocol::ProtocolSchedule;
 use crate::transaction::SignedTransaction;
 use crate::validator::{
     is_valid_validator, min_active_validator_floor, ValidatorId, DEV_DOWNTIME_WINDOW_BLOCKS,
@@ -41,6 +42,8 @@ pub struct StateMachine {
     validator_set: ValidatorSetKeys,
     /// Network identity bound into every transaction signature.
     chain_id: [u8; 32],
+    /// Which rule set applies at which height.
+    protocol: ProtocolSchedule,
     accounts: BTreeMap<Address, Account>,
     validator_bonds: [u64; VALIDATOR_COUNT],
     applied_evidence_hashes: HashSet<[u8; 32]>,
@@ -52,12 +55,30 @@ impl StateMachine {
     pub fn new(validator_set: ValidatorSetKeys) -> Self {
         Self {
             chain_id: derive_chain_id(&validator_set),
+            protocol: ProtocolSchedule::default(),
             validator_set,
             accounts: BTreeMap::new(),
             validator_bonds: [0u64; VALIDATOR_COUNT],
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: [0u32; VALIDATOR_COUNT],
         }
+    }
+
+    /// Use a different activation schedule (tests, or a network that ships a
+    /// rule change).
+    pub fn with_protocol_schedule(mut self, protocol: ProtocolSchedule) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Protocol version blocks at `height` must carry.
+    pub fn protocol_version_at(&self, height: u64) -> u32 {
+        self.protocol.version_at(height)
+    }
+
+    /// Whether this build implements the rules in force at `height`.
+    pub fn supports_height(&self, height: u64) -> bool {
+        self.protocol.is_supported_at(height)
     }
 
     /// The id wallets must sign transactions for.
@@ -109,6 +130,21 @@ impl StateMachine {
     }
 
     fn apply_block_contents(&mut self, block: &Block, verify_cert: bool) -> Result<(), CoreError> {
+        let height = block.header.height;
+        if !self.protocol.is_supported_at(height) {
+            return Err(CoreError::UpgradeRequired {
+                height,
+                version: self.protocol.version_at(height),
+            });
+        }
+        let expected = self.protocol.version_at(height);
+        if block.header.protocol_version != expected {
+            return Err(CoreError::WrongProtocolVersion {
+                height,
+                expected,
+                got: block.header.protocol_version,
+            });
+        }
         if block.evidence.len() > MAX_EVIDENCE_PER_BLOCK {
             return Err(CoreError::TooMuchEvidence {
                 max: MAX_EVIDENCE_PER_BLOCK,
@@ -515,6 +551,7 @@ impl StateMachine {
         }
         Self {
             chain_id: derive_chain_id(&validator_set),
+            protocol: ProtocolSchedule::default(),
             validator_set,
             accounts,
             validator_bonds: snapshot.validator_bonds,
@@ -632,6 +669,7 @@ mod tests {
     fn block_with_cert(sm: &StateMachine, prev: &Block, present: &[ValidatorId]) -> Block {
         let mut block = Block {
             header: crate::block::BlockHeader {
+                protocol_version: 1,
                 height: prev.header.height + 1,
                 prev_hash: prev.hash(),
                 state_root: [0u8; 32],
@@ -655,6 +693,46 @@ mod tests {
         block.commit_participants = mask;
         block.commit_precommits = certificate;
         block
+    }
+
+    #[test]
+    fn a_block_with_the_wrong_protocol_version_is_rejected() {
+        let (mut sm, genesis) = dev_genesis();
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        block.header.protocol_version = 7;
+        assert!(matches!(
+            sm.apply_block(&block),
+            Err(CoreError::WrongProtocolVersion {
+                height: 1,
+                expected: 1,
+                got: 7
+            })
+        ));
+    }
+
+    #[test]
+    fn a_block_under_the_scheduled_version_is_accepted() {
+        let (mut sm, genesis) = dev_genesis();
+        let block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        assert_eq!(block.header.protocol_version, sm.protocol_version_at(1));
+        assert!(sm.apply_block(&block).is_ok());
+    }
+
+    #[test]
+    fn a_build_refuses_blocks_from_a_version_it_does_not_implement() {
+        use crate::protocol::{ProtocolSchedule, SUPPORTED_PROTOCOL_VERSION};
+        let next = SUPPORTED_PROTOCOL_VERSION + 1;
+        let (sm, genesis) = dev_genesis();
+        // Built under the default rules; only the checking node has the schedule.
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        block.header.protocol_version = next;
+        let mut sm =
+            sm.with_protocol_schedule(ProtocolSchedule::new(vec![(0, 1), (1, next)]).unwrap());
+        assert!(matches!(
+            sm.apply_block(&block),
+            Err(CoreError::UpgradeRequired { height: 1, .. })
+        ));
+        assert!(!sm.supports_height(1));
     }
 
     #[test]
@@ -710,6 +788,7 @@ mod tests {
 
         let mut block = Block {
             header: crate::block::BlockHeader {
+                protocol_version: 1,
                 height: 1,
                 prev_hash: genesis.hash(),
                 state_root,

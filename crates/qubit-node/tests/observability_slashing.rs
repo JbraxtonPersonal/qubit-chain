@@ -57,6 +57,7 @@ fn commit_cert(block: &Block, present: &[ValidatorId]) -> (u8, Vec<SignedVote>) 
 fn empty_block_with_cert(sm: &StateMachine, prev: &Block, present: &[ValidatorId]) -> Block {
     let mut block = Block {
         header: BlockHeader {
+            protocol_version: 1,
             height: prev.header.height + 1,
             prev_hash: prev.hash(),
             state_root: [0u8; 32],
@@ -123,6 +124,7 @@ fn inferred_equivocation_matches_engine_ground_truth() {
 
     let mut block = Block {
         header: BlockHeader {
+            protocol_version: 1,
             height: 1,
             prev_hash: genesis.hash(),
             state_root: [0u8; 32],

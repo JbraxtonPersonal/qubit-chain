@@ -20,6 +20,7 @@ use qubit_storage::ChainStore;
 
 fn typical_finalized_block(height: u64, prev: [u8; 32], n_precommits: usize) -> Block {
     let header = BlockHeader {
+        protocol_version: 1,
         height,
         prev_hash: prev,
         state_root: [0x11; 32],

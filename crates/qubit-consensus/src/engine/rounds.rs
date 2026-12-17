@@ -19,6 +19,16 @@ impl ConsensusEngine {
             self.restore_lock_from_journal(height);
         }
         self.ahead.clear();
+        if !self.state.supports_height(height) {
+            // The chain moved to rules this build does not have. Voting under
+            // the old rules would fork off, so stay silent until upgraded.
+            tracing::error!(
+                height,
+                version = self.state.protocol_version_at(height),
+                "UPGRADE REQUIRED: protocol version not supported by this build; halting"
+            );
+            return Vec::new();
+        }
         self.enter_round(0)
     }
 

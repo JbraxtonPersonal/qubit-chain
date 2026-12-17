@@ -170,7 +170,7 @@ These are the statements the tests and the model must establish.
 
 Pre-mainnet, so a clean cut is acceptable: this changes vote and certificate formats, so all validators must upgrade together and the testnet restarts from genesis, or the new rules activate at a coordinated height behind a protocol version. Protocol versioning and activation heights are already needed for later features; this is their first use.
 
-Decision: build the version number and activation height first, as the next piece of work. Each protocol version names the rules it uses, a new version switches on at an agreed block height, and any state migration runs at that height. The chain id goes into vote and proposal signing (D10) in the same change. The open validator set is the first rule set that ships behind it.
+Decision: build the version number and activation height first. Status: built (Dec 2026). Each block header carries a protocol version, and a block is accepted only if that version is the one the node's schedule gives for its height. A node that reaches a version it does not implement halts instead of voting. Vote and proposal signatures now include the chain id (`/v2` domains). What is not built yet is state migration at an activation height, since no version 2 exists. Each protocol version names the rules it uses, a new version switches on at an agreed block height, and any state migration runs at that height. The chain id goes into vote and proposal signing (D10) in the same change. The open validator set is the first rule set that ships behind it.
 
 ## 15. Open questions
 
@@ -187,7 +187,7 @@ Decision: build the version number and activation height first, as the next piec
 2. Done: the deterministic simulator exists and its first results are in section 2.1. Extend it with randomized Byzantine strategies to look for a D2/D3 split.
 3. Rewrite the engine rules to section 6, with the journal, chain-id signing, quorum from state and certificate rules above.
 4. Re-run the simulator, add the property tests, and then model-check.
-5. Protocol version number and activation heights, with the chain id in vote and proposal signing (D10).
+5. Protocol version number and activation heights, with the chain id in vote and proposal signing (D10). Done.
 6. The open validator set on top of that: stake-weighted set in state, quorum from state, bonding and unbonding, epochs, dynamic minting and base fee burn, the 20% cap and non-voting vesting stake. Peer identity is already separate from validator identity at the network layer.
 7. Run the randomized Byzantine search, the property tests and the durability tests against those final rules. Then model-check, ideally by a specialist.
 8. Genesis allocations and the key ceremony, once at least ten independent validators have joined a public testnet.
