@@ -12,7 +12,7 @@
 //! version stops at the activation height instead of guessing at the new rules.
 
 /// Highest protocol version this build understands.
-pub const SUPPORTED_PROTOCOL_VERSION: u32 = 1;
+pub const SUPPORTED_PROTOCOL_VERSION: u32 = 2;
 
 /// First protocol version in which staking transactions are valid. Blocks under
 /// an earlier version that carry one are rejected, so a chain that has not

@@ -233,14 +233,14 @@ Limits today:
   a declared length larger than the bytes remaining, and reserve at most 1024
   slots up front, so a lying length cannot force a large allocation.
 
-### State root (v3)
+### State root (v4)
 
-The state root is a hash over a versioned domain tag (`qubit-state-root/v3`),
-the chain id, the protocol schedule, the validator key registry, every bond and
+The state root is a hash over a versioned domain tag (`qubit-state-root/v4`),
+the chain id, the protocol schedule, the staking numbers (epoch length, caps, slash rates, unbonding time), the validator key registry, every bond and
 absence counter, the staking registry (below), the applied evidence hashes
 (sorted) and every account, each section length-prefixed. Local data such as
 the mempool is not part of it. A test changes each part in turn and checks that
-the root moves. Snapshot schema is now v7; older data directories are refused.
+the root moves. Snapshot schema is now v8 and carries the staking numbers, so a restart cannot swap them; numbers the rules cannot run on (a zero-length epoch, shares above 100%) are refused on load; older data directories are refused.
 
 ### Transactions (v2 format)
 
@@ -323,6 +323,10 @@ that is not in the epoch's set follows the chain but does not vote or propose,
 and a late precommit for the previous block is read against the previous
 block's set. Presence information recorded against one epoch's numbers is
 dropped when the set changes.
+
+### Activation
+
+Version 2 starts with a working validator set. In the last version-1 block (or in the genesis block, when a network starts directly on version 2) every genesis validator with a bond becomes a registry entry, keyed by its validator key and carrying its transport key, and the first active set is chosen from them with no minimum bond and no join limit. A handover that would produce an empty set is refused. The old bond list stays as a legacy record, because the first version-2 block carries the last version-1 commit, which is still checked against it; once an active set exists the legacy bonds no longer count toward supply. A chain that never reaches a version-2 activation height is untouched.
 
 ### Punishment under staking
 

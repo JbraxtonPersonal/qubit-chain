@@ -65,10 +65,15 @@ pub fn genesis_with_accounts(
 /// protocol schedule and chain identity. Use it again after changing the
 /// state of a freshly built genesis, so the block still matches it.
 pub fn genesis_block(state: &StateMachine) -> Block {
-    let state_root = state.state_root();
+    // The root is of the state after the genesis block is applied, which for a
+    // network that starts directly on staking includes the handover of the
+    // fixed validators to the open set.
+    let mut applied = state.clone();
+    applied.settle_genesis();
+    let state_root = applied.state_root();
     Block {
         header: BlockHeader {
-            protocol_version: 1,
+            protocol_version: state.protocol_version_at(0),
             height: 0,
             prev_hash: [0u8; 32],
             state_root,

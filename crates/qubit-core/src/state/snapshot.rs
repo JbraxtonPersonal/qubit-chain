@@ -11,7 +11,7 @@ use crate::active_set::ActiveSet;
 use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
 use crate::protocol::ProtocolSchedule;
-use crate::registry::Registry;
+use crate::registry::{Registry, StakingParams};
 use crate::validator::MAX_VALIDATORS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +30,9 @@ pub struct StateSnapshot {
     pub registry: Registry,
     /// The active sets in force, oldest first.
     pub active_sets: Vec<ActiveSet>,
+    /// The staking numbers this chain runs on. Stored so a restart cannot
+    /// quietly swap in different ones: they decide how blocks execute.
+    pub staking: StakingParams,
 }
 
 impl Encode for StateSnapshot {
@@ -64,6 +67,7 @@ impl Encode for StateSnapshot {
         for set in &self.active_sets {
             set.encode(out);
         }
+        self.staking.encode(out);
     }
 }
 
@@ -156,6 +160,8 @@ impl Decode for StateSnapshot {
             }
             active_sets.push(set);
         }
+        let (staking, n) = StakingParams::decode(&buf[off..])?;
+        off += n;
 
         Ok((
             StateSnapshot {
@@ -167,6 +173,7 @@ impl Decode for StateSnapshot {
                 consecutive_absent_blocks,
                 registry,
                 active_sets,
+                staking,
             },
             off,
         ))
@@ -219,6 +226,10 @@ mod tests {
                 .unwrap();
                 r
             },
+            staking: StakingParams {
+                epoch_blocks: 77,
+                ..StakingParams::MAINLINE
+            },
         };
 
         let mut buf = Vec::new();
@@ -226,5 +237,41 @@ mod tests {
         let (decoded, read) = StateSnapshot::decode(&buf).unwrap();
         assert_eq!(decoded, snap);
         assert_eq!(read, buf.len(), "decode must consume the full snapshot");
+    }
+
+    #[test]
+    fn staking_numbers_that_cannot_run_are_refused() {
+        for bad in [
+            StakingParams {
+                epoch_blocks: 0,
+                ..StakingParams::MAINLINE
+            },
+            StakingParams {
+                cap_bps: 0,
+                ..StakingParams::MAINLINE
+            },
+            StakingParams {
+                equivocation_slash_bps: 10_001,
+                ..StakingParams::MAINLINE
+            },
+            StakingParams {
+                max_active: 0,
+                ..StakingParams::MAINLINE
+            },
+            StakingParams {
+                min_bond_divisor: 0,
+                ..StakingParams::MAINLINE
+            },
+        ] {
+            let mut buf = Vec::new();
+            bad.encode(&mut buf);
+            assert!(StakingParams::decode(&buf).is_err(), "{bad:?}");
+        }
+        let mut buf = Vec::new();
+        StakingParams::MAINLINE.encode(&mut buf);
+        assert_eq!(
+            StakingParams::decode(&buf).unwrap().0,
+            StakingParams::MAINLINE
+        );
     }
 }

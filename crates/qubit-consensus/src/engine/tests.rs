@@ -2241,3 +2241,72 @@ fn a_validator_with_no_voting_power_cannot_move_anyone() {
     assert_eq!(engine.note_validator_ahead(2, 9), None);
     assert_eq!(engine.note_validator_ahead(3, 9), Some(9));
 }
+
+/// Four validators run straight through the switch to the open validator set:
+/// version 1 up to height 3, the handover in block 3, version 2 from block 4,
+/// with the epoch boundaries at 5 and 10 recomputing the set along the way.
+#[test]
+fn a_network_runs_straight_through_the_switch_to_the_open_validator_set() {
+    use qubit_core::protocol::ProtocolSchedule;
+    use qubit_core::{genesis_block, StakingParams};
+
+    let (state, _) = dev_genesis();
+    let state = state
+        .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 1), (4, 2)]).unwrap())
+        .with_staking_params(StakingParams {
+            epoch_blocks: 5,
+            ..StakingParams::MAINLINE
+        });
+    let genesis = genesis_block(&state);
+    let mut engines: Vec<_> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+
+    // Money moves in the staking era too.
+    let sender = dev_keypair(0);
+    let recipient = Address::from_public_key(&dev_keypair(1).public.0);
+    let body = Transaction::transfer(sender.public.0, recipient, 100, 0);
+    let signed = SignedTransaction {
+        signature: sender
+            .sign(&body.signing_bytes(&qubit_core::dev_chain_id()))
+            .0,
+        tx: body,
+    };
+    for e in engines.iter_mut() {
+        e.submit_transaction(signed.clone()).unwrap();
+    }
+
+    consensus_until(
+        &mut engines,
+        true,
+        6000,
+        &mut |engines: &[ConsensusEngine]| engines.iter().all(|e| e.finalized_height() >= 14),
+    );
+
+    for (i, e) in engines.iter().enumerate() {
+        assert!(e.finalized_height() >= 14, "validator {i} stalled");
+        assert_eq!(e.state().protocol_version_at(14), 2);
+        assert_eq!(e.state().registry().len(), 4);
+        assert!(e
+            .state()
+            .active_set_at(14)
+            .is_some_and(|s| s.members.len() == 4));
+        assert!(
+            e.state()
+                .registry()
+                .iter()
+                .all(|(_, entry)| entry.bonded > 0 && !entry.banned),
+            "nobody was punished on the way through"
+        );
+        assert_eq!(
+            e.state().account(&recipient).map(|a| a.balance),
+            Some(DEV_GENESIS_BALANCE + 100)
+        );
+    }
+    // Everyone reached the same registry and sets.
+    let first = &engines[0];
+    for e in &engines[1..] {
+        assert_eq!(e.state().registry(), first.state().registry());
+        assert_eq!(e.state().active_sets(), first.state().active_sets());
+    }
+}

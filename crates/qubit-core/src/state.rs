@@ -27,6 +27,8 @@ pub use epoch::ACTIVE_SET_HISTORY;
 pub use snapshot::StateSnapshot;
 
 #[cfg(test)]
+mod activation_tests;
+#[cfg(test)]
 mod epoch_tests;
 #[cfg(test)]
 mod slashing_tests;
@@ -173,15 +175,22 @@ impl StateMachine {
     /// Every coin in existence: account balances, the genesis validators'
     /// bonds, and everything locked in the registry. `None` if the sum does
     /// not fit, which a valid state never produces.
+    ///
+    /// Once the open set has started, the genesis bonds live in the registry.
+    /// The old list is kept as a record, because the last block before the
+    /// switch is still certified against it, but it is no longer counted.
     pub fn total_supply(&self) -> Option<Amount> {
         let accounts = self
             .accounts
             .values()
             .try_fold(0 as Amount, |acc, a| acc.checked_add(a.balance))?;
-        let bonds = self
-            .validator_bonds
-            .iter()
-            .try_fold(accounts, |acc, b| acc.checked_add(*b))?;
+        let bonds = if self.active_sets.is_empty() {
+            self.validator_bonds
+                .iter()
+                .try_fold(accounts, |acc, b| acc.checked_add(*b))?
+        } else {
+            accounts
+        };
         bonds.checked_add(self.registry.total_locked()?)
     }
 
@@ -800,10 +809,29 @@ impl StateMachine {
         Ok(())
     }
 
+    /// The staking work the genesis block does: nothing, unless the schedule
+    /// starts staking at height 1, when it hands the fixed validators over.
+    /// Errors are left for applying the block to report.
+    pub fn settle_genesis(&mut self) {
+        let _ = self.settle_staking(0, self.protocol.version_at(0));
+    }
+
     /// The staking work that ends a block: pay out matured withdrawals, and at
-    /// an epoch boundary choose the next active set. Does nothing under a
-    /// protocol version that predates staking.
+    /// an epoch boundary choose the next active set. Under a protocol version
+    /// that predates staking it does nothing, except in the last block before
+    /// staking starts, where it converts the fixed validators (see
+    /// `activate_staking`).
     fn settle_staking(&mut self, height: u64, protocol_version: u32) -> Result<(), CoreError> {
+        // The block before staking starts hands the fixed validators over, so
+        // the first staking block already has a set to run it.
+        // (A network that starts on staking has no block before its first, so
+        // its genesis block does the handover itself.)
+        if (protocol_version < STAKING_VERSION || height == 0)
+            && self.active_sets.is_empty()
+            && self.protocol.version_at(height + 1) >= STAKING_VERSION
+        {
+            self.activate_staking(height + 1)?;
+        }
         if protocol_version < STAKING_VERSION {
             return Ok(());
         }
@@ -830,7 +858,7 @@ impl StateMachine {
     }
 
     /// A commitment to everything that decides how future blocks execute:
-    /// chain identity, the protocol schedule, the validator keys, each bond
+    /// chain identity, the protocol schedule, the staking numbers, the validator keys, each bond
     /// and absence counter, the validator registry and active sets, the evidence already applied, and every account.
     /// Anything left out could differ between two nodes without their roots
     /// showing it. Each section is length-prefixed so one cannot be read as
@@ -838,7 +866,7 @@ impl StateMachine {
     /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"qubit-state-root/v3");
+        buf.extend_from_slice(b"qubit-state-root/v4");
         self.chain_id.encode(&mut buf);
 
         let activations = self.protocol.activations();
@@ -847,6 +875,8 @@ impl StateMachine {
             height.encode(&mut buf);
             version.encode(&mut buf);
         }
+
+        self.staking.encode(&mut buf);
 
         self.validator_set.encode(&mut buf);
         (self.validator_count() as u32).encode(&mut buf);
@@ -1019,6 +1049,7 @@ impl StateMachine {
             consecutive_absent_blocks: self.consecutive_absent_blocks.clone(),
             registry: self.registry.clone(),
             active_sets: self.active_sets.clone(),
+            staking: self.staking,
         }
     }
 
@@ -1029,6 +1060,7 @@ impl StateMachine {
         validator_set: ValidatorSetKeys,
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
+        snapshot.staking.validate()?;
         let count = validator_set.len();
         if snapshot.validator_bonds.len() != count
             || snapshot.consecutive_absent_blocks.len() != count
@@ -1058,7 +1090,7 @@ impl StateMachine {
             consecutive_absent_blocks: snapshot.consecutive_absent_blocks,
             registry: snapshot.registry,
             active_sets: snapshot.active_sets,
-            staking: StakingParams::default(),
+            staking: snapshot.staking,
         })
     }
 }

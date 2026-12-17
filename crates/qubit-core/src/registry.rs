@@ -75,6 +75,73 @@ impl StakingParams {
     }
 }
 
+impl Encode for StakingParams {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.unbonding_blocks.encode(out);
+        self.min_bond_divisor.encode(out);
+        self.epoch_blocks.encode(out);
+        (self.max_active as u32).encode(out);
+        (self.cap_min_validators as u32).encode(out);
+        self.cap_bps.encode(out);
+        self.equivocation_slash_bps.encode(out);
+        self.downtime_slash_bps.encode(out);
+    }
+}
+
+impl Decode for StakingParams {
+    /// Refuses numbers the rules cannot run on: a zero epoch would divide by
+    /// zero at every block, shares above 100% would underflow a stake.
+    fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        let (unbonding_blocks, mut off) = u64::decode(buf)?;
+        let (min_bond_divisor, n) = Amount::decode(&buf[off..])?;
+        off += n;
+        let (epoch_blocks, n) = u64::decode(&buf[off..])?;
+        off += n;
+        let (max_active, n) = u32::decode(&buf[off..])?;
+        off += n;
+        let (cap_min_validators, n) = u32::decode(&buf[off..])?;
+        off += n;
+        let (cap_bps, n) = u64::decode(&buf[off..])?;
+        off += n;
+        let (equivocation_slash_bps, n) = u64::decode(&buf[off..])?;
+        off += n;
+        let (downtime_slash_bps, n) = u64::decode(&buf[off..])?;
+        off += n;
+        let params = StakingParams {
+            unbonding_blocks,
+            min_bond_divisor,
+            epoch_blocks,
+            max_active: max_active as usize,
+            cap_min_validators: cap_min_validators as usize,
+            cap_bps,
+            equivocation_slash_bps,
+            downtime_slash_bps,
+        };
+        params.validate()?;
+        Ok((params, off))
+    }
+}
+
+impl StakingParams {
+    /// Whether the rules can run on these numbers at all.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        let ok = self.unbonding_blocks >= 1
+            && self.min_bond_divisor >= 1
+            && self.epoch_blocks >= 1
+            && self.max_active >= 1
+            && self.max_active <= crate::validator::MAX_VALIDATORS
+            && self.cap_min_validators >= 1
+            && (1..=10_000).contains(&self.cap_bps)
+            && self.equivocation_slash_bps <= 10_000
+            && self.downtime_slash_bps <= 10_000;
+        if ok {
+            Ok(())
+        } else {
+            Err(CoreError::InvalidEncoding)
+        }
+    }
+}
+
 impl Default for StakingParams {
     fn default() -> Self {
         Self::MAINLINE
