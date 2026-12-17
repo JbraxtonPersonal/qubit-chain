@@ -11,11 +11,22 @@ pub const KEM_SHARED_LEN: usize = 32;
 
 pub type KemSharedSecret = [u8; KEM_SHARED_LEN];
 
+/// The bytes are not a valid ML-KEM-768 encapsulation key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KemKeyError;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KemPublicKey(pub [u8; KEM_PUBKEY_LEN]);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct KemSecretKey([u8; KEM_SEED_LEN]);
+
+/// A secret must never reach a log or an error report through `{:?}`.
+impl std::fmt::Debug for KemSecretKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KemSecretKey(<redacted>)")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KemCiphertext(pub [u8; KEM_CT_LEN]);
@@ -60,17 +71,37 @@ impl KemKeypair {
 
 impl KemPublicKey {
     pub fn encapsulate(&self) -> (KemCiphertext, KemSharedSecret) {
+        self.try_encapsulate().expect("valid public key")
+    }
+
+    /// For keys that came from the network: a malformed key is an error, not a
+    /// panic that a peer could trigger on demand.
+    pub fn try_encapsulate(&self) -> Result<(KemCiphertext, KemSharedSecret), KemKeyError> {
         let key: Array<u8, _> = self.0.into();
-        let ek = EncapsulationKey768::new(&key).expect("valid public key");
+        let ek = EncapsulationKey768::new(&key).map_err(|_| KemKeyError)?;
         let (ct, shared) = ek.encapsulate();
         let ct_bytes: [u8; KEM_CT_LEN] = ct.into();
-        (KemCiphertext(ct_bytes), shared.into())
+        Ok((KemCiphertext(ct_bytes), shared.into()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_seed() {
+        let kp = KemKeypair::from_seed([0xAB; KEM_SEED_LEN]);
+        let shown = format!("{kp:?}");
+        assert!(shown.contains("redacted"));
+    }
+
+    #[test]
+    fn malformed_public_key_is_an_error_not_a_panic() {
+        // All 0xFF coefficients are out of range for an ML-KEM key.
+        let bad = KemPublicKey([0xFF; KEM_PUBKEY_LEN]);
+        assert!(bad.try_encapsulate().is_err());
+    }
 
     #[test]
     fn kem_roundtrip() {

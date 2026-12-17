@@ -10,8 +10,15 @@ pub const DSA_SEED_LEN: usize = 32;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DsaPublicKey(pub [u8; DSA_PUBKEY_LEN]);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DsaSecretKey([u8; DSA_SEED_LEN]);
+
+/// A secret must never reach a log or an error report through `{:?}`.
+impl std::fmt::Debug for DsaSecretKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DsaSecretKey(<redacted>)")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DsaSignature(pub [u8; DSA_SIG_LEN]);
@@ -74,6 +81,15 @@ impl DsaPublicKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_seed() {
+        let kp = DsaKeypair::from_seed([0xAB; DSA_SEED_LEN]);
+        let shown = format!("{kp:?}");
+        assert!(shown.contains("redacted"));
+        // A raw seed would print as a run of 0xAB (171) bytes.
+        assert!(!shown.contains("171, 171, 171, 171"), "seed bytes printed");
+    }
 
     #[test]
     fn sign_and_verify_roundtrip() {

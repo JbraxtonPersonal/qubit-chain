@@ -185,7 +185,9 @@ fn dialer_init(
     let kem_start = 1 + DSA_PUBKEY_LEN;
     let mut kem_bytes = [0u8; KEM_PUBKEY_LEN];
     kem_bytes.copy_from_slice(&offer[kem_start..kem_start + KEM_PUBKEY_LEN]);
-    let (ct, shared) = KemPublicKey(kem_bytes).encapsulate();
+    let (ct, shared) = KemPublicKey(kem_bytes)
+        .try_encapsulate()
+        .map_err(|_| err("peer sent an invalid KEM key"))?;
 
     let transcript = transcript_hash(&state.hello, offer);
     let dialer_sig = local.sign(&init_signing_bytes(&transcript, &ct));
