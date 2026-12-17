@@ -46,7 +46,7 @@ The split only helps if the Foundation is independent in practice. It needs seve
 
 ## Open source and later upgrades
 
-The code is released under Apache-2.0 or MIT when the public testnet opens. Anyone can copy it, but not the network, the validators or the name.
+The code is released under the Business Source License 1.1 when the public testnet opens. The source is public and anyone can read, audit, modify and run it, including running nodes and validators on the Qubit network. The one thing the license does not allow is launching a competing network from the code. Four years after each version is published, that version converts automatically to Apache-2.0. The network, the validators and the name are not part of the license either way.
 
 Adding QBG, USDQ or the private coin later takes a network upgrade, and outside validators decide whether to install it. Version 1 therefore needs a protocol version number and a block height at which new rules switch on.
 

@@ -86,3 +86,11 @@ Info docs and engineering writeups live under [`docs/`](docs/). Root `README.md`
 | [`docs/QBT_GOVERNANCE_DESIGN_DOC.md`](docs/QBT_GOVERNANCE_DESIGN_DOC.md) | QBT governance scope — not yet built |
 | [`docs/slashing-evidence.md`](docs/slashing-evidence.md) | Phase 1 slashing evidence model (test/engineering writeup) |
 | [`docs/oom-finalized-chain.md`](docs/oom-finalized-chain.md) | Full-chain RAM OOM writeup (test/engineering writeup) |
+
+## License
+
+Business Source License 1.1 (see `LICENSE`). The source is public: you can read,
+audit, modify and run it, and run nodes and validators on the Qubit network.
+You may not use it to launch a competing network. Each version converts to
+Apache License 2.0 four years after it is published. This is source-available,
+not OSI open source, until that date.

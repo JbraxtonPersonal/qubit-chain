@@ -12,8 +12,8 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "Apache-2.0 OR MIT"
-repository = "https://github.com/Qubit/qubit-chain"
+license = "BUSL-1.1"
+repository = "https://github.com/JbraxtonPersonal/qubit-chain"
 
 [workspace.dependencies]
 ml-dsa = { version = "0.1", features = ["getrandom"] }
