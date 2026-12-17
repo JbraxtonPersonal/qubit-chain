@@ -14,6 +14,9 @@ pub enum CoreError {
         need: u64,
     },
     BufferTooShort,
+    /// An amount or counter would pass its maximum. Release builds wrap on
+    /// overflow, which would silently create or destroy coins, so it is an error.
+    Overflow,
     InvalidEvidence(String),
     InvalidStateRoot {
         expected: [u8; 32],

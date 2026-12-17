@@ -142,7 +142,9 @@ fn apply_verified_block(
     // Persist caught-up blocks atomically (same two-phase commit as live
     // finalization); they are NOT re-gossiped, so drop Finalized events and
     // keep only the round events for the caller to dispatch.
-    crate::persistence::persist_finalized_events(store, &block_events);
+    if let Err(e) = crate::persistence::persist_finalized_events(store, &block_events) {
+        crate::persistence::halt_after_storage_failure(&e);
+    }
     events.extend(
         block_events
             .into_iter()

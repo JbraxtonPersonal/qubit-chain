@@ -36,6 +36,10 @@ fn derive_chain_id(validator_set: &ValidatorSetKeys) -> [u8; 32] {
     hash256(&buf)
 }
 
+fn recipient_of(signed: &SignedTransaction) -> Address {
+    signed.tx.recipient
+}
+
 /// Applies validated transactions and deterministic slashing rules to state.
 #[derive(Clone, Debug)]
 pub struct StateMachine {
@@ -118,14 +122,24 @@ impl StateMachine {
         Ok(sim.state_root())
     }
 
+    /// Apply a finalized block, or change nothing.
+    ///
+    /// The block is applied to a copy and the copy replaces the live state only
+    /// once every check has passed, including the state root. Applying in
+    /// place left earlier transfers and slashes behind whenever a later step,
+    /// or the final root comparison, failed, so a rejected block could still
+    /// change balances and make this node disagree with every other node.
     pub fn apply_block(&mut self, block: &Block) -> Result<(), CoreError> {
-        self.apply_block_contents(block, true)?;
-        if block.header.state_root != self.state_root() {
+        let mut staged = self.clone();
+        staged.apply_block_contents(block, true)?;
+        let got = staged.state_root();
+        if block.header.state_root != got {
             return Err(CoreError::InvalidStateRoot {
                 expected: block.header.state_root,
-                got: self.state_root(),
+                got,
             });
         }
+        *self = staged;
         Ok(())
     }
 
@@ -426,6 +440,21 @@ impl StateMachine {
             });
         }
 
+        // Refuse here, not only at apply time, so an unusable transaction never
+        // reaches the mempool or a proposal.
+        if sender_acct.nonce.checked_add(1).is_none() {
+            return Err(CoreError::Overflow);
+        }
+        if recipient_of(signed) != sender {
+            let held = self
+                .accounts
+                .get(&signed.tx.recipient)
+                .map_or(0, |a| a.balance);
+            if held.checked_add(signed.tx.value).is_none() {
+                return Err(CoreError::Overflow);
+            }
+        }
+
         Ok(())
     }
 
@@ -437,13 +466,24 @@ impl StateMachine {
         let value = signed.tx.value;
 
         let sender_acct = self.accounts.get_mut(&sender).expect("validated");
-        sender_acct.balance -= value;
-        sender_acct.nonce += 1;
+        let new_balance = sender_acct
+            .balance
+            .checked_sub(value)
+            .ok_or(CoreError::Overflow)?;
+        let new_nonce = sender_acct
+            .nonce
+            .checked_add(1)
+            .ok_or(CoreError::Overflow)?;
+        sender_acct.balance = new_balance;
+        sender_acct.nonce = new_nonce;
 
-        self.accounts
-            .entry(recipient)
-            .or_insert_with(Account::default)
-            .balance += value;
+        // For a transfer to oneself the sender's balance was already reduced
+        // above, so the credit lands on top of that and the total is unchanged.
+        let recipient_acct = self.accounts.entry(recipient).or_default();
+        recipient_acct.balance = recipient_acct
+            .balance
+            .checked_add(value)
+            .ok_or(CoreError::Overflow)?;
 
         Ok(())
     }
@@ -693,6 +733,102 @@ mod tests {
         block.commit_participants = mask;
         block.commit_precommits = certificate;
         block
+    }
+
+    /// A block that carries a valid transfer but claims the wrong state root.
+    fn block_with_transfer_and_bad_root(sm: &StateMachine, prev: &Block) -> Block {
+        let sender = dev_keypair(0);
+        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
+        let tx = signed_transfer(&sender, recipient, 500, 0);
+        let mut block = block_with_cert(sm, prev, &[0, 1, 2, 3]);
+        block.transactions = vec![tx];
+        block.header.state_root = [9u8; 32];
+        // The certificate signs the block hash, so it has to be redone.
+        let (mask, certificate) = commit_cert(&block, &[0, 1, 2, 3]);
+        block.commit_participants = mask;
+        block.commit_precommits = certificate;
+        block
+    }
+
+    #[test]
+    fn a_transfer_that_would_overflow_the_recipient_is_refused() {
+        let (mut sm, _) = dev_genesis();
+        let sender = dev_keypair(0);
+        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
+        sm.insert_account(recipient, Account::new(u64::MAX));
+        let tx = signed_transfer(&sender, recipient, 1, 0);
+        assert_eq!(sm.validate_transaction(&tx), Err(CoreError::Overflow));
+        let before = sm.state_root();
+        assert_eq!(sm.apply_transaction(&tx), Err(CoreError::Overflow));
+        assert_eq!(sm.state_root(), before);
+    }
+
+    #[test]
+    fn an_account_at_the_last_nonce_cannot_send_again() {
+        let (mut sm, _) = dev_genesis();
+        let sender = dev_keypair(0);
+        let sender_addr = Address::from_public_key(&sender.public.0);
+        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
+        let mut acct = Account::new(10);
+        acct.nonce = u64::MAX;
+        sm.insert_account(sender_addr, acct);
+        let tx = signed_transfer(&sender, recipient, 1, u64::MAX);
+        assert_eq!(sm.validate_transaction(&tx), Err(CoreError::Overflow));
+    }
+
+    #[test]
+    fn a_transfer_to_oneself_keeps_the_balance() {
+        let (mut sm, _) = dev_genesis();
+        let sender = dev_keypair(0);
+        let me = Address::from_public_key(&sender.public.0);
+        let before = sm.account(&me).unwrap().balance;
+        let tx = signed_transfer(&sender, me, 500, 0);
+        assert!(sm.apply_transaction(&tx).is_ok());
+        assert_eq!(sm.account(&me).unwrap().balance, before);
+        assert_eq!(sm.account(&me).unwrap().nonce, 1);
+    }
+
+    #[test]
+    fn a_rejected_block_leaves_the_state_exactly_as_it_was() {
+        let (mut sm, genesis) = dev_genesis();
+        let before_root = sm.state_root();
+        let sender = Address::from_public_key(&dev_keypair(0).public.0);
+        let balance_before = sm.account(&sender).unwrap().balance;
+        let block = block_with_transfer_and_bad_root(&sm, &genesis);
+
+        assert!(matches!(
+            sm.apply_block(&block),
+            Err(CoreError::InvalidStateRoot { .. })
+        ));
+        assert_eq!(
+            sm.state_root(),
+            before_root,
+            "a failed block changed the state"
+        );
+        assert_eq!(sm.account(&sender).unwrap().balance, balance_before);
+        assert_eq!(sm.account(&sender).unwrap().nonce, 0);
+    }
+
+    #[test]
+    fn a_block_with_a_failing_second_transaction_changes_nothing() {
+        let (mut sm, genesis) = dev_genesis();
+        let before_root = sm.state_root();
+        let sender = dev_keypair(0);
+        let recipient = Address::from_public_key(&dev_keypair(1).public.0);
+        let good = signed_transfer(&sender, recipient, 500, 0);
+        let replayed = signed_transfer(&sender, recipient, 500, 0); // nonce 0 again
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        block.transactions = vec![good, replayed];
+        let (mask, certificate) = commit_cert(&block, &[0, 1, 2, 3]);
+        block.commit_participants = mask;
+        block.commit_precommits = certificate;
+
+        assert!(sm.apply_block(&block).is_err());
+        assert_eq!(
+            sm.state_root(),
+            before_root,
+            "the first transfer leaked through"
+        );
     }
 
     #[test]

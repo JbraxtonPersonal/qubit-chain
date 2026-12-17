@@ -130,8 +130,19 @@ fn handle_client(
             }
         }
         RpcRequest::GetStatus => {
-            let engine = consensus.lock().unwrap();
-            let (finalized_height, state_root) = engine.status();
+            let (finalized_height, state_root) = consensus.lock().unwrap().status();
+            // Report what is on disk, not what is only in memory: a peer that
+            // trusts this height will ask for blocks up to it, and a crash
+            // right now would roll this node back to what is stored.
+            let (finalized_height, state_root) = match store.durable_height() {
+                Ok(Some(durable)) if durable < finalized_height => {
+                    match store.load_block(durable) {
+                        Ok(Some(block)) => (durable, block.header.state_root),
+                        _ => (finalized_height, state_root),
+                    }
+                }
+                _ => (finalized_height, state_root),
+            };
             RpcResponse::Status {
                 finalized_height,
                 state_root,

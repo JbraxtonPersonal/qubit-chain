@@ -58,6 +58,10 @@ pub enum StorageError {
     /// Snapshot references a block height whose body is missing (torn write
     /// that should be impossible given the atomic commit — treated as fatal).
     InconsistentStore(String),
+    /// A write would contradict something already durably recorded: a different
+    /// vote for a slot already signed, or a different block at a finalized
+    /// height. Refused outright, never overwritten.
+    Conflict(String),
 }
 
 impl std::fmt::Display for StorageError {
@@ -66,6 +70,7 @@ impl std::fmt::Display for StorageError {
             StorageError::Db(e) => write!(f, "storage db error: {e}"),
             StorageError::Decode(e) => write!(f, "storage decode error: {e:?}"),
             StorageError::InconsistentStore(e) => write!(f, "inconsistent store: {e}"),
+            StorageError::Conflict(e) => write!(f, "conflicting write refused: {e}"),
         }
     }
 }
@@ -120,6 +125,15 @@ impl ChainStore {
         let mut snapshot_bytes = Vec::new();
         snapshot.encode(&mut snapshot_bytes);
 
+        if snapshot.finalized_height != block.header.height
+            || snapshot.last_finalized_hash != block.hash()
+        {
+            return Err(StorageError::InconsistentStore(format!(
+                "snapshot (height {}) does not describe block {}",
+                snapshot.finalized_height, block.header.height
+            )));
+        }
+
         let mut write = self.db.begin_write().map_err(db_err!("begin write txn"))?;
         // Two-phase commit: checksummed slots, most-recent-valid wins on reopen.
         write.set_two_phase_commit(true);
@@ -127,6 +141,52 @@ impl ChainStore {
             let mut blocks = write
                 .open_table(BLOCKS_TABLE)
                 .map_err(db_err!("open blocks table"))?;
+
+            // The chain on disk only ever grows by one block that extends the
+            // last one. A replay of a block already stored is a harmless no-op;
+            // anything else that disagrees with what is stored is refused
+            // rather than overwritten.
+            let stored_head = {
+                let meta = write
+                    .open_table(META_TABLE)
+                    .map_err(db_err!("open meta table"))?;
+                let head = match meta.get(SNAPSHOT_KEY).map_err(db_err!("get snapshot"))? {
+                    Some(v) => {
+                        Some(ChainSnapshot::decode(v.value()).map_err(StorageError::Decode)?)
+                    }
+                    None => None,
+                };
+                head
+            };
+            if let Some(head) = stored_head {
+                let height = block.header.height;
+                if height <= head.finalized_height {
+                    let same = match blocks.get(height).map_err(db_err!("get block"))? {
+                        Some(v) => Block::decode(v.value())
+                            .map(|(old, _)| old.hash() == block.hash())
+                            .unwrap_or(false),
+                        None => false,
+                    };
+                    if same {
+                        return Ok(());
+                    }
+                    return Err(StorageError::Conflict(format!(
+                        "block at height {height} differs from the finalized one"
+                    )));
+                }
+                if height != head.finalized_height + 1 {
+                    return Err(StorageError::InconsistentStore(format!(
+                        "block {height} would leave a gap after height {}",
+                        head.finalized_height
+                    )));
+                }
+                if block.header.prev_hash != head.last_finalized_hash {
+                    return Err(StorageError::Conflict(format!(
+                        "block {height} does not extend the stored chain"
+                    )));
+                }
+            }
+
             blocks
                 .insert(block.header.height, block_bytes.as_slice())
                 .map_err(db_err!("insert block"))?;
@@ -166,8 +226,20 @@ impl ChainStore {
             let mut journal = write
                 .open_table(VOTE_JOURNAL_TABLE)
                 .map_err(db_err!("open vote journal table"))?;
+            // One vote per slot, ever. The engine keeps the same rule in memory;
+            // enforcing it here too means a bug above this layer cannot make a
+            // validator sign two different votes for one slot.
+            let key = record.slot.to_key();
+            if let Some(existing) = journal.get(key).map_err(db_err!("read vote record"))? {
+                if existing.value() == record.block_hash.as_slice() {
+                    return Ok(());
+                }
+                return Err(StorageError::Conflict(
+                    "a different vote is already recorded for this slot".into(),
+                ));
+            }
             journal
-                .insert(record.slot.to_key(), record.block_hash.as_slice())
+                .insert(key, record.block_hash.as_slice())
                 .map_err(db_err!("insert vote record"))?;
         }
         write.commit().map_err(db_err!("commit vote record"))?;
@@ -275,6 +347,21 @@ impl ChainStore {
             )),
             None => Ok(None),
         }
+    }
+
+    /// Height of the newest block that is safely on disk, if any.
+    ///
+    /// The engine can be a block ahead of this while that block is being
+    /// written. Anything that tells other nodes how far this one has got should
+    /// report this height, since it is the one that can actually be served and
+    /// that survives a crash.
+    pub fn durable_height(&self) -> Result<Option<u64>, StorageError> {
+        let read = self.db.begin_read().map_err(db_err!("begin read txn"))?;
+        let blocks = read
+            .open_table(BLOCKS_TABLE)
+            .map_err(db_err!("open blocks table"))?;
+        let last = blocks.last().map_err(db_err!("read newest block"))?;
+        Ok(last.map(|(height, _)| height.value()))
     }
 
     /// Load a single finalized block by height.
@@ -456,12 +543,81 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let store = ChainStore::open(tmp.path()).unwrap();
         let (genesis, mut snap) = genesis_snapshot();
-        // Claim height 5 but only genesis is stored.
+        // Claim height 5 but only genesis is stored. The store refuses to write
+        // such a pair, so corrupt it behind the API's back.
         snap.finalized_height = 5;
-        store.commit_block(&genesis, &snap).unwrap();
+        store
+            .commit_genesis(
+                &genesis,
+                &snap,
+                &qubit_core::ValidatorSetKeys::dev_derived(),
+            )
+            .unwrap();
         match store.load_chain(5) {
             Err(StorageError::InconsistentStore(_)) => {}
             other => panic!("expected InconsistentStore, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_second_different_vote_for_a_slot_is_refused() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open(tmp.path()).unwrap();
+        let first = vote(3, 0, qubit_core::VoteType::Precommit, 1);
+        let different = vote(3, 0, qubit_core::VoteType::Precommit, 2);
+        store.record_vote(&first).unwrap();
+        // Same vote again is fine (idempotent); a different one is not.
+        store.record_vote(&first).unwrap();
+        assert!(matches!(
+            store.record_vote(&different),
+            Err(StorageError::Conflict(_))
+        ));
+        assert_eq!(store.load_vote_records(0).unwrap(), vec![first]);
+    }
+
+    #[test]
+    fn a_block_that_leaves_a_gap_or_disagrees_with_the_snapshot_is_refused() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open(tmp.path()).unwrap();
+        let (genesis, snap) = genesis_snapshot();
+        store.commit_block(&genesis, &snap).unwrap();
+
+        // Snapshot says height 0 but the block is height 2.
+        let mut skipped = genesis.clone();
+        skipped.header.height = 2;
+        assert!(matches!(
+            store.commit_block(&skipped, &snap),
+            Err(StorageError::InconsistentStore(_))
+        ));
+        assert_eq!(store.load_snapshot().unwrap().unwrap(), snap);
+    }
+
+    #[test]
+    fn replaying_the_stored_block_changes_nothing_and_a_different_one_is_refused() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open(tmp.path()).unwrap();
+        let (genesis, snap) = genesis_snapshot();
+        store.commit_block(&genesis, &snap).unwrap();
+        store.commit_block(&genesis, &snap).unwrap();
+
+        let mut other = genesis.clone();
+        other.header.timestamp += 1;
+        let mut other_snap = snap.clone();
+        other_snap.last_finalized_hash = other.hash();
+        assert!(matches!(
+            store.commit_block(&other, &other_snap),
+            Err(StorageError::Conflict(_))
+        ));
+        assert_eq!(store.load_block(0).unwrap().unwrap(), genesis);
+    }
+
+    #[test]
+    fn durable_height_follows_what_was_committed() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open(tmp.path()).unwrap();
+        assert_eq!(store.durable_height().unwrap(), None);
+        let (genesis, snap) = genesis_snapshot();
+        store.commit_block(&genesis, &snap).unwrap();
+        assert_eq!(store.durable_height().unwrap(), Some(0));
     }
 }

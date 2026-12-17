@@ -30,3 +30,9 @@ qubit-core = { path = "crates/qubit-core" }
 qubit-storage = { path = "crates/qubit-storage" }
 qubit-consensus = { path = "crates/qubit-consensus" }
 qubit-network = { path = "crates/qubit-network" }
+
+# Release builds wrap on integer overflow unless told otherwise. Money and
+# counters use checked arithmetic; this makes any that slips through a panic
+# (and therefore a halt) instead of silently wrong state.
+[profile.release]
+overflow-checks = true

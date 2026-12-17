@@ -367,7 +367,9 @@ pub fn dispatch_events(
             } => {
                 // Persist before broadcasting: durability of our own finalized
                 // head should not depend on peers receiving the gossip.
-                persist_finalized(store, &block, &snapshot);
+                if let Err(e) = persist_finalized(store, &block, &snapshot) {
+                    crate::persistence::halt_after_storage_failure(&e);
+                }
                 tracing::info!(
                     height,
                     hash = %hex4(&block.hash()),
