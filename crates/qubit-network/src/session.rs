@@ -25,25 +25,38 @@ pub struct EncryptedSession {
 
 impl EncryptedSession {
     pub fn encrypt_frame(&mut self, plaintext: &[u8]) -> Vec<u8> {
-        let body = self.cipher.encrypt(plaintext);
-        let mut frame = Vec::with_capacity(4 + 1 + body.len());
-        let len = (1 + body.len()) as u32;
-        frame.extend_from_slice(&len.to_le_bytes());
-        frame.push(WIRE_ENCRYPTED);
-        frame.extend_from_slice(&body);
-        frame
+        encrypt_frame_with(&mut self.cipher, plaintext)
     }
 
     pub fn decrypt_payload(&mut self, wire_body: &[u8]) -> Result<Vec<u8>, TransportError> {
-        if wire_body.first() != Some(&WIRE_ENCRYPTED) {
-            return Err(TransportError::Handshake(
-                "expected encrypted frame, refusing plaintext".into(),
-            ));
-        }
-        self.cipher
-            .decrypt(&wire_body[1..])
-            .map_err(|e| TransportError::Crypto(format!("{e:?}")))
+        decrypt_payload_with(&mut self.cipher, wire_body)
     }
+}
+
+/// Wire framing for an encrypted message. Shared by every handshake version so
+/// both produce byte-identical frames and a plaintext frame is refused the same way.
+pub(crate) fn encrypt_frame_with(cipher: &mut SessionCipher, plaintext: &[u8]) -> Vec<u8> {
+    let body = cipher.encrypt(plaintext);
+    let mut frame = Vec::with_capacity(4 + 1 + body.len());
+    let len = (1 + body.len()) as u32;
+    frame.extend_from_slice(&len.to_le_bytes());
+    frame.push(WIRE_ENCRYPTED);
+    frame.extend_from_slice(&body);
+    frame
+}
+
+pub(crate) fn decrypt_payload_with(
+    cipher: &mut SessionCipher,
+    wire_body: &[u8],
+) -> Result<Vec<u8>, TransportError> {
+    if wire_body.first() != Some(&WIRE_ENCRYPTED) {
+        return Err(TransportError::Handshake(
+            "expected encrypted frame, refusing plaintext".into(),
+        ));
+    }
+    cipher
+        .decrypt(&wire_body[1..])
+        .map_err(|e| TransportError::Crypto(format!("{e:?}")))
 }
 
 /// Outbound dialer: encapsulate to peer KEM pk, sign init, verify ack.
@@ -196,7 +209,7 @@ fn ack_transcript(init: &[u8], sender_id: u8) -> Vec<u8> {
     t
 }
 
-fn write_handshake_frame(stream: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
+pub(crate) fn write_handshake_frame(stream: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
     let len = (1 + payload.len()) as u32;
     let mut frame = Vec::with_capacity(4 + 1 + payload.len());
     frame.extend_from_slice(&len.to_le_bytes());
@@ -206,7 +219,7 @@ fn write_handshake_frame(stream: &mut TcpStream, payload: &[u8]) -> io::Result<(
     stream.flush()
 }
 
-fn read_handshake_frame(stream: &mut TcpStream) -> Result<Vec<u8>, TransportError> {
+pub(crate) fn read_handshake_frame(stream: &mut TcpStream) -> Result<Vec<u8>, TransportError> {
     let mut len_buf = [0u8; 4];
     read_exact(stream, &mut len_buf)?;
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -225,10 +238,20 @@ fn read_handshake_frame(stream: &mut TcpStream) -> Result<Vec<u8>, TransportErro
     Ok(body[1..].to_vec())
 }
 
-fn read_exact(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
+pub(crate) fn read_exact(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
     let mut off = 0;
     while off < buf.len() {
-        off += stream.read(&mut buf[off..])?;
+        let n = stream.read(&mut buf[off..])?;
+        // A read of 0 bytes means the peer closed the connection. Without this
+        // check the loop spins forever on a dropped handshake, which on an open
+        // network lets any peer pin a CPU core by connecting and hanging up.
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed mid-read",
+            ));
+        }
+        off += n;
     }
     Ok(())
 }

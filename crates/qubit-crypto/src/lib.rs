@@ -8,6 +8,7 @@ pub mod aead;
 pub mod dsa;
 pub mod hash;
 pub mod kem;
+pub mod rng;
 
 pub use aead::{AeadError, SessionCipher, KEY_ROTATE_INTERVAL, SESSION_NONCE_LEN};
 
@@ -19,3 +20,4 @@ pub use kem::{
     KemCiphertext, KemKeypair, KemPublicKey, KemSecretKey, KemSharedSecret, KEM_CT_LEN,
     KEM_PUBKEY_LEN, KEM_SEED_LEN,
 };
+pub use rng::random_bytes;
