@@ -12,6 +12,7 @@ use std::thread;
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent, ConsensusStep};
 use qubit_core::codec::Decode;
 use qubit_core::transaction::SignedTransaction;
+use qubit_core::{Amount, ValidatorStatus};
 use qubit_storage::ChainStore;
 
 use crate::observe::registry::HealthRegistry;
@@ -209,6 +210,46 @@ fn handle_client(
             let bonded = engine.state().validator_bonded_stake(id).unwrap_or(0);
             let active = engine.state().validator_active(id).unwrap_or(false);
             RpcResponse::ValidatorBond { bonded, active }
+        }
+        RpcRequest::GetChainInfo => {
+            let engine = consensus.lock().unwrap();
+            let state = engine.state();
+            match state.min_bond() {
+                Ok(min_bond) => RpcResponse::ChainInfo {
+                    chain_id: *state.chain_id(),
+                    protocol_version: state.protocol_version_at(engine.finalized_height() + 1),
+                    min_bond,
+                },
+                Err(e) => RpcResponse::Error(format!("chain info: {e:?}")),
+            }
+        }
+        RpcRequest::GetStake(key) => {
+            let engine = consensus.lock().unwrap();
+            match engine.state().registry().get(&key) {
+                Some(entry) => RpcResponse::Stake {
+                    found: true,
+                    bonded: entry.bonded,
+                    unbonding: entry
+                        .unbonding
+                        .iter()
+                        .fold(0, |acc: Amount, u| acc.saturating_add(u.amount)),
+                    status: match entry.status {
+                        ValidatorStatus::Pending => 0,
+                        ValidatorStatus::Active => 1,
+                        ValidatorStatus::Jailed => 2,
+                    },
+                    jailed_until: entry.jailed_until,
+                    banned: entry.banned,
+                },
+                None => RpcResponse::Stake {
+                    found: false,
+                    bonded: 0,
+                    unbonding: 0,
+                    status: 0,
+                    jailed_until: 0,
+                    banned: false,
+                },
+            }
         }
         RpcRequest::GetHaltStatus => {
             let engine = consensus.lock().unwrap();

@@ -7,6 +7,7 @@ use qubit_consensus::message::ConsensusMessage;
 use qubit_core::account::Address;
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
+use qubit_core::registry::ValidatorKey;
 use qubit_core::transaction::SignedTransaction;
 use qubit_core::Amount;
 use qubit_core::CoreError;
@@ -35,6 +36,10 @@ pub(crate) enum RpcRequest {
     GetConsensusDebug,
     /// Ingest a signed proposal or vote from a peer validator (no re-relay).
     PushConsensus(ConsensusMessage),
+    /// What a wallet needs to sign for this network: its id and rules now.
+    GetChainInfo,
+    /// What the staking registry holds for one validator key.
+    GetStake(ValidatorKey),
 }
 
 impl Encode for RpcRequest {
@@ -76,6 +81,11 @@ impl Encode for RpcRequest {
             RpcRequest::PushConsensus(msg) => {
                 out.push(7);
                 msg.encode(out);
+            }
+            RpcRequest::GetChainInfo => out.push(12),
+            RpcRequest::GetStake(key) => {
+                out.push(13);
+                key.encode(out);
             }
         }
     }
@@ -129,6 +139,11 @@ impl Decode for RpcRequest {
                 Ok((RpcRequest::GetBlockRange { start, count }, off))
             }
             11 => Ok((RpcRequest::GetNodeHealth, 1)),
+            12 => Ok((RpcRequest::GetChainInfo, 1)),
+            13 => {
+                let (key, n) = ValidatorKey::decode(&buf[off..])?;
+                Ok((RpcRequest::GetStake(key), off + n))
+            }
             _ => Err(CoreError::InvalidEncoding),
         }
     }
@@ -182,6 +197,24 @@ pub(crate) enum RpcResponse {
         halted_insufficient_validators: bool,
         quorum: u8,
         expected_proposer: u8,
+    },
+    ChainInfo {
+        chain_id: [u8; 32],
+        /// Version the next block must carry.
+        protocol_version: u32,
+        /// Smallest stake a new validator may register with right now.
+        min_bond: Amount,
+    },
+    /// The registry's view of one key; `found` is false for an unknown key.
+    Stake {
+        found: bool,
+        bonded: Amount,
+        /// Stake on its way back to the owner, still slashable.
+        unbonding: Amount,
+        /// 0 pending, 1 active, 2 jailed.
+        status: u8,
+        jailed_until: u64,
+        banned: bool,
     },
     Error(String),
 }
@@ -243,6 +276,32 @@ impl Encode for RpcResponse {
                 active_count.encode(out);
                 min_active_floor.encode(out);
             }
+            RpcResponse::ChainInfo {
+                chain_id,
+                protocol_version,
+                min_bond,
+            } => {
+                out.push(12);
+                chain_id.encode(out);
+                protocol_version.encode(out);
+                min_bond.encode(out);
+            }
+            RpcResponse::Stake {
+                found,
+                bonded,
+                unbonding,
+                status,
+                jailed_until,
+                banned,
+            } => {
+                out.push(13);
+                (*found as u8).encode(out);
+                bonded.encode(out);
+                unbonding.encode(out);
+                status.encode(out);
+                jailed_until.encode(out);
+                (*banned as u8).encode(out);
+            }
             RpcResponse::ConsensusDebug {
                 live_height,
                 round,
@@ -302,5 +361,34 @@ mod amount_tests {
         let (b, n) = Amount::decode(&buf[1..]).unwrap();
         let (nonce, _) = u64::decode(&buf[1 + n..]).unwrap();
         assert_eq!((b, nonce), (balance, 9));
+    }
+}
+
+#[cfg(test)]
+mod staking_rpc_tests {
+    use super::*;
+
+    #[test]
+    fn the_new_requests_round_trip() {
+        for req in [
+            RpcRequest::GetChainInfo,
+            RpcRequest::GetStake([7u8; qubit_crypto::DSA_PUBKEY_LEN]),
+        ] {
+            let mut buf = Vec::new();
+            req.encode(&mut buf);
+            let (back, read) = RpcRequest::decode(&buf).unwrap();
+            assert_eq!(read, buf.len());
+            let mut again = Vec::new();
+            back.encode(&mut again);
+            assert_eq!(buf, again);
+        }
+    }
+
+    #[test]
+    fn a_truncated_stake_request_is_refused() {
+        let mut buf = Vec::new();
+        RpcRequest::GetStake([1u8; qubit_crypto::DSA_PUBKEY_LEN]).encode(&mut buf);
+        buf.truncate(buf.len() - 1);
+        assert!(RpcRequest::decode(&buf).is_err());
     }
 }

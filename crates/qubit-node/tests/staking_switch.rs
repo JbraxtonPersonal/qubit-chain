@@ -65,6 +65,23 @@ fn spawn_node(id: u8) -> Child {
         .unwrap()
 }
 
+/// Run the wallet binary against node 0 and return what it printed.
+fn wallet(args: &[&str]) -> Result<String, String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_qubit-node"))
+        .arg("wallet")
+        .args(args)
+        .args(["--rpc", &rpc(0).to_string()])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
 fn height(id: u8) -> u64 {
     rpc_get_status(rpc(id)).map(|(h, _)| h).unwrap_or(0)
 }
@@ -106,6 +123,10 @@ fn four_processes_cross_into_the_open_validator_set() {
         (0..4u8).all(|id| height(id) >= 3)
     });
 
+    // Staking is refused up front while the network is still on version 1.
+    let early = wallet(&["bond", "--dev-validator", "0", "--amount", "1"]).unwrap_err();
+    assert!(early.contains("staking starts at version 2"), "{early}");
+
     let to = Address::from_public_key(&dev_keypair(1).public.0);
     send(0, to, 100);
     let after_first = DEV_GENESIS_BALANCE + 100;
@@ -138,6 +159,40 @@ fn four_processes_cross_into_the_open_validator_set() {
     wait_until("transfer after the switch", Duration::from_secs(60), || {
         (0..4u8).all(|id| rpc_get_balance(rpc(id), to).ok() == Some(after_second))
     });
+
+    // Staking from the wallet: fund validator 0's own account, top up its
+    // bond, then start withdrawing part of it.
+    let validator =
+        Address::from_public_key(&qubit_core::validator_keys::validator_public_key(0).0);
+    let stake_of = |label: &str| -> (u128, u128) {
+        let text = wallet(&["stake", "--dev-validator", "0"]).unwrap();
+        let read = |name: &str| -> u128 {
+            text.lines()
+                .find_map(|l| l.strip_prefix(name))
+                .unwrap_or_else(|| panic!("{label}: no '{name}' in {text}"))
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        (read("bonded "), read("unbonding "))
+    };
+    let (bonded_before, _) = stake_of("before");
+
+    send(0, validator, 200_000);
+    wait_until("validator funded", Duration::from_secs(60), || {
+        rpc_get_balance(rpc(0), validator).ok() == Some(200_000)
+    });
+    wallet(&["bond", "--dev-validator", "0", "--amount", "100000"]).unwrap();
+    wait_until("top-up to land", Duration::from_secs(60), || {
+        stake_of("bond").0 == bonded_before + 100_000
+    });
+    assert_eq!(rpc_get_balance(rpc(0), validator).unwrap(), 100_000);
+
+    wallet(&["unbond", "--dev-validator", "0", "--amount", "40000"]).unwrap();
+    wait_until("unbond to start", Duration::from_secs(60), || {
+        stake_of("unbond").1 == 40_000
+    });
+    assert_eq!(stake_of("after").0, bonded_before + 60_000);
 
     // Still moving: the chain did not just stall after the last transfer.
     let before = height(0);

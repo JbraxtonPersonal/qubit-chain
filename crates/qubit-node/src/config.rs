@@ -333,6 +333,9 @@ pub fn print_node_help() {
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \
          wallet send --seed <N> --to <HEX> --value <V> --rpc <ADDR>\n  \
+         wallet bond|unbond --amount <BASE UNITS> <signer> --rpc <ADDR>   (version 2 only)\n  \
+         wallet unjail|stake <signer> --rpc <ADDR>\n  \
+         signer: --seed <N> | --dev-validator <N> | --key-file <PATH> (bond needs the last two)\n  \
          --help            Show this help"
     );
 }

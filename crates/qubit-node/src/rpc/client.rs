@@ -4,6 +4,7 @@
 //! runtime, and integration tests. They translate domain values to/from the
 //! wire [`RpcRequest`]/response frames.
 
+use qubit_core::registry::ValidatorKey;
 use qubit_core::Amount;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -390,4 +391,92 @@ pub fn max_peer_finalized_height(peer_rpcs: &[SocketAddr]) -> u64 {
         .filter_map(|p| rpc_get_status(*p).ok().map(|(h, _)| h))
         .max()
         .unwrap_or(0)
+}
+
+/// What a wallet needs to sign for a network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainInfo {
+    pub chain_id: [u8; 32],
+    /// Version the next block must carry. Staking transactions need 2.
+    pub protocol_version: u32,
+    pub min_bond: Amount,
+}
+
+/// One validator key as the staking registry sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StakeInfo {
+    pub bonded: Amount,
+    pub unbonding: Amount,
+    pub status: StakeStatus,
+    pub jailed_until: u64,
+    pub banned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StakeStatus {
+    Pending,
+    Active,
+    Jailed,
+}
+
+pub fn rpc_get_chain_info(rpc: SocketAddr) -> Result<ChainInfo, String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetChainInfo)?;
+    match resp.first() {
+        Some(12) => {
+            let (chain_id, a) =
+                <[u8; 32]>::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (protocol_version, b) =
+                u32::decode(&resp[1 + a..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (min_bond, _) =
+                Amount::decode(&resp[1 + a + b..]).map_err(|e| format!("decode: {e:?}"))?;
+            Ok(ChainInfo {
+                chain_id,
+                protocol_version,
+                min_bond,
+            })
+        }
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
+/// The registry entry for `key`, or `None` if it has never bonded.
+pub fn rpc_get_stake(rpc: SocketAddr, key: ValidatorKey) -> Result<Option<StakeInfo>, String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetStake(key))?;
+    match resp.first() {
+        Some(13) => {
+            let mut off = 1;
+            let (found, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (bonded, n) = Amount::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (unbonding, n) =
+                Amount::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (status, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (jailed_until, n) =
+                u64::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            off += n;
+            let (banned, _) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            if found == 0 {
+                return Ok(None);
+            }
+            let status = match status {
+                0 => StakeStatus::Pending,
+                1 => StakeStatus::Active,
+                2 => StakeStatus::Jailed,
+                _ => return Err("unknown validator status".into()),
+            };
+            Ok(Some(StakeInfo {
+                bonded,
+                unbonding,
+                status,
+                jailed_until,
+                banned: banned != 0,
+            }))
+        }
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
 }
