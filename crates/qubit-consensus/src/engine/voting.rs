@@ -7,14 +7,11 @@ impl ConsensusEngine {
         if signed.vote.height != self.height {
             return Vec::new();
         }
-        if signed.vote.round > self.round {
-            let mut events = self.enter_round(signed.vote.round);
-            events.extend(self.handle_vote(signed));
-            return events;
-        }
         if signed.vote.round < self.round {
             return Vec::new();
         }
+        // Authenticate before anything changes: a forged or ineligible message
+        // must not be able to move the round or make us sign anything.
         if !ValidatorSet::is_valid(signed.vote.validator) {
             return Vec::new();
         }
@@ -23,6 +20,14 @@ impl ConsensusEngine {
         }
         if !signing::verify_vote(&self.validator_set, &signed.vote, &signed.signature) {
             return Vec::new();
+        }
+        if signed.vote.round > self.round {
+            if !self.round_is_reachable(signed.vote.round) {
+                return Vec::new();
+            }
+            let mut events = self.enter_round(signed.vote.round);
+            events.extend(self.handle_vote(signed));
+            return events;
         }
 
         match signed.vote.vote_type {

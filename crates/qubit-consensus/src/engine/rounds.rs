@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// See [`ConsensusEngine::round_is_reachable`].
+pub(crate) const MAX_ROUND_LOOKAHEAD: u32 = 64;
+
 impl ConsensusEngine {
     pub fn start_height(&mut self, height: u64) -> Vec<ConsensusEvent> {
         self.height = height;
@@ -54,6 +57,13 @@ impl ConsensusEngine {
         events
     }
 
+    /// How far ahead of our own round an authenticated message may pull us.
+    /// A legitimate peer is at most a few rounds ahead; an unbounded jump lets a
+    /// single faulty validator burn rounds or overflow the counter.
+    pub(crate) fn round_is_reachable(&self, round: u32) -> bool {
+        round <= self.round.saturating_add(MAX_ROUND_LOOKAHEAD)
+    }
+
     pub(crate) fn enter_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
         self.round = round;
         self.step = ConsensusStep::Propose;
@@ -66,7 +76,7 @@ impl ConsensusEngine {
 
         let proposer = ValidatorSet::proposer(self.height, self.round);
         if !self.is_participating(proposer) {
-            let next = self.round + 1;
+            let next = self.round.saturating_add(1);
             if next < VALIDATOR_COUNT as u32 * 10 {
                 return self.enter_round(next);
             }

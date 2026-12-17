@@ -149,6 +149,9 @@ pub(crate) fn spawn_reader(
     mut stream: TcpStream,
     session: Arc<Mutex<NodeSession>>,
 ) {
+    let Some(peer) = session.lock().ok().map(|s| s.peer()) else {
+        return;
+    };
     thread::spawn(move || loop {
         let body = match read_wire_body(&mut stream) {
             Ok(b) => b,
@@ -172,7 +175,7 @@ pub(crate) fn spawn_reader(
                 );
                 // Peer-exchange is handled inside the network layer; app-level
                 // messages are forwarded to the node. Stop if the app is gone.
-                if !discovery.route_inbound(msg) {
+                if !discovery.route_inbound(msg, peer) {
                     break;
                 }
             }

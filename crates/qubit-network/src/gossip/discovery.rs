@@ -15,6 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::identity::{GossipIdentity, PeerId, PeerInfo};
+use crate::node_identity::NodeId;
 use crate::peerbook::PeerBook;
 use crate::NetworkMessage;
 
@@ -40,6 +41,8 @@ pub(crate) struct Discovery {
     app_tx: Sender<NetworkMessage>,
     alive: Arc<AtomicBool>,
     max_connections: usize,
+    /// When set, only these nodes may deliver consensus messages to the app.
+    consensus_senders: Option<HashSet<NodeId>>,
     /// Peers with a dial thread currently in progress, so concurrent triggers
     /// (inbound announce + reconnect tick) never stack duplicate attempts.
     in_flight: Mutex<HashSet<PeerId>>,
@@ -53,6 +56,7 @@ impl Discovery {
         app_tx: Sender<NetworkMessage>,
         alive: Arc<AtomicBool>,
         max_connections: usize,
+        consensus_senders: Option<HashSet<NodeId>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             identity,
@@ -61,6 +65,7 @@ impl Discovery {
             app_tx,
             alive,
             max_connections,
+            consensus_senders,
             in_flight: Mutex::new(HashSet::new()),
         })
     }
@@ -85,7 +90,16 @@ impl Discovery {
     /// Route a decoded gossip message. Peer-exchange is consumed here (kept off
     /// the application inbox); everything else is delivered to the app. Returns
     /// false only when the app receiver is gone (reader should stop).
-    pub(crate) fn route_inbound(self: &Arc<Self>, msg: NetworkMessage) -> bool {
+    pub(crate) fn route_inbound(self: &Arc<Self>, msg: NetworkMessage, from: NodeId) -> bool {
+        if matches!(msg, NetworkMessage::Consensus(_)) {
+            if let Some(allowed) = &self.consensus_senders {
+                if !allowed.contains(&from) {
+                    // Not an error for the connection: the peer may be a plain
+                    // full node. The message just never reaches the engine.
+                    return true;
+                }
+            }
+        }
         match msg {
             NetworkMessage::PeerAnnounce(entries) => {
                 self.handle_announce(entries);

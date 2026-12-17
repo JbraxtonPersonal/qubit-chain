@@ -1,3 +1,4 @@
+use super::rounds::MAX_ROUND_LOOKAHEAD;
 use super::*;
 use qubit_core::dev_genesis;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
@@ -647,6 +648,64 @@ fn validator_catches_up_to_higher_round() {
         3,
         "lagging validator should jump to peer round"
     );
+}
+
+fn signed_prevote_at_round(round: u32) -> (ConsensusEngine, SignedVote) {
+    let (state, genesis) = dev_genesis();
+    let lagging = ConsensusEngine::with_dev_genesis(0, state.clone(), &genesis);
+    let mut ahead = ConsensusEngine::with_dev_genesis(1, state, &genesis);
+    ahead.start_height(1);
+    ahead.enter_round(round);
+    let vote = ahead
+        .cast_prevote()
+        .into_iter()
+        .find_map(|e| match e {
+            ConsensusEvent::Broadcast(ConsensusMessage::Vote(v)) => Some(v),
+            _ => None,
+        })
+        .expect("ahead should broadcast prevote");
+    (lagging, vote)
+}
+
+/// A vote with a forged signature must not move the round, even though its
+/// round number is higher than ours.
+#[test]
+fn forged_higher_round_vote_does_not_change_round() {
+    let (mut lagging, mut vote) = signed_prevote_at_round(3);
+    lagging.start_height(1);
+    // Signed for round 3, now claims round 5: the signature no longer matches.
+    vote.vote.round = 5;
+
+    let events = lagging.handle_message(ConsensusMessage::Vote(vote));
+
+    assert_eq!(lagging.round(), 0, "forged vote must not advance the round");
+    assert!(events.is_empty(), "forged vote must not cause any output");
+}
+
+/// Even a correctly signed vote cannot pull us arbitrarily far ahead.
+#[test]
+fn authenticated_vote_far_beyond_lookahead_is_ignored() {
+    let (mut lagging, vote) = signed_prevote_at_round(MAX_ROUND_LOOKAHEAD + 10);
+    lagging.start_height(1);
+
+    let events = lagging.handle_message(ConsensusMessage::Vote(vote));
+
+    assert_eq!(lagging.round(), 0);
+    assert!(events.is_empty());
+}
+
+/// A vote claiming to be from a validator index that does not exist is dropped
+/// without touching state.
+#[test]
+fn vote_from_unknown_validator_does_not_change_round() {
+    let (mut lagging, mut vote) = signed_prevote_at_round(3);
+    lagging.start_height(1);
+    vote.vote.validator = 200;
+
+    let events = lagging.handle_message(ConsensusMessage::Vote(vote));
+
+    assert_eq!(lagging.round(), 0);
+    assert!(events.is_empty());
 }
 
 #[test]

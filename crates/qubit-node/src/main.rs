@@ -90,13 +90,15 @@ fn run_node() {
     };
     let validator_nodes = validator_node_ids(&validator_set);
 
-    let gossip = match GossipNode::bind(
+    let gossip = match GossipNode::bind_with_consensus_senders(
         // The node key is the validator's consensus key, so peers can verify a
         // validator's network identity against the validator set alone.
         GossipIdentity::new(NodeIdentity::from_seed(material.dsa.seed())),
         config.listen,
         seeds,
         config.max_peers,
+        // Anyone may connect and relay, but only validators steer consensus.
+        Some(validator_nodes.to_vec()),
     ) {
         Ok(g) => g,
         Err(e) => {

@@ -64,6 +64,21 @@ impl GossipNode {
         bootstrap: Vec<PeerInfo>,
         max_connections: usize,
     ) -> Result<Self, TransportError> {
+        Self::bind_with_consensus_senders(identity, listen, bootstrap, max_connections, None)
+    }
+
+    /// Like [`GossipNode::bind`], but only the given nodes may deliver consensus
+    /// messages to the application; consensus messages from any other peer are
+    /// dropped before they reach the engine. Any node can connect and relay
+    /// transactions, but only validators should be able to steer consensus.
+    /// `None` accepts consensus messages from everyone (tests).
+    pub fn bind_with_consensus_senders(
+        identity: GossipIdentity,
+        listen: SocketAddr,
+        bootstrap: Vec<PeerInfo>,
+        max_connections: usize,
+        consensus_senders: Option<Vec<NodeId>>,
+    ) -> Result<Self, TransportError> {
         let listener = TcpListener::bind(listen)?;
         listener.set_nonblocking(true)?;
 
@@ -85,6 +100,7 @@ impl GossipNode {
             app_tx,
             Arc::clone(&alive),
             max_connections,
+            consensus_senders.map(|ids| ids.into_iter().collect()),
         );
 
         Self::spawn_writer(Arc::clone(&peers_store), Arc::clone(&alive), out_rx);
@@ -519,6 +535,68 @@ mod tests {
             || {},
         );
         assert!(b_to_a);
+    }
+
+    /// Any node may connect, but consensus messages only count from nodes on
+    /// the allowlist. Other traffic from the same peer still flows.
+    #[test]
+    fn consensus_messages_from_non_validators_are_dropped() {
+        use qubit_consensus::message::ConsensusMessage;
+        use qubit_core::consensus_vote::{SignedVote, Vote, VoteType};
+
+        let _guard = gossip_test_guard();
+        let addr_a = ephemeral_addr();
+        let addr_b = ephemeral_addr();
+        // A allows consensus from nobody; B is an ordinary peer to A.
+        let node_a = GossipNode::bind_with_consensus_senders(
+            GossipIdentity::from_validator(0),
+            addr_a,
+            vec![PeerInfo::new(PeerId::from_validator(1), addr_b)],
+            DEFAULT_MAX_CONNECTIONS,
+            Some(Vec::new()),
+        )
+        .unwrap();
+        let node_b = GossipNode::bind(
+            GossipIdentity::from_validator(1),
+            addr_b,
+            vec![PeerInfo::new(PeerId::from_validator(0), addr_a)],
+            DEFAULT_MAX_CONNECTIONS,
+        )
+        .unwrap();
+        wait_for_peers_pair(0, 1, &node_a, &node_b, Duration::from_secs(10));
+
+        let vote = SignedVote {
+            vote: Vote {
+                vote_type: VoteType::Prevote,
+                height: 1,
+                round: 0,
+                block_hash: [0u8; 32],
+                validator: 1,
+            },
+            signature: [0u8; qubit_crypto::DSA_SIG_LEN],
+        };
+        node_b.broadcast(&NetworkMessage::Consensus(ConsensusMessage::Vote(vote)));
+        node_b.broadcast(&NetworkMessage::Ping);
+
+        // Ping is sent after the vote on the same ordered connection, so once it
+        // arrives the vote has already been handled (and must have been dropped).
+        let mut seen = Vec::new();
+        let got_ping = wait_for_message(
+            "Ping arrives",
+            Duration::from_secs(10),
+            || {
+                seen.extend(drain_inbox(&node_a, "a"));
+                seen.contains(&NetworkMessage::Ping)
+            },
+            || {},
+        );
+        assert!(got_ping);
+        assert!(
+            !seen
+                .iter()
+                .any(|m| matches!(m, NetworkMessage::Consensus(_))),
+            "consensus message from a non-allowed sender reached the application"
+        );
     }
 
     #[test]

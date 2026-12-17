@@ -18,14 +18,10 @@ impl ConsensusEngine {
         if proposal.height != self.height {
             return Vec::new();
         }
-        if proposal.round > self.round {
-            let mut events = self.enter_round(proposal.round);
-            events.extend(self.handle_proposal(proposal));
-            return events;
-        }
         if proposal.round < self.round {
             return Vec::new();
         }
+        // Authenticate before anything changes (see `handle_vote`).
         if ValidatorSet::proposer(proposal.height, proposal.round) != proposal.proposer {
             return Vec::new();
         }
@@ -34,6 +30,14 @@ impl ConsensusEngine {
         }
         if !proposal.verify(&self.validator_set) {
             return Vec::new();
+        }
+        if proposal.round > self.round {
+            if !self.round_is_reachable(proposal.round) {
+                return Vec::new();
+            }
+            let mut events = self.enter_round(proposal.round);
+            events.extend(self.handle_proposal(proposal));
+            return events;
         }
         if proposal.block.header.prev_hash != self.last_finalized_hash {
             return Vec::new();
