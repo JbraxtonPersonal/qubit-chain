@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use qubit_network::{GossipIdentity, GossipNode, NodeIdentity};
+use qubit_network::{GossipIdentity, GossipNode, NodeId, NodeIdentity};
 use qubit_node::observe::{self, registry::HealthRegistry};
 use qubit_node::rpc;
 use qubit_node::runtime::NodeRuntime;
@@ -26,7 +26,7 @@ use qubit_node::runtime::NodeRuntime;
 const OUTBOUND_QUEUE_CAPACITY: usize = 4096;
 
 use bootstrap::{bootstrap_engine, Bootstrapped};
-use config::{parse_node_config, print_node_help, resolve_seeds, validator_node_ids};
+use config::{parse_node_config, print_node_help, resolve_seeds};
 
 fn run_node() {
     // Structured logging must be installed before anything logs (including
@@ -65,6 +65,7 @@ fn run_node() {
         &config.data_dir,
         &config.key_mode,
         &config.network,
+        config.join,
     ) {
         Ok(b) => b,
         Err(e) => {
@@ -94,7 +95,13 @@ fn run_node() {
             std::process::exit(1);
         }
     };
-    let validator_nodes = validator_node_ids(&validator_set);
+    // Who may steer consensus at startup. The runtime keeps this current as
+    // the registry changes.
+    let validator_nodes: Vec<NodeId> = engine
+        .consensus_participants()
+        .iter()
+        .map(|key| NodeId::from_public_key(&qubit_crypto::DsaPublicKey(*key)))
+        .collect();
 
     let gossip = match GossipNode::bind_with_consensus_senders(
         // The node key is the validator's consensus key, so peers can verify a
@@ -104,7 +111,7 @@ fn run_node() {
         seeds,
         config.max_peers,
         // Anyone may connect and relay, but only validators steer consensus.
-        Some(validator_nodes.clone()),
+        Some(validator_nodes),
     ) {
         Ok(g) => g,
         Err(e) => {
@@ -149,15 +156,7 @@ fn run_node() {
     }
     thread::sleep(Duration::from_millis(500));
 
-    let runtime = NodeRuntime::new(
-        gossip,
-        consensus,
-        peer_rpcs,
-        store,
-        registry,
-        outbound_rx,
-        validator_nodes,
-    );
+    let runtime = NodeRuntime::new(gossip, consensus, peer_rpcs, store, registry, outbound_rx);
     runtime.run();
 }
 

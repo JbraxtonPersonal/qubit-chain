@@ -328,6 +328,18 @@ dropped when the set changes.
 
 Version 2 starts with a working validator set. In the last version-1 block (or in the genesis block, when a network starts directly on version 2) every genesis validator with a bond becomes a registry entry, keyed by its validator key and carrying its transport key, and the first active set is chosen from them with no minimum bond and no join limit. A handover that would produce an empty set is refused. The old bond list stays as a legacy record, because the first version-2 block carries the last version-1 commit, which is still checked against it; once an active set exists the legacy bonds no longer count toward supply. A chain that never reaches a version-2 activation height is untouched.
 
+### Nodes outside genesis
+
+A node whose key is not in the genesis validator set starts with `--join`. It
+syncs and verifies the chain like any other node, holds no seat, and neither
+votes nor proposes. When the registry puts its key into an active set, it finds
+its seat by key at the start of that epoch and begins to vote. Which peers may
+deliver consensus messages follows the registry: the members of the newest two
+active sets (the genesis validators until a first set exists). Validator
+presence is tracked by key, because seat numbers are renumbered every epoch.
+`--join` is refused for a key that is already a genesis validator, and a genesis
+validator that does not match its row of the set is refused as before.
+
 ### Punishment under staking
 
 **Double-signing.** Equivocation evidence carries the public key that signed

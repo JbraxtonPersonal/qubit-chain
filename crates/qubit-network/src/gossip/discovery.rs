@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ pub(crate) struct Discovery {
     alive: Arc<AtomicBool>,
     max_connections: usize,
     /// When set, only these nodes may deliver consensus messages to the app.
-    consensus_senders: Option<HashSet<NodeId>>,
+    consensus_senders: RwLock<Option<HashSet<NodeId>>>,
     /// Peers with a dial thread currently in progress, so concurrent triggers
     /// (inbound announce + reconnect tick) never stack duplicate attempts.
     in_flight: Mutex<HashSet<PeerId>>,
@@ -65,9 +65,18 @@ impl Discovery {
             app_tx,
             alive,
             max_connections,
-            consensus_senders,
+            consensus_senders: RwLock::new(consensus_senders),
             in_flight: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// Replace who may deliver consensus messages. The set changes as
+    /// validators join and leave, so it cannot be fixed at startup.
+    pub(crate) fn set_consensus_senders(&self, ids: HashSet<NodeId>) {
+        *self
+            .consensus_senders
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ids);
     }
 
     fn connected_ids(&self) -> Vec<PeerId> {
@@ -92,7 +101,11 @@ impl Discovery {
     /// false only when the app receiver is gone (reader should stop).
     pub(crate) fn route_inbound(self: &Arc<Self>, msg: NetworkMessage, from: NodeId) -> bool {
         if matches!(msg, NetworkMessage::Consensus(_)) {
-            if let Some(allowed) = &self.consensus_senders {
+            let senders = self
+                .consensus_senders
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(allowed) = senders.as_ref() {
                 if !allowed.contains(&from) {
                     // Not an error for the connection: the peer may be a plain
                     // full node. The message just never reaches the engine.

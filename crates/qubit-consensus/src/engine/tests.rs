@@ -2310,3 +2310,89 @@ fn a_network_runs_straight_through_the_switch_to_the_open_validator_set() {
         assert_eq!(e.state().active_sets(), first.state().active_sets());
     }
 }
+
+/// A node that was never a genesis validator bonds, waits for the next epoch
+/// to pick it up, and from then on votes with the rest. Until then it follows
+/// the chain: it must not vote or propose without a seat.
+#[test]
+fn a_node_outside_genesis_joins_the_active_set_and_votes() {
+    use qubit_core::account::Account;
+    use qubit_core::protocol::ProtocolSchedule;
+    use qubit_core::transaction::TxBody;
+    use qubit_core::validator::DEV_TESTNET_BOND_AMOUNT;
+    use qubit_core::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
+    use qubit_core::{genesis_block, StakingParams, ValidatorSetKeys};
+
+    let joiner_keys = dev_validator_keypair(4);
+    let joiner_account = Address::from_public_key(&joiner_keys.public.0);
+
+    let (mut state, _) = dev_genesis();
+    state = state
+        .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 2)]).unwrap())
+        .with_staking_params(StakingParams {
+            epoch_blocks: 5,
+            ..StakingParams::MAINLINE
+        });
+    state.insert_account(joiner_account, Account::new(DEV_TESTNET_BOND_AMOUNT));
+    let genesis = genesis_block(&state);
+
+    let mut engines: Vec<_> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+    engines.push(
+        ConsensusEngine::with_genesis(
+            0,
+            state.clone(),
+            &genesis,
+            joiner_keys.clone(),
+            ValidatorSetKeys::dev_derived(),
+        )
+        .as_outsider(),
+    );
+    assert!(engines[4].is_outsider() && !engines[4].is_member());
+
+    let body = Transaction {
+        sender: joiner_keys.public.0,
+        nonce: 0,
+        body: TxBody::Bond {
+            kem_key: dev_validator_kem_keypair(4).public.0,
+            amount: DEV_TESTNET_BOND_AMOUNT,
+        },
+    };
+    let bond = SignedTransaction {
+        signature: joiner_keys.sign(&body.signing_bytes(state.chain_id())).0,
+        tx: body,
+    };
+    for e in engines.iter_mut() {
+        e.submit_transaction(bond.clone()).unwrap();
+    }
+
+    // Until the next epoch picks the joiner up, the four carry the chain alone.
+    // After that, watch whose signatures the commits carry.
+    let mut signers = std::collections::BTreeSet::new();
+    consensus_until(
+        &mut engines,
+        true,
+        9000,
+        &mut |engines: &[ConsensusEngine]| {
+            if engines[0].finalized_height() >= 20 {
+                signers.extend(engines[0].last_commit.iter().map(|v| v.vote.validator));
+            }
+            engines.iter().all(|e| e.finalized_height() >= 40)
+        },
+    );
+
+    for (i, e) in engines.iter().enumerate() {
+        assert!(e.finalized_height() >= 40, "engine {i} stalled");
+        assert_eq!(e.state().registry().len(), 5, "engine {i}");
+        let latest = e.state().active_sets().last().unwrap();
+        assert_eq!(latest.members.len(), 5, "engine {i} set");
+    }
+    let joiner = &engines[4];
+    assert!(joiner.is_member(), "the joiner holds a seat now");
+    assert_ne!(joiner.validator_id(), NO_SEAT);
+    assert!(
+        signers.contains(&joiner.validator_id()),
+        "the joiner's vote shows up in commits: {signers:?}"
+    );
+}

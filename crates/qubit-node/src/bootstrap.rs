@@ -36,6 +36,7 @@ pub fn bootstrap_engine(
     data_dir: &Path,
     key_mode: &KeyMode,
     network: &NetworkOptions,
+    join: bool,
 ) -> Result<Bootstrapped, String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
@@ -54,7 +55,7 @@ pub fn bootstrap_engine(
                 .load_validator_set()
                 .map_err(|e| format!("load validator-set: {e}"))?;
             let validator_set = reconcile_validator_set(persisted, external)?;
-            assert_local(&validator_set, validator_id, &material)?;
+            check_identity(&validator_set, validator_id, &material, join)?;
 
             let height = snapshot.finalized_height;
             // Tip-only integrity check: refuse a torn store, but do NOT load
@@ -86,12 +87,15 @@ pub fn bootstrap_engine(
                 "resuming from durable state"
             );
             let mut engine = ConsensusEngine::from_snapshot(
-                validator_id,
+                engine_seat(validator_id, join),
                 snapshot,
                 material.dsa.clone(),
                 validator_set.clone(),
             )
             .map_err(|e| format!("durable state does not match the validator set: {e:?}"))?;
+            if join {
+                engine = engine.as_outsider();
+            }
             // Reload what this validator already signed for the live height, so
             // the restart cannot sign a different vote for the same round.
             let saved = store
@@ -113,7 +117,7 @@ pub fn bootstrap_engine(
                  --validator-set file was provided"
                     .to_string()
             })?;
-            assert_local(&validator_set, validator_id, &material)?;
+            check_identity(&validator_set, validator_id, &material, join)?;
 
             tracing::info!(
                 validator = validator_id,
@@ -130,12 +134,15 @@ pub fn bootstrap_engine(
             let (state, genesis_block) =
                 genesis_on(configured_state(&validator_set, network)?, &accounts);
             let mut engine = ConsensusEngine::with_genesis(
-                validator_id,
+                engine_seat(validator_id, join),
                 state,
                 &genesis_block,
                 material.dsa.clone(),
                 validator_set.clone(),
             );
+            if join {
+                engine = engine.as_outsider();
+            }
             engine.set_vote_journal(Box::new(StoreJournal(Arc::clone(&store))));
             // Genesis is the one commit that embeds the validator set, atomically
             // alongside the block + snapshot (reuses the two-phase redb txn).
@@ -174,6 +181,40 @@ fn configured_state(
         state = state.with_staking_params(staking);
     }
     Ok(state)
+}
+
+/// The seat the engine is built with. A joining node has none of its own, and
+/// the engine's constructors need some genesis seat to start from, so it gets
+/// seat 0 and is turned into an outsider right after.
+fn engine_seat(validator_id: u8, join: bool) -> u8 {
+    if join {
+        0
+    } else {
+        validator_id
+    }
+}
+
+/// A genesis validator must match its row of the validator set. A joining node
+/// must not be in the set at all: if its key is already there, it should start
+/// without `--join` and keep the seat it has.
+fn check_identity(
+    set: &ValidatorSetKeys,
+    validator_id: u8,
+    material: &ValidatorKeyMaterial,
+    join: bool,
+) -> Result<(), String> {
+    if !join {
+        return assert_local(set, validator_id, material);
+    }
+    let already_there = (0..set.len()).any(|i| set.dsa(i as u8).0 == material.dsa.public.0);
+    if already_there {
+        return Err(
+            "--join is for nodes outside the genesis validator set, but this key is in it; \
+             start without --join"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Confirm this node's own public keys match its row in the authoritative set,
@@ -246,7 +287,7 @@ mod tests {
             key_file,
             validator_set: vset_file,
         };
-        match bootstrap_engine(0, &data_dir, &mode, &NetworkOptions::default()) {
+        match bootstrap_engine(0, &data_dir, &mode, &NetworkOptions::default(), false) {
             Err(err) => assert!(
                 err.contains("does not match validator-set"),
                 "unexpected error: {err}"
@@ -264,8 +305,14 @@ mod tests {
         let data_dir = dir.join("data");
 
         // Validator 1 proposes height 1, so starting the height makes it sign.
-        let first =
-            bootstrap_engine(1, &data_dir, &KeyMode::dev(), &NetworkOptions::default()).unwrap();
+        let first = bootstrap_engine(
+            1,
+            &data_dir,
+            &KeyMode::dev(),
+            &NetworkOptions::default(),
+            false,
+        )
+        .unwrap();
         let mut engine = first.engine;
         engine.start_height(1);
         let saved = first.store.load_vote_records(1).unwrap();
@@ -273,8 +320,14 @@ mod tests {
         drop(engine);
         drop(first.store);
 
-        let second =
-            bootstrap_engine(1, &data_dir, &KeyMode::dev(), &NetworkOptions::default()).unwrap();
+        let second = bootstrap_engine(
+            1,
+            &data_dir,
+            &KeyMode::dev(),
+            &NetworkOptions::default(),
+            false,
+        )
+        .unwrap();
         assert_eq!(second.store.load_vote_records(1).unwrap(), saved);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -307,8 +360,14 @@ mod tests {
             key_file,
             validator_set: set_file,
         };
-        let booted =
-            bootstrap_engine(0, &dir.join("data"), &mode, &NetworkOptions::default()).unwrap();
+        let booted = bootstrap_engine(
+            0,
+            &dir.join("data"),
+            &mode,
+            &NetworkOptions::default(),
+            false,
+        )
+        .unwrap();
         for i in 0..DEV_ACCOUNT_COUNT as u8 {
             let addr = Address::from_public_key(&dev_keypair(i).public.0);
             let funded = booted

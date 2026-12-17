@@ -71,6 +71,9 @@ pub struct NodeConfig {
     pub metrics: SocketAddr,
     pub key_mode: KeyMode,
     pub network: NetworkOptions,
+    /// This node is not a genesis validator. It follows the chain and takes a
+    /// seat only if the registry gives it one.
+    pub join: bool,
 }
 
 /// Rules a dev network is created with. They only matter when the chain is
@@ -98,6 +101,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut key_file: Option<PathBuf> = None;
     let mut validator_set: Option<PathBuf> = None;
     let mut network = NetworkOptions::default();
+    let mut join = false;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -187,6 +191,9 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 let raw = args.get(i).ok_or("missing --validator-set value")?;
                 validator_set = Some(PathBuf::from(raw));
             }
+            "--join" => {
+                join = true;
+            }
             "--staking-from" => {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --staking-from value")?;
@@ -259,6 +266,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         metrics,
         key_mode,
         network,
+        join,
     })
 }
 
@@ -323,6 +331,7 @@ pub fn print_node_help() {
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
          --dev-keys        DEV/CI ONLY: deterministic keys from validator id\n  \
+         --join            Not a genesis validator: follow the chain, and vote once the registry seats this key\n  \
          --staking-from    DEV/CI ONLY: height where the open validator set starts (new chains only)\n  \
          --epoch-blocks    DEV/CI ONLY: blocks per epoch (new chains only)\n  \
          --dev-validators  DEV/CI ONLY: size of the dev validator set with --dev-keys (4-16, default 4)\n\n\

@@ -124,6 +124,9 @@ pub struct ConsensusEngine {
     /// staking; afterwards a node that has not been picked into the set follows
     /// the chain without voting or proposing.
     is_member: bool,
+    /// A node that was never a genesis validator. It has no seat before
+    /// staking, and afterwards only the one the registry gives it.
+    outsider: bool,
     own_key: [u8; qubit_crypto::DSA_PUBKEY_LEN],
     height: u64,
     round: u32,
@@ -171,6 +174,10 @@ pub struct ConsensusEngine {
     vote_journal: Option<Box<dyn VoteJournal>>,
 }
 
+/// The validator number of a node that holds no seat. Real seats stop short of
+/// it: a set of 256 is refused when staking numbers are checked.
+pub const NO_SEAT: ValidatorId = ValidatorId::MAX;
+
 /// Main-loop ticks before non-proposers nil-vote (caller should tick every ~2s).
 pub const PROPOSE_GRACE_TICKS: u32 = 4;
 /// Extra ticks added per round, up to `ROUND_TIMEOUT_GROWTH_CAP` rounds.
@@ -195,6 +202,7 @@ impl ConsensusEngine {
             validator_set,
             view,
             is_member: true,
+            outsider: false,
             own_key,
             height: 0,
             round: 0,
@@ -364,6 +372,38 @@ impl ConsensusEngine {
         self.validator
     }
 
+    /// Turn this engine into a follower that has no genesis seat. It reads and
+    /// verifies the chain, and takes a seat only if the registry gives it one.
+    /// Build the engine with any seat first (the constructors need one to
+    /// start), then call this before the first height.
+    pub fn as_outsider(mut self) -> Self {
+        self.outsider = true;
+        self.is_member = false;
+        self.validator = NO_SEAT;
+        self
+    }
+
+    /// Whether this node started without a genesis seat.
+    pub fn is_outsider(&self) -> bool {
+        self.outsider
+    }
+
+    /// Public key of the validator with each seat of the current height, in
+    /// seat order. The node layer uses it to tell which connected peer is
+    /// which validator.
+    pub fn view_keys(&self) -> Vec<[u8; qubit_crypto::DSA_PUBKEY_LEN]> {
+        use qubit_core::SigningKeys;
+        self.view
+            .ids()
+            .filter_map(|id| self.view.signing_key(id).map(|k| k.0))
+            .collect()
+    }
+
+    /// Validators whose consensus messages are worth delivering right now.
+    pub fn consensus_participants(&self) -> Vec<qubit_core::registry::ValidatorKey> {
+        self.state.consensus_participants()
+    }
+
     /// Whether this node has a seat among the validators of the current height.
     pub fn is_member(&self) -> bool {
         self.is_member
@@ -388,7 +428,7 @@ impl ConsensusEngine {
                 self.absent_validators.clear();
             }
         } else {
-            self.is_member = true;
+            self.is_member = !self.outsider;
         }
         self.view = view;
     }

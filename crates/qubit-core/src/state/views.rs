@@ -2,6 +2,7 @@
 
 use super::StateMachine;
 use crate::protocol::STAKING_VERSION;
+use crate::registry::ValidatorKey;
 use crate::view::ValidatorView;
 use qubit_crypto::DsaPublicKey;
 
@@ -53,6 +54,31 @@ impl StateMachine {
             Some(view) => view.quorum_power(),
             None => self.quorum_power(),
         }
+    }
+
+    /// Keys of the validators whose consensus messages are worth reading
+    /// right now: the fixed genesis validators until a first active set
+    /// exists, then the members of the newest two sets (the one in force and
+    /// the one that was in force just before, whose last votes may still be
+    /// arriving). A filter against noise only: every message is still checked
+    /// against the set that applies to its own height.
+    pub fn consensus_participants(&self) -> Vec<ValidatorKey> {
+        if self.active_sets.is_empty() {
+            return self
+                .validator_ids()
+                .map(|id| self.validator_set.dsa(id).0)
+                .collect();
+        }
+        let mut keys: Vec<ValidatorKey> = self
+            .active_sets
+            .iter()
+            .rev()
+            .take(2)
+            .flat_map(|set| set.members.iter().map(|m| m.key))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
     }
 
     fn epoch_view(&self, height: u64) -> Option<ValidatorView> {

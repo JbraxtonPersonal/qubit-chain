@@ -1,12 +1,13 @@
 //! Node event loop: wires gossip, consensus, RPC tx intake, and periodic maintenance.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
+use qubit_crypto::DsaPublicKey;
 use qubit_network::{GossipNode, NetworkMessage, NodeId};
 use qubit_storage::ChainStore;
 
@@ -36,10 +37,9 @@ pub struct NodeRuntime {
     registry: Arc<HealthRegistry>,
     outbound: Receiver<OutboundMsg>,
     tick_count: std::cell::Cell<u32>,
-    peer_connect_failures: std::cell::RefCell<Vec<u8>>,
-    /// Network identity of each validator, by validator id. Gossip knows peers
-    /// by node id; consensus knows them by validator id; this is the bridge.
-    validator_nodes: Vec<NodeId>,
+    /// Consecutive ticks each validator key has gone without a connection.
+    /// Keyed by key, not seat: seats are renumbered every epoch.
+    peer_connect_failures: std::cell::RefCell<HashMap<[u8; qubit_crypto::DSA_PUBKEY_LEN], u8>>,
 }
 
 impl NodeRuntime {
@@ -50,7 +50,6 @@ impl NodeRuntime {
         store: Arc<ChainStore>,
         registry: Arc<HealthRegistry>,
         outbound: Receiver<OutboundMsg>,
-        validator_nodes: Vec<NodeId>,
     ) -> Self {
         Self {
             gossip,
@@ -60,8 +59,7 @@ impl NodeRuntime {
             registry,
             outbound,
             tick_count: std::cell::Cell::new(0),
-            peer_connect_failures: std::cell::RefCell::new(vec![0; validator_nodes.len()]),
-            validator_nodes,
+            peer_connect_failures: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -237,36 +235,54 @@ impl NodeRuntime {
     /// validator-to-validator gossip is allowed, while RPC/metrics are admin-only.
     /// Validators must not depend on peer-RPC reachability for consensus liveness.
     fn probe_absent_peers(&self, events: &mut Vec<ConsensusEvent>) {
-        let our_id = self.consensus.lock().unwrap().validator_id();
+        // Who the validators are right now, read fresh: the set changes by epoch.
+        let (our_id, keys, participants) = {
+            let engine = self.consensus.lock().unwrap();
+            (
+                engine.validator_id(),
+                engine.view_keys(),
+                engine.consensus_participants(),
+            )
+        };
+        // Consensus messages are only worth reading from validators of the
+        // current and previous epoch. This follows the registry as it changes.
+        self.gossip.set_consensus_senders(
+            participants
+                .iter()
+                .map(|key| NodeId::from_public_key(&DsaPublicKey(*key)))
+                .collect(),
+        );
+
         let connected_nodes: HashSet<NodeId> =
             self.gossip.connected_peer_ids().into_iter().collect();
-        // Counted as usize and converted per id: a set of 256 has a count that
-        // does not fit in a validator id.
-        let ids: Vec<u8> = (0..self.validator_nodes.len()).map(|i| i as u8).collect();
-        let connected: HashSet<u8> = ids
-            .iter()
-            .copied()
-            .filter(|&v| connected_nodes.contains(&self.validator_nodes[v as usize]))
-            .collect();
         let mut failures = self.peer_connect_failures.borrow_mut();
-        for vid in ids.into_iter().filter(|&id| id != our_id) {
-            if connected.contains(&vid) {
-                failures[vid as usize] = 0;
+        // Forget keys that left the set, so the table cannot grow without bound.
+        failures.retain(|key, _| keys.contains(key));
+        // Counted as usize and converted per seat: a set of 256 has a count
+        // that does not fit in a validator id.
+        for (seat, key) in keys.iter().enumerate() {
+            let vid = seat as u8;
+            if vid == our_id {
+                continue;
+            }
+            let node = NodeId::from_public_key(&DsaPublicKey(*key));
+            let misses = failures.entry(*key).or_insert(0);
+            if connected_nodes.contains(&node) {
+                *misses = 0;
                 events.extend(self.consensus.lock().unwrap().mark_validator_present(vid));
             } else {
-                failures[vid as usize] = failures[vid as usize].saturating_add(1);
+                *misses = misses.saturating_add(1);
                 tracing::debug!(
                     validator = vid,
                     connected = false,
-                    failures = failures[vid as usize],
+                    failures = *misses,
                     threshold = ABSENCE_FAILURE_THRESHOLD,
-                    connected_peer_ids = ?connected,
                     "validator connectivity miss"
                 );
-                if failures[vid as usize] >= ABSENCE_FAILURE_THRESHOLD {
+                if *misses >= ABSENCE_FAILURE_THRESHOLD {
                     tracing::warn!(
                         validator = vid,
-                        failures = failures[vid as usize],
+                        failures = *misses,
                         threshold = ABSENCE_FAILURE_THRESHOLD,
                         "marking validator absent due to gossip disconnection"
                     );

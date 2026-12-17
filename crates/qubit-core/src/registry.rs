@@ -121,7 +121,7 @@ impl StakingParams {
             && self.min_bond_divisor >= 1
             && self.epoch_blocks >= 1
             && self.max_active >= 1
-            && self.max_active <= crate::validator::MAX_VALIDATORS
+            && self.max_active < crate::validator::MAX_VALIDATORS
             && self.cap_min_validators >= 1
             && (1..=10_000).contains(&self.cap_bps)
             && self.equivocation_slash_bps <= 10_000;

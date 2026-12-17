@@ -44,6 +44,7 @@ pub struct GossipNode {
     peers: Arc<Mutex<Vec<PeerConnection>>>,
     book: Arc<Mutex<PeerBook>>,
     alive: Arc<AtomicBool>,
+    discovery: Arc<Discovery>,
 }
 
 impl Drop for GossipNode {
@@ -124,7 +125,16 @@ impl GossipNode {
             peers: peers_store,
             book,
             alive,
+            discovery,
         })
+    }
+
+    /// Replace the nodes allowed to deliver consensus messages to the
+    /// application. Call it whenever the validator set changes; a node that
+    /// was bound with `None` (accept everyone) starts filtering from here on.
+    pub fn set_consensus_senders(&self, ids: Vec<NodeId>) {
+        self.discovery
+            .set_consensus_senders(ids.into_iter().collect());
     }
 
     fn spawn_writer(
@@ -592,6 +602,79 @@ mod tests {
                 .any(|m| matches!(m, NetworkMessage::Consensus(_))),
             "consensus message from a non-allowed sender reached the application"
         );
+    }
+
+    /// The allowlist follows the validator set: a sender that was dropped
+    /// starts getting through once it is added, without a restart.
+    #[test]
+    fn a_sender_added_later_is_heard() {
+        use qubit_consensus::message::ConsensusMessage;
+        use qubit_core::consensus_vote::{SignedVote, Vote, VoteType};
+
+        let _guard = gossip_test_guard();
+        let addr_a = ephemeral_addr();
+        let addr_b = ephemeral_addr();
+        let node_a = GossipNode::bind_with_consensus_senders(
+            GossipIdentity::from_validator(0),
+            addr_a,
+            vec![PeerInfo::new(PeerId::from_validator(1), addr_b)],
+            DEFAULT_MAX_CONNECTIONS,
+            Some(Vec::new()),
+        )
+        .unwrap();
+        let node_b = GossipNode::bind(
+            GossipIdentity::from_validator(1),
+            addr_b,
+            vec![PeerInfo::new(PeerId::from_validator(0), addr_a)],
+            DEFAULT_MAX_CONNECTIONS,
+        )
+        .unwrap();
+        wait_for_peers_pair(0, 1, &node_a, &node_b, Duration::from_secs(10));
+
+        let vote = NetworkMessage::Consensus(ConsensusMessage::Vote(SignedVote {
+            vote: Vote {
+                vote_type: VoteType::Prevote,
+                height: 1,
+                round: 0,
+                block_hash: [0u8; 32],
+                validator: 1,
+            },
+            signature: [0u8; qubit_crypto::DSA_SIG_LEN],
+        }));
+
+        // Not allowed yet: the vote is dropped (the ping behind it shows it
+        // was handled).
+        node_b.broadcast(&vote);
+        node_b.broadcast(&NetworkMessage::Ping);
+        let mut seen = Vec::new();
+        assert!(wait_for_message(
+            "Ping arrives",
+            Duration::from_secs(10),
+            || {
+                seen.extend(drain_inbox(&node_a, "a"));
+                seen.contains(&NetworkMessage::Ping)
+            },
+            || {},
+        ));
+        assert!(!seen
+            .iter()
+            .any(|m| matches!(m, NetworkMessage::Consensus(_))));
+
+        // Allowed now.
+        node_a.set_consensus_senders(vec![PeerId::from_validator(1).node_id()]);
+        node_b.broadcast(&vote);
+        let mut heard = Vec::new();
+        assert!(wait_for_message(
+            "vote arrives after the sender was added",
+            Duration::from_secs(10),
+            || {
+                heard.extend(drain_inbox(&node_a, "a"));
+                heard
+                    .iter()
+                    .any(|m| matches!(m, NetworkMessage::Consensus(_)))
+            },
+            || {},
+        ));
     }
 
     #[test]
