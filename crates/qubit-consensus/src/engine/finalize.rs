@@ -147,6 +147,7 @@ impl ConsensusEngine {
         self.mempool
             .retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
+        self.drop_applied_evidence();
         self.last_finalized_hash = block.hash();
         self.last_commit = block.commit_precommits.clone();
         Ok(self.chain_snapshot())
@@ -185,6 +186,13 @@ impl ConsensusEngine {
         events
     }
 
+    /// Forget queued evidence that a finalized block has now applied.
+    fn drop_applied_evidence(&mut self) {
+        let state = &self.state;
+        self.pending_evidence
+            .retain(|e| !state.evidence_applied(&e.evidence_hash()));
+    }
+
     pub(crate) fn commit_finalized_block(&mut self, block: Block) -> Vec<ConsensusEvent> {
         if let Err(e) = self.state.apply_block(&block) {
             tracing::error!(
@@ -199,6 +207,7 @@ impl ConsensusEngine {
         self.mempool
             .retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
+        self.drop_applied_evidence();
         self.last_finalized_hash = block.hash();
         self.last_commit = block.commit_precommits.clone();
         self.step = ConsensusStep::Commit;

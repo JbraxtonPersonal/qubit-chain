@@ -1,6 +1,7 @@
 //! Transaction intake and proposal-block assembly from the mempool.
 
 use super::*;
+use qubit_core::block::MAX_TRANSACTIONS_PER_BLOCK;
 
 impl ConsensusEngine {
     pub fn has_tx(&self, hash: &[u8; 32]) -> bool {
@@ -54,15 +55,30 @@ impl ConsensusEngine {
             }
         }
 
+        // Choose transactions by applying them one after another to a scratch
+        // copy of the state. Checking each against the committed state alone let
+        // two valid transfers with the same nonce both in, and then the whole
+        // proposal failed its preview and this proposer produced nothing.
+        let mut scratch = self.state.clone();
         let mut txs = Vec::new();
         for tx in &self.mempool {
-            if self.state.validate_transaction(tx).is_ok() {
+            if txs.len() >= MAX_TRANSACTIONS_PER_BLOCK {
+                break;
+            }
+            if scratch.apply_transaction(tx).is_ok() {
                 txs.push(tx.clone());
             }
         }
 
-        let take = self.pending_evidence.len().min(MAX_EVIDENCE_PER_BLOCK);
-        let evidence: Vec<_> = self.pending_evidence.drain(..take).collect();
+        // Evidence stays queued until a block that carries it is finalized. A
+        // proposal that fails or loses its round must not lose it.
+        let evidence: Vec<_> = self
+            .pending_evidence
+            .iter()
+            .filter(|e| !self.state.evidence_applied(&e.evidence_hash()))
+            .take(MAX_EVIDENCE_PER_BLOCK)
+            .cloned()
+            .collect();
 
         let mut block = Block {
             header: BlockHeader {

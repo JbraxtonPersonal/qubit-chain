@@ -25,6 +25,10 @@ pub enum CoreError {
     EvidenceReplay {
         hash: [u8; 32],
     },
+    TooManyTransactions {
+        max: usize,
+        got: usize,
+    },
     TooMuchEvidence {
         max: usize,
         got: usize,

@@ -94,6 +94,11 @@ impl StateMachine {
         &self.validator_set
     }
 
+    /// Whether this evidence was already applied (and so must not be proposed again).
+    pub fn evidence_applied(&self, hash: &[u8; 32]) -> bool {
+        self.applied_evidence_hashes.contains(hash)
+    }
+
     pub fn account(&self, id: &Address) -> Option<&Account> {
         self.accounts.get(id)
     }
@@ -157,6 +162,12 @@ impl StateMachine {
                 height,
                 expected,
                 got: block.header.protocol_version,
+            });
+        }
+        if block.transactions.len() > crate::block::MAX_TRANSACTIONS_PER_BLOCK {
+            return Err(CoreError::TooManyTransactions {
+                max: crate::block::MAX_TRANSACTIONS_PER_BLOCK,
+                got: block.transactions.len(),
             });
         }
         if block.evidence.len() > MAX_EVIDENCE_PER_BLOCK {
@@ -786,6 +797,24 @@ mod tests {
         assert!(sm.apply_transaction(&tx).is_ok());
         assert_eq!(sm.account(&me).unwrap().balance, before);
         assert_eq!(sm.account(&me).unwrap().nonce, 1);
+    }
+
+    #[test]
+    fn a_block_with_too_many_transactions_is_rejected() {
+        let (sm, genesis) = dev_genesis();
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        let tx = signed_transfer(
+            &dev_keypair(0),
+            Address::from_public_key(&dev_keypair(1).public.0),
+            1,
+            0,
+        );
+        block.transactions = vec![tx; crate::block::MAX_TRANSACTIONS_PER_BLOCK + 1];
+        let mut sm = sm;
+        assert!(matches!(
+            sm.apply_block(&block),
+            Err(CoreError::TooManyTransactions { .. })
+        ));
     }
 
     #[test]

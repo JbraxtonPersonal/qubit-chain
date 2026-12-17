@@ -6,6 +6,10 @@ use crate::evidence::EquivocationEvidence;
 use crate::transaction::SignedTransaction;
 use crate::CoreError;
 
+/// Most transactions one block may carry. A signed transfer is about 5.3 KB, so
+/// this keeps a block well inside the 16 MiB network frame limit.
+pub const MAX_TRANSACTIONS_PER_BLOCK: usize = 500;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockHeader {
     /// Rule set this block was built under; must match the schedule for `height`.

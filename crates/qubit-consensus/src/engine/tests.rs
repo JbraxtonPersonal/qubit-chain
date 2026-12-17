@@ -2085,3 +2085,72 @@ fn an_engine_halts_at_a_protocol_version_it_does_not_implement() {
         "no votes or proposals past an unsupported activation height"
     );
 }
+
+fn transfer_of(value: u64, nonce: u64) -> SignedTransaction {
+    let sender = dev_keypair(0);
+    let body = Transaction {
+        sender: sender.public.0,
+        recipient: Address::from_public_key(&dev_keypair(1).public.0),
+        value,
+        nonce,
+    };
+    let sig = sender.sign(&body.signing_bytes(&qubit_core::dev_chain_id()));
+    SignedTransaction {
+        tx: body,
+        signature: sig.0,
+    }
+}
+
+#[test]
+fn two_transfers_with_the_same_nonce_do_not_stop_a_proposal() {
+    let (state, genesis) = dev_genesis();
+    let mut engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    engine.start_height(1);
+    // Each is valid alone; only one can run.
+    engine.submit_transaction(transfer_of(10, 0)).unwrap();
+    engine.submit_transaction(transfer_of(20, 0)).unwrap();
+
+    let block = engine
+        .build_proposal_block()
+        .expect("a conflicting pair must not block the proposal");
+    assert_eq!(
+        block.transactions.len(),
+        1,
+        "only one of the pair can be included"
+    );
+}
+
+#[test]
+fn queued_evidence_survives_building_a_proposal() {
+    use qubit_core::VoteType;
+    let (state, genesis) = dev_genesis();
+    let mut engine = ConsensusEngine::with_dev_genesis(1, state, &genesis);
+    engine.start_height(1);
+    for (hash,) in [([1u8; 32],), ([2u8; 32],)] {
+        let vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 0,
+            block_hash: hash,
+            validator: 2,
+        };
+        let signature = signing::sign_vote(
+            &qubit_core::dev_chain_id(),
+            &vote,
+            &keys::validator_keypair(2),
+        );
+        engine.handle_message(ConsensusMessage::Vote(SignedVote { vote, signature }));
+    }
+    assert_eq!(
+        engine.pending_evidence.len(),
+        1,
+        "the double vote should be queued"
+    );
+
+    let first = engine.build_proposal_block().unwrap();
+    assert_eq!(first.evidence.len(), 1);
+    // The proposal may lose its round; the evidence must still be queued.
+    assert_eq!(engine.pending_evidence.len(), 1);
+    let second = engine.build_proposal_block().unwrap();
+    assert_eq!(second.evidence.len(), 1);
+}
