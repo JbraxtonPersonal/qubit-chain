@@ -30,6 +30,27 @@ Each item is something I verified in the source. "Provisional" means I have not 
 | D10 | Votes are signed over a domain tag, height, round, type and hash, but no chain id. | `qubit-core/src/consensus_signing.rs` | Same cross-network replay issue that transactions had (QC-04). |
 | D11 | Validator count, quorum and proposer rule are constants for 4 validators (`QUORUM = 3`, `(height + round) % 4`). | `qubit-consensus/src/validator.rs` | Not usable for an open validator set. |
 
+### 2.1 What the simulator found (December 2026)
+
+`crates/qubit-consensus/src/engine/sim.rs` drives the real engine through a seeded, virtual-time network with delay, loss, duplication, partitions, crashes and restarts, and checks two properties as messages flow: no two honest validators finalize different blocks at one height, and no honest validator signs two different votes for one height, round and type. `sim_scenarios.rs` holds the scenarios. Run them with `cargo test -p qubit-consensus --release sim_scenarios -- --include-ignored`. Each failing scenario is marked `#[ignore]` with its gap number and should lose the `ignore` when the gap is fixed.
+
+| Gap | Result | Scenario |
+|---|---|---|
+| D5 | **Reproduced, safety.** The proposer finalizes and persists block A, then crashes before relaying it. The other three hold a precommit quorum for A but may not finalize, mark the proposer absent, abandon the round and finalize a different block B at the same height. When the proposer returns, two blocks were final at height 1. No attacker is involved. | `crashed_proposer_after_finalizing_does_not_fork_the_chain` |
+| D5 | **Reproduced, liveness.** If the proposer withholds the finalized block, validators holding a full precommit quorum wait forever. The simulator has no RPC catch-up, which the real node has, so in production this is a delay, not a permanent stall. | `validators_with_a_precommit_quorum_finalize_without_the_proposer` |
+| D4 | **Reproduced.** A validator restarted after prevoting block A signs a nil prevote for the same round. | `restarted_validator_signs_at_most_one_prevote_per_round` |
+| D4 | **Reproduced without any restart.** A 2/2 partition that heals makes both halves halt and then resume. Resuming calls `start_height`, which re-enters round 0 and clears the record of what was signed, so honest validators sign a second, different prevote. This is the more worrying form, because it needs only a network partition. | `partition_heal_does_not_make_honest_validators_double_sign` |
+| D6 | **Reproduced.** A certificate stitched together from precommits cast in rounds 0, 3 and 7 is accepted. Whether that can be turned into a fork depends on D2, D3 and D5. | `certificate_mixing_rounds_is_rejected` |
+| D7 | **Reproduced.** Two valid certificates for the same proposal give two different chain hashes. | `block_identity_does_not_depend_on_certificate_subset` |
+| D9 | **Reproduced.** One validator's prevote for round 5 moves a node to round 5. | `one_validator_cannot_pull_a_node_into_a_later_round` |
+| D2, D3 | **Not demonstrated.** I tried a Byzantine proposer plus a delayed finalized block to split two nodes by exploiting the ignored lock. The engine stalled first (see the D5 liveness row), so the split never got going. That does not show the lock is safe; it only shows this script cannot reach it. A longer or randomized adversary may. | none yet |
+| D1 | **Not exploitable at 4 validators.** `effective_quorum` is 3 whether 3 or 4 validators are reachable, and below 3 the node halts. It becomes a real problem only when the validator count is not fixed. | none |
+| D8, D10, D11 | Not tested; they follow from reading the code. | none |
+
+Passing guards: a clean network reaches height 5, a lossy duplicating network never produces disagreement across three seeds, and an even partition that heals never produces disagreement.
+
+What this means: the audit asked whether the engine can finalize two blocks at one height. It can, with a crash at the wrong moment and no attacker (D5). That is the first thing to fix.
+
 ## 3. Model and assumptions
 
 - A set of validators, each with a public ML-DSA key and a voting weight. Today weight is 1 each; the open validator set will make it stake.
@@ -157,7 +178,7 @@ Pre-mainnet, so a clean cut is acceptable: this changes vote and certificate for
 ## 16. Order of work
 
 1. Review this document and settle the open questions that change the design.
-2. Build the deterministic simulator and Byzantine scenarios against the current code to see which D items are actually exploitable.
+2. Done: the deterministic simulator exists and its first results are in section 2.1. Extend it with randomized Byzantine strategies to look for a D2/D3 split.
 3. Rewrite the engine rules to section 6, with the journal, chain-id signing, quorum from state and certificate rules above.
 4. Re-run the simulator, add the property tests, and then model-check.
 5. Only then build the open validator set on top.

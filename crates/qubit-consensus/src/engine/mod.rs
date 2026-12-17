@@ -28,6 +28,10 @@ mod rounds;
 mod voting;
 
 #[cfg(test)]
+mod sim;
+#[cfg(test)]
+mod sim_scenarios;
+#[cfg(test)]
 mod tests;
 
 // Re-exported for use across the engine submodules (and tests) via `use super::*`.
