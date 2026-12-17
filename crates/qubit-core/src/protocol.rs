@@ -53,6 +53,11 @@ impl ProtocolSchedule {
         }
     }
 
+    /// The `(first height, version)` entries, for storing the schedule.
+    pub fn activations(&self) -> &[(u64, u32)] {
+        &self.activations
+    }
+
     /// Version that blocks at `height` must carry.
     pub fn version_at(&self, height: u64) -> u32 {
         self.activations

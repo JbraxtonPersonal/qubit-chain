@@ -599,6 +599,7 @@ impl StateMachine {
         applied_evidence_hashes.sort();
         StateSnapshot {
             chain_id: self.chain_id,
+            protocol: self.protocol.clone(),
             accounts,
             validator_bonds: self.validator_bonds,
             applied_evidence_hashes,
@@ -616,7 +617,7 @@ impl StateMachine {
             // From the snapshot, never recomputed: the id must outlive any
             // change to the validator set.
             chain_id: snapshot.chain_id,
-            protocol: ProtocolSchedule::default(),
+            protocol: snapshot.protocol,
             validator_set,
             accounts,
             validator_bonds: snapshot.validator_bonds,
@@ -629,6 +630,17 @@ impl StateMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restored_state_keeps_the_protocol_schedule_it_was_saved_with() {
+        use crate::protocol::ProtocolSchedule;
+        let keys = ValidatorSetKeys::dev_derived();
+        let schedule = ProtocolSchedule::new(vec![(0, 1), (100, 2)]).unwrap();
+        let sm = StateMachine::new(keys.clone()).with_protocol_schedule(schedule.clone());
+        let restored = StateMachine::from_snapshot(keys, sm.export_snapshot());
+        assert_eq!(restored.protocol_version_at(99), 1);
+        assert_eq!(restored.protocol_version_at(100), 2);
+    }
 
     #[test]
     fn the_same_validators_on_two_networks_get_different_chain_ids() {

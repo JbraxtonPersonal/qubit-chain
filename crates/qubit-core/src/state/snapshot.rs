@@ -9,6 +9,7 @@
 use crate::account::{Account, Address};
 use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
+use crate::protocol::ProtocolSchedule;
 use crate::validator::VALIDATOR_COUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +17,9 @@ pub struct StateSnapshot {
     /// Network identity, fixed at genesis. Stored rather than recomputed so it
     /// cannot change when the validator set does.
     pub chain_id: [u8; 32],
+    /// Which rules apply from which height. Stored so a restart cannot quietly
+    /// swap in a different schedule than the one the chain has been following.
+    pub protocol: ProtocolSchedule,
     pub accounts: Vec<(Address, Account)>,
     pub validator_bonds: [u64; VALIDATOR_COUNT],
     pub applied_evidence_hashes: Vec<[u8; 32]>,
@@ -25,6 +29,12 @@ pub struct StateSnapshot {
 impl Encode for StateSnapshot {
     fn encode(&self, out: &mut Vec<u8>) {
         self.chain_id.encode(out);
+        let activations = self.protocol.activations();
+        (activations.len() as u32).encode(out);
+        for (height, version) in activations {
+            height.encode(out);
+            version.encode(out);
+        }
         (self.accounts.len() as u32).encode(out);
         for (addr, acct) in &self.accounts {
             addr.0.encode(out);
@@ -47,6 +57,23 @@ impl Encode for StateSnapshot {
 impl Decode for StateSnapshot {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
         let (chain_id, mut off) = <[u8; 32]>::decode(buf)?;
+        let (count, n) = u32::decode(&buf[off..])?;
+        off += n;
+        // A schedule is a handful of entries; refuse absurd counts before
+        // allocating anything for them.
+        if count == 0 || count > 1024 {
+            return Err(CoreError::InvalidEncoding);
+        }
+        let mut activations = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let (height, n) = u64::decode(&buf[off..])?;
+            off += n;
+            let (version, n) = u32::decode(&buf[off..])?;
+            off += n;
+            activations.push((height, version));
+        }
+        let protocol =
+            ProtocolSchedule::new(activations).map_err(|_| CoreError::InvalidEncoding)?;
         let (account_len, n) = u32::decode(&buf[off..])?;
         off += n;
         let mut accounts = Vec::with_capacity(account_len as usize);
@@ -86,6 +113,7 @@ impl Decode for StateSnapshot {
         Ok((
             StateSnapshot {
                 chain_id,
+                protocol,
                 accounts,
                 validator_bonds,
                 applied_evidence_hashes,
@@ -104,6 +132,7 @@ mod tests {
     fn snapshot_round_trips_through_codec() {
         let snap = StateSnapshot {
             chain_id: [5u8; 32],
+            protocol: ProtocolSchedule::new(vec![(0, 1), (500, 2)]).unwrap(),
             accounts: vec![
                 (
                     Address([1u8; 32]),

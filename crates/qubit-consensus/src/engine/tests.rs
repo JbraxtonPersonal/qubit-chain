@@ -2154,3 +2154,22 @@ fn queued_evidence_survives_building_a_proposal() {
     let second = engine.build_proposal_block().unwrap();
     assert_eq!(second.evidence.len(), 1);
 }
+
+#[test]
+fn catch_up_refuses_a_block_from_a_version_this_build_lacks() {
+    use qubit_core::protocol::{ProtocolSchedule, SUPPORTED_PROTOCOL_VERSION};
+    let (state, genesis) = dev_genesis();
+    // A fully valid version 1 block; only the schedule says it is the wrong rules.
+    let block = honest_finalized_block(&state, &genesis);
+    let schedule =
+        ProtocolSchedule::new(vec![(0, 1), (1, SUPPORTED_PROTOCOL_VERSION + 1)]).unwrap();
+    let mut node =
+        ConsensusEngine::with_dev_genesis(3, state.with_protocol_schedule(schedule), &genesis);
+
+    assert!(node.catch_up_block(block).is_empty());
+    assert_eq!(
+        node.finalized_height(),
+        0,
+        "an unsupported height must not apply"
+    );
+}
