@@ -10,7 +10,7 @@ QBT launches with no token sale and no set price: the market decides what it is 
 
 New QBT is minted continuously and paid to stakers, at a rate that moves between 3% and 5% a year depending on how much voting stake is bonded. A base fee on every transaction is burned. There is no hard cap.
 
-Decided means James has chosen it. Proposed means it is my default and still open. Anything not marked is proposed.
+Decided means James has chosen it. Proposed means it is a working default and still open. Anything not marked is proposed.
 
 ## Allocation
 
