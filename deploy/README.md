@@ -169,6 +169,13 @@ to trust persisted genesis, or restore the correct one.
 **Data directory (`/var/lib/qubit`).** Durable chain state (redb). Created by
 systemd `StateDirectory=qubit` with mode `0700`. Do not copy between machines.
 
+**No funded accounts at genesis.** A network started from generated keys begins
+with an empty ledger. The eight dev accounts exist only with `--dev-keys`,
+because their secret keys are derived from public constants and anyone could
+spend them. A fresh-key network also gets its own chain id, so transactions
+signed for the dev network cannot be replayed on it. Initial allocations are a
+separate, deliberate step that is not built yet.
+
 **Dev/CI only:** `--dev-keys` uses the old deterministic id-derived keys for
 repeatable local tests. Never use on a real multi-machine testnet.
 

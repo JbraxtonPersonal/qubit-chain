@@ -25,18 +25,35 @@ pub fn dev_genesis() -> (StateMachine, Block) {
     genesis(&ValidatorSetKeys::dev_derived())
 }
 
-/// Build genesis state for the given validator-set registry.
+/// Build genesis for the given validator set with the eight well-known dev
+/// accounts funded. Their secret keys are derived from `[index; 32]`, so anyone
+/// can spend them: only ever use this for dev/CI networks.
 pub fn genesis(validator_set: &ValidatorSetKeys) -> (StateMachine, Block) {
+    let dev_accounts: Vec<(Address, u64)> = (0..DEV_ACCOUNT_COUNT as u8)
+        .map(|i| {
+            let kp = dev_keypair(i);
+            (Address::from_public_key(&kp.public.0), DEV_GENESIS_BALANCE)
+        })
+        .collect();
+    genesis_with_accounts(validator_set, &dev_accounts)
+}
+
+/// Build genesis for `validator_set` with exactly the given funded accounts.
+///
+/// A real network passes its own allocations (or none). It must not use the
+/// dev accounts, because their keys are public.
+pub fn genesis_with_accounts(
+    validator_set: &ValidatorSetKeys,
+    accounts: &[(Address, u64)],
+) -> (StateMachine, Block) {
     let mut state = StateMachine::new(validator_set.clone());
 
     for vid in 0..VALIDATOR_COUNT {
         let _ = state.set_validator_bonded_stake(vid as ValidatorId, DEV_TESTNET_BOND_AMOUNT);
     }
 
-    for i in 0..DEV_ACCOUNT_COUNT as u8 {
-        let kp = dev_keypair(i);
-        let addr = Address::from_public_key(&kp.public.0);
-        state.insert_account(addr, Account::new(DEV_GENESIS_BALANCE));
+    for (addr, balance) in accounts {
+        state.insert_account(*addr, Account::new(*balance));
     }
 
     let state_root = state.state_root();
@@ -61,6 +78,19 @@ pub fn genesis(validator_set: &ValidatorSetKeys) -> (StateMachine, Block) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn genesis_with_no_accounts_funds_nobody() {
+        let (state, block) = genesis_with_accounts(&ValidatorSetKeys::dev_derived(), &[]);
+        assert_eq!(block.header.height, 0);
+        for i in 0..DEV_ACCOUNT_COUNT as u8 {
+            let addr = Address::from_public_key(&dev_keypair(i).public.0);
+            assert!(
+                state.account(&addr).map(|a| a.balance).unwrap_or(0) == 0,
+                "dev account {i} must not be funded on a real network"
+            );
+        }
+    }
 
     #[test]
     fn dev_genesis_funds_eight_accounts() {

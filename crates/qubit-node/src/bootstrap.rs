@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use qubit_consensus::engine::ConsensusEngine;
-use qubit_core::{genesis, ValidatorKeyMaterial, ValidatorSetKeys};
+use qubit_core::{genesis, genesis_with_accounts, ValidatorKeyMaterial, ValidatorSetKeys};
 use qubit_storage::ChainStore;
 
 use crate::keys::{self, KeyMode};
@@ -114,7 +114,13 @@ pub fn bootstrap_engine(
                 path = %db_path.display(),
                 "no durable state; initializing from genesis"
             );
-            let (state, genesis_block) = genesis(&validator_set);
+            // Only a dev network gets the funded dev accounts: their secret keys
+            // are derived from public constants, so on a real network anyone
+            // could spend them.
+            let (state, genesis_block) = match key_mode {
+                KeyMode::Dev => genesis(&validator_set),
+                KeyMode::File { .. } => genesis_with_accounts(&validator_set, &[]),
+            };
             let mut engine = ConsensusEngine::with_genesis(
                 validator_id,
                 state,
@@ -236,6 +242,57 @@ mod tests {
 
         let second = bootstrap_engine(1, &data_dir, &KeyMode::Dev).unwrap();
         assert_eq!(second.store.load_vote_records(1).unwrap(), saved);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A real network built from fresh keys must start with nobody funded: the dev
+    // accounts' secret keys are public, so funding them would hand out the money.
+    #[test]
+    fn a_fresh_key_network_does_not_fund_the_dev_accounts() {
+        use qubit_core::{dev_keypair, Address, DEV_ACCOUNT_COUNT};
+        let dir = tmp_dir("fresh-keys");
+        let materials: Vec<_> = (0..qubit_core::VALIDATOR_COUNT)
+            .map(|_| ValidatorKeyMaterial::generate())
+            .collect();
+        let set = ValidatorSetKeys::new(
+            materials
+                .iter()
+                .map(|m| m.dsa.public.clone())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+            materials
+                .iter()
+                .map(|m| m.kem.public.clone())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+        );
+        let key_file = dir.join("validator.key");
+        let set_file = dir.join("validator-set");
+        materials[0].write(&key_file).unwrap();
+        set.write(&set_file).unwrap();
+
+        let mode = KeyMode::File {
+            key_file,
+            validator_set: set_file,
+        };
+        let booted = bootstrap_engine(0, &dir.join("data"), &mode).unwrap();
+        for i in 0..DEV_ACCOUNT_COUNT as u8 {
+            let addr = Address::from_public_key(&dev_keypair(i).public.0);
+            let funded = booted
+                .engine
+                .state()
+                .account(&addr)
+                .map(|a| a.balance)
+                .unwrap_or(0);
+            assert_eq!(funded, 0, "dev account {i} must not be funded");
+        }
+        assert_ne!(
+            booted.engine.state().chain_id(),
+            &qubit_core::dev_chain_id(),
+            "a fresh-key network must not share the dev chain id"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

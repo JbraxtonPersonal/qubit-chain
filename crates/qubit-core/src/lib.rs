@@ -24,7 +24,8 @@ pub use consensus_vote::{SignedVote, Vote, VoteRecord, VoteSlot, VoteType};
 pub use error::CoreError;
 pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 pub use genesis::{
-    dev_chain_id, dev_genesis, dev_keypair, genesis, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE,
+    dev_chain_id, dev_genesis, dev_keypair, genesis, genesis_with_accounts, DEV_ACCOUNT_COUNT,
+    DEV_GENESIS_BALANCE,
 };
 pub use keyfile::ValidatorKeyMaterial;
 pub use snapshot::{ChainSnapshot, SCHEMA_VERSION};
