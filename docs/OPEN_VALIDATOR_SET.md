@@ -1,6 +1,6 @@
 # Open validator set: draft rules (for review, not built)
 
-Status: draft written 17 Dec 2026. Nothing here is implemented. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
+Status: draft written 17 Dec 2026; accepted by the founder the same day. Implementation starts with the validator registry in state. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
 
 ## What changes
 
@@ -31,7 +31,7 @@ At each boundary:
 
 ## Rules, and why
 
-**Minimum bond: 0.01% of supply** (100,000 QBT at 1B). A share of supply and not a fixed number, so it holds up whatever the price is. It also means at most 10,000 could ever qualify, and the top 100 rule keeps blocks cheap to verify.
+**Minimum bond: 0.001% of current supply** (10,000 QBT at 1B). It follows supply, not price, and supply grows 3% to 5% a year, so it is measured against current supply. It is only a floor against dust validators. The top 100 rule is what limits the set and keeps blocks cheap to verify, so competition for those places, not the floor, sets the real cost of entry. At $1 a coin the floor is $10,000.
 
 **Voting power = bonded stake, capped at 20% of total voting power.** The cap is applied by water-filling: cap the largest, recompute the total, repeat until none exceeds 20%. Stake above the cap earns nothing extra and does not vote. *Edge case:* with fewer than 10 active validators a 20% cap cannot be met (four equal validators are 25% each), so the cap switches on once the active set has 10 or more. Before that the network is openly small and the docs say so.
 
@@ -53,9 +53,14 @@ New state: for each validator its keys, stake, status, jail-until height, unbond
 
 Tests to write first: join and leave across an epoch boundary; the change limit queueing excess joiners; the cap with and without 10 validators; unbonding stake still being slashed; a banned key being refused; every node ranking identically; a certificate verifying against the set at its own height; and a randomized run of joins, leaves and faults that checks all nodes agree.
 
-## Decisions I need from you
+## Changing these later
 
-1. Cap switches on at 10 active validators (my proposal), or a different number.
-2. One-third change limit per epoch, or tighter.
-3. Jail for one epoch, or longer.
-4. Delegation left out of version 2.
+Every number above is a protocol parameter, tied to a protocol version. Changing one means a new version with an activation height. While the founder runs every validator, that is his decision. Once independent validators exist, it takes them installing the upgrade, which is the protection they are owed against rules changing under them. If something goes wrong in version 2, the fix ships the same way, as version 3.
+
+## Decisions (accepted 17 Dec 2026)
+
+1. The 20% cap switches on once the active set has 10 or more validators.
+2. At most one third of voting power changes per epoch.
+3. Jail lasts one epoch.
+4. Delegation is left out of version 2.
+5. Minimum bond is 0.001% of current supply.
