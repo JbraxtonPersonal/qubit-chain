@@ -13,7 +13,8 @@ use qubit_core::dev_keypair;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
 use qubit_core::transaction::{SignedTransaction, Transaction};
 use qubit_node::rpc::{
-    rpc_get_account, rpc_get_balance, rpc_get_consensus_debug, rpc_get_status, rpc_submit_tx,
+    rpc_get_account, rpc_get_balance, rpc_get_block, rpc_get_consensus_debug, rpc_get_status,
+    rpc_submit_tx,
 };
 
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -349,11 +350,20 @@ fn validator_failure_bft_liveness_and_catchup() {
         },
     );
 
+    // Status reports each node's durable head, which can differ by a block for a
+    // moment, so wait for the three to agree rather than sampling once.
+    wait_until_with_diag(
+        "surviving validators report the same state root",
+        Duration::from_secs(30),
+        |_| {},
+        || {
+            let roots: Vec<_> = (0..3u8)
+                .filter_map(|id| rpc_get_status(rpc(id)).ok().map(|(_, r)| r))
+                .collect();
+            roots.len() == 3 && roots[0] == roots[1] && roots[1] == roots[2]
+        },
+    );
     let (_, root0) = rpc_get_status(rpc(0)).unwrap();
-    let (_, root1) = rpc_get_status(rpc(1)).unwrap();
-    let (_, root2) = rpc_get_status(rpc(2)).unwrap();
-    assert_eq!(root0, root1);
-    assert_eq!(root1, root2);
     for id in 0..3u8 {
         assert_eq!(rpc_get_balance(rpc(id), addr0).unwrap(), bal0_final);
         assert_eq!(rpc_get_balance(rpc(id), addr1).unwrap(), bal1_final);
@@ -381,12 +391,20 @@ fn validator_failure_bft_liveness_and_catchup() {
             );
         },
         || {
-            rpc_get_balance(rpc(3), addr1)
+            // The chain keeps producing blocks (and the absent validator's
+            // downtime keeps changing the root) while this runs, so compare the
+            // same block on both nodes instead of a root captured earlier.
+            let balance_ok = rpc_get_balance(rpc(3), addr1)
                 .map(|b| b == bal1_final)
-                .unwrap_or(false)
-                && rpc_get_status(rpc(3))
-                    .map(|(_, r)| r == root0)
-                    .unwrap_or(false)
+                .unwrap_or(false);
+            let Ok((height, _)) = rpc_get_status(rpc(3)) else {
+                return false;
+            };
+            let same_block = |h: u64| match (rpc_get_block(rpc(3), h), rpc_get_block(rpc(0), h)) {
+                (Ok(Some(a)), Ok(Some(b))) => a.hash() == b.hash(),
+                _ => false,
+            };
+            balance_ok && height >= s0h && same_block(height)
         },
     );
 

@@ -32,7 +32,13 @@ impl ConsensusEngine {
         self.enter_round(0)
     }
 
-    /// Catch up to a higher round observed on peers (same live height).
+    /// Jump to a given round at the live height.
+    ///
+    /// Test-only on purpose. The node used to call this with the highest round
+    /// that peers reported over debug RPC, which let one peer's unsigned word
+    /// move this validator to any round. Rounds now advance only through signed
+    /// messages (the skip threshold) and timeouts.
+    #[cfg(test)]
     pub fn sync_to_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
         if round > self.round {
             self.enter_round(round)

@@ -192,10 +192,6 @@ impl NodeRuntime {
         let mut events =
             crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs, &self.store);
 
-        if tick % REBROADCAST_EVERY == 0 {
-            events.extend(self.converge_rounds_with_peers());
-        }
-
         self.probe_absent_peers(&mut events);
 
         let mut engine = self.consensus.lock().unwrap();
@@ -229,35 +225,6 @@ impl NodeRuntime {
             let h: NodeHealth = observe::snapshot(&self.consensus, &self.registry);
             observe::logging::log_health_snapshot(&h);
         }
-    }
-
-    /// Pull lagging validators up to the maximum round observed at the same live height.
-    fn converge_rounds_with_peers(&self) -> Vec<ConsensusEvent> {
-        let (live_height, local_round) = {
-            let engine = self.consensus.lock().unwrap();
-            (engine.height(), engine.round())
-        };
-
-        let mut rounds = vec![local_round];
-        for peer in &self.peer_rpcs {
-            if let Ok(d) = crate::rpc::rpc_get_consensus_debug(*peer) {
-                if d.live_height == live_height {
-                    rounds.push(d.round);
-                }
-            }
-        }
-
-        let max_round = *rounds.iter().max().unwrap_or(&local_round);
-
-        if local_round >= max_round {
-            return Vec::new();
-        }
-
-        let mut engine = self.consensus.lock().unwrap();
-        if engine.height() != live_height {
-            return Vec::new();
-        }
-        engine.sync_to_round(max_round)
     }
 
     /// Mark validators absent/present from encrypted gossip connectivity, not RPC.
