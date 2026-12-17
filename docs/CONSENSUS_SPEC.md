@@ -280,15 +280,24 @@ one block later. The set is recomputed from the registry and the set in force:
 3. Candidates are ranked by bonded stake, ties by public key bytes, and join in
    rank order. In a full set (100) a candidate must outrank the weakest member
    to take its place.
-4. Joiners may bring in at most one third of the old set's voting power. The
-   first candidate that does not fit, and everyone ranked below it, waits for
-   the next epoch (strict order, so a smaller stake cannot jump the queue). A
-   set with nobody left from the old one is rebuilt without the limit.
+4. Voting power may grow by at most one third of the old set's total per
+   epoch, and one budget covers everything that adds power. Members that top up
+   their bond spend it first, in key order, and get a partial top-up when the
+   budget runs short; the rest follows in later epochs. Joiners spend what is
+   left: the first candidate that does not fit, and everyone ranked below it,
+   waits for the next epoch (strict order, so a smaller stake cannot jump the
+   queue). A member already held at the cap asks for nothing more, so a large
+   stake the cap holds back does not use the budget every epoch. A set with
+   nobody left from the old one is rebuilt without the limit.
 5. Voting power is bonded stake. From 10 members on, powers are capped by
    water-filling so no member holds more than 20% of the total.
 
-Stake changes of existing members take effect at the next boundary and do not
-count against the join limit; the cap bounds how much any one of them matters.
+Power that goes away is not limited, because it cannot be: a member that
+unbonds, is slashed, jailed or banned no longer has the stake that gave it the
+power. So the limit is on power being added, not on the total moving. Without
+the top-up rule, one of four equal members could raise its bond tenfold and
+hold about 77% of the power one epoch later.
+
 The state keeps the last two sets (the current one and the one before it), each
 with its start height, in key order; a validator's position in its epoch's set
 is its id for that epoch only. Each validator's registry status is updated at
@@ -334,9 +343,14 @@ and of every withdrawal still unbonding is burned, rounded down piece by piece,
 and the key is banned for good. A banned key cannot bond again but can still
 withdraw what is left. The validator keeps its seat until the next epoch
 boundary, because powers are fixed per epoch; the boundary then leaves it out.
-Evidence against a key with no stake, or one already banned, is recorded as
-used and changes nothing else, so one offence cannot be punished twice and a
-block that carries a duplicate is still valid. Before staking the evidence also
+Evidence is refused, and not remembered, unless the key is in the registry and
+not yet banned and the votes are from a height before the block that carries
+it. Anyone can make a key and sign two conflicting votes for free, and every
+accepted proof is kept for replay protection, so proof that punishes nobody
+would be a free way to make the state grow. The same rule means a key is
+punished once however many pieces of evidence exist. A proposer tries each
+queued item on a scratch copy of the state first, so it never builds a block
+that a node would refuse. Before staking the evidence also
 names the signer, which must be the key the fixed validator set assigns to that
 seat, and the punishment is the old one.
 

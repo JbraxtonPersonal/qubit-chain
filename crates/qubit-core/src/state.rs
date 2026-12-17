@@ -308,7 +308,7 @@ impl StateMachine {
         // votes for the block, not after it fails to apply.
         let last_commit_mask = self.verify_last_commit(block)?;
 
-        self.apply_evidence(&block.evidence, expected)?;
+        self.apply_evidence(&block.evidence, height, expected)?;
 
         let ctx = TxContext {
             height,
@@ -335,11 +335,12 @@ impl StateMachine {
     fn apply_evidence(
         &mut self,
         evidence: &[EquivocationEvidence],
+        height: u64,
         protocol_version: u32,
     ) -> Result<(), CoreError> {
         for item in evidence {
             if protocol_version >= STAKING_VERSION {
-                self.apply_staking_evidence(item)?;
+                self.apply_staking_evidence(item, height)?;
             } else {
                 self.apply_equivocation_evidence(item)?;
             }
@@ -347,14 +348,50 @@ impl StateMachine {
         Ok(())
     }
 
+    /// Apply evidence the way the block at `height` would, for a proposer that
+    /// is deciding what to include. The state is changed only if it succeeds.
+    pub fn apply_evidence_at(
+        &mut self,
+        evidence: &EquivocationEvidence,
+        height: u64,
+    ) -> Result<(), CoreError> {
+        let version = self.protocol.version_at(height);
+        self.apply_evidence(std::slice::from_ref(evidence), height, version)
+    }
+
     /// Punish a key that signed two conflicting votes: burn a share of
     /// everything it has locked (unbonding stake included, so leaving does not
-    /// help) and ban it for good. Evidence against a key that is unknown, or
-    /// already banned, is recorded as used and changes nothing else, so a
-    /// second copy of the same offence cannot be punished twice and a proposer
-    /// that includes it does not make its block invalid.
-    fn apply_staking_evidence(&mut self, evidence: &EquivocationEvidence) -> Result<(), CoreError> {
+    /// help) and ban it for good.
+    ///
+    /// Refused unless the key is in the registry and not yet banned, and the
+    /// votes are from before this block. Anyone can make a key and sign two
+    /// conflicting votes for nothing, and every accepted proof is kept for
+    /// replay protection, so proof that punishes nobody would be a free way to
+    /// grow the state. A banned key cannot be punished twice either.
+    fn apply_staking_evidence(
+        &mut self,
+        evidence: &EquivocationEvidence,
+        height: u64,
+    ) -> Result<(), CoreError> {
         evidence.verify_signer(&self.chain_id)?;
+        if evidence.vote_a.vote.height >= height {
+            return Err(CoreError::InvalidEvidence(
+                "evidence is about a height that has not finished".into(),
+            ));
+        }
+        match self.registry.get(&evidence.signer) {
+            None => {
+                return Err(CoreError::InvalidEvidence(
+                    "evidence is against a key with no stake".into(),
+                ))
+            }
+            Some(entry) if entry.banned => {
+                return Err(CoreError::InvalidEvidence(
+                    "evidence is against a key that is already banned".into(),
+                ))
+            }
+            Some(_) => {}
+        }
         if !self
             .applied_evidence_hashes
             .insert(evidence.evidence_hash())
@@ -363,14 +400,9 @@ impl StateMachine {
                 hash: evidence.evidence_hash(),
             });
         }
-        match self.registry.get(&evidence.signer) {
-            Some(entry) if !entry.banned => {
-                self.registry
-                    .slash(&evidence.signer, self.staking.equivocation_slash_bps)?;
-                self.registry.ban(&evidence.signer)?;
-            }
-            _ => {}
-        }
+        self.registry
+            .slash(&evidence.signer, self.staking.equivocation_slash_bps)?;
+        self.registry.ban(&evidence.signer)?;
         Ok(())
     }
 

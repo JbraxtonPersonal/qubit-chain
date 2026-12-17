@@ -288,10 +288,13 @@ fn boot_and_advance(base: &Path, target_height: u64) -> (Vec<Child>, u64, [u8; 3
     // those empty blocks don't change state, so every node's root/balances stay
     // identical. Anchoring on the min avoids a false failure when one node has
     // raced a block ahead, while still proving each node persisted real progress.
-    let (_, before_root) = rpc_get_status(rpc(0)).unwrap();
-    let before_height = (0..4u8)
-        .filter_map(|id| rpc_get_status(rpc(id)).ok().map(|(h, _)| h))
-        .min()
+    // The root has to come from the same node and moment as the height it is
+    // compared against: a root belongs to one height, and even empty blocks
+    // move it. Taking the root from node 0 and the height from whichever node
+    // was lowest compared two different heights whenever node 0 was ahead.
+    let (before_height, before_root) = (0..4u8)
+        .filter_map(|id| rpc_get_status(rpc(id)).ok())
+        .min_by_key(|(h, _)| *h)
         .expect("at least one validator reachable for height floor");
     (
         nodes,

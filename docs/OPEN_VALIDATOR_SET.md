@@ -1,4 +1,4 @@
-# Open validator set: draft rules (for review, not built)
+# Open validator set: accepted rules (steps 1 to 4 built, not active)
 
 Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) step 2 (the epoch boundary that computes the active set, the join limit, the 20% cap and the kept set history) and step 3 (per-height validator views so certificates and the previous block's commit are read against the set that signed them, the consensus engine reading its quorum, skip threshold and seat from those views, and a stake-weighted proposer) and step 4 (punishment by registry key: double-signing evidence that carries the signer's key, the 5% burn and ban reaching unbonding stake too, and per-epoch downtime counting with the 0.1% burn and a one-epoch jail) are built and tested but not active, because the software still refuses protocol version 2. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
 
@@ -35,9 +35,9 @@ At each boundary:
 
 **Voting power = bonded stake, capped at 20% of total voting power.** The cap is applied by water-filling: cap the largest, recompute the total, repeat until none exceeds 20%. Stake above the cap earns nothing extra and does not vote. *Edge case:* with fewer than 10 active validators a 20% cap cannot be met (four equal validators are 25% each), so the cap switches on once the active set has 10 or more. Before that the network is openly small and the docs say so.
 
-**Change limit: at most one third of voting power may change per epoch.** New validators beyond that wait in a queue for the next epoch. This matters for safety: a signed certificate has to stay verifiable against the set that signed it, and a set that could be replaced wholesale in one step would break that. Old sets are kept for as long as a certificate might need them (the reviewer's R3-04).
+**Change limit: at most one third of the previous total voting power may be added per epoch.** Members raising their own bond spend this budget first, and new validators spend what is left; whatever does not fit waits for the next epoch. Power that goes away (unbonding, slashing, jailing) is applied at once, because the stake behind it is gone. This matters for safety: a signed certificate has to stay verifiable against the set that signed it, and a set that could be replaced wholesale in one step would break that. Old sets are kept for as long as a certificate might need them (the reviewer's R3-04).
 
-**Proposer: weighted rotation.** Each validator proposes in proportion to its voting power, using a deterministic schedule (no randomness yet), so a validator with twice the power proposes twice as often.
+**Proposer: weighted draw.** Each height and round, the proposer is drawn by hashing the chain id, height and round and walking the validators by voting power. Everyone computes the same answer, and over time a validator with twice the power proposes about twice as often. It is not an exact rotation: a small validator can propose twice in a row.
 
 **Unbonding: 21 days, and still slashable.** Evidence of double-signing stays valid for at least 21 days, so a validator cannot sign badly and leave before it can be punished.
 
@@ -60,7 +60,7 @@ Every number above is a protocol parameter, tied to a protocol version. Changing
 ## Decisions (accepted 17 Dec 2026)
 
 1. The 20% cap switches on once the active set has 10 or more validators.
-2. At most one third of voting power changes per epoch.
+2. At most one third of voting power is added per epoch (top-ups included).
 3. Jail lasts one epoch.
 4. Delegation is left out of version 2.
 5. Minimum bond is 0.001% of current supply.

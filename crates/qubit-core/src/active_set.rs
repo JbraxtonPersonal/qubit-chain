@@ -14,16 +14,22 @@
 //! 3. Candidates are ranked by bonded stake, ties broken by public key bytes.
 //!    They join in rank order. When the set is full a candidate takes the place
 //!    of the weakest member only if it outranks that member.
-//! 4. Joiners may bring in at most one third of the previous set's voting
-//!    power per epoch. The first candidate that does not fit, and everyone
-//!    ranked below it, waits for the next epoch.
+//! 4. Voting power may grow by at most one third of the previous set's total
+//!    per epoch, and that one budget is shared. Members already in the set
+//!    spend it first, in key order, when they top up their bond (a partial
+//!    top-up is granted when the budget runs short, and the rest waits for the
+//!    next epoch). Joiners spend what is left: the first candidate that does
+//!    not fit, and everyone ranked below it, waits.
 //! 5. Voting power is bonded stake, capped by water-filling so that no member
 //!    holds more than the cap share, once the set is large enough for a cap
 //!    to be possible.
 //!
-//! Stake changes of members already in the set take effect at the next
-//! boundary without counting against the limit: they are the member's own
-//! coins, and the cap bounds how much any one of them can matter.
+//! Power that goes away is not limited, because it cannot be: a member that
+//! unbonds, is slashed, jailed or banned no longer has the stake that gave it
+//! the power, so keeping the power would mean counting coins that are gone.
+//! A top-up is limited, because someone choosing to add stake could otherwise
+//! take most of the voting power in a single epoch, for example one of four
+//! equal members raising its bond tenfold.
 
 use std::collections::BTreeMap;
 
@@ -120,17 +126,18 @@ pub fn select_active_set(
     min_bond: Amount,
     params: &StakingParams,
 ) -> ActiveSet {
-    // Who stays: previous members that are still eligible, at current stake.
+    // Who stays: previous members that are still eligible. A smaller stake
+    // takes effect at once; a larger one is handled by the budget below.
     let mut members: BTreeMap<ValidatorKey, Amount> = BTreeMap::new();
     for old in previous {
         if let Some(entry) = registry.get(&old.key) {
             if eligible(entry, min_bond) {
-                members.insert(old.key, entry.bonded);
+                members.insert(old.key, entry.bonded.min(old.power));
             }
         }
     }
 
-    // A third of the power that was in force may change hands. With nobody
+    // A third of the power that was in force may be added. With nobody
     // left to keep continuity with, there is nothing to protect.
     let previous_total = previous
         .iter()
@@ -140,6 +147,27 @@ pub fn select_active_set(
     } else {
         previous_total / 3
     };
+
+    // Top-ups by members, before any joiner. A member already at the cap asks
+    // for nothing more, so a large stake held back by the cap does not eat the
+    // budget every epoch for power it would never receive.
+    let ceiling = if previous.len() >= params.cap_min_validators {
+        mul_div(previous_total, Amount::from(params.cap_bps), 10_000)
+    } else {
+        Amount::MAX
+    };
+    for old in previous {
+        let Some(power) = members.get_mut(&old.key) else {
+            continue;
+        };
+        let bonded = registry.get(&old.key).map_or(0, |e| e.bonded);
+        let want = bonded.min(ceiling.max(old.power));
+        if want > old.power {
+            let grant = (want - old.power).min(budget);
+            *power = old.power + grant;
+            budget -= grant;
+        }
+    }
 
     let mut candidates: Vec<(ValidatorKey, Amount)> = registry
         .iter()
@@ -322,6 +350,73 @@ mod tests {
         assert_eq!(keys_of(&third), vec![1, 2, 3, 4, 5, 6]);
         let fourth = pick(&r, &third.members, 100);
         assert_eq!(keys_of(&fourth), vec![1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    fn power_of(set: &ActiveSet, n: u8) -> Amount {
+        set.members
+            .iter()
+            .find(|m| m.key == key(n))
+            .map_or(0, |m| m.power)
+    }
+
+    #[test]
+    fn a_top_up_cannot_take_over_the_set_in_one_epoch() {
+        // Four equal members; one raises its bond tenfold.
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100), (4, 100)]);
+        let first = pick(&r, &[], 10);
+        r.bond(&key(1), &[1; KEM_PUBKEY_LEN], 900, 1).unwrap();
+
+        let second = pick(&r, &first.members, 10);
+        // A third of 400 may be added: 133, not the 900 asked for.
+        assert_eq!(power_of(&second, 1), 233);
+        assert_eq!(second.total_power(), 533);
+
+        // The rest follows in later epochs, never faster than a third.
+        let third = pick(&r, &second.members, 10);
+        assert!(power_of(&third, 1) - power_of(&second, 1) <= second.total_power() / 3);
+        assert!(power_of(&third, 1) > power_of(&second, 1));
+    }
+
+    #[test]
+    fn a_smaller_stake_takes_effect_at_once() {
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100)]);
+        let first = pick(&r, &[], 10);
+        r.begin_unbond(&key(1), 60, 99).unwrap();
+        let second = pick(&r, &first.members, 10);
+        assert_eq!(power_of(&second, 1), 40);
+        assert_eq!(power_of(&second, 2), 100);
+    }
+
+    #[test]
+    fn top_ups_are_served_before_joiners_and_in_key_order() {
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100), (9, 50)]);
+        let first = pick(&r, &[], 3);
+        assert_eq!(keys_of(&first), vec![1, 2, 3]);
+        r.bond(&key(3), &[3; KEM_PUBKEY_LEN], 400, 1).unwrap();
+        r.bond(&key(2), &[2; KEM_PUBKEY_LEN], 400, 1).unwrap();
+        // Budget is 100. Key 2 comes before key 3, so it takes all of it, and
+        // the candidate waits behind both.
+        let second = pick(&r, &first.members, 4);
+        assert_eq!(power_of(&second, 2), 200);
+        assert_eq!(power_of(&second, 3), 100);
+        assert_eq!(power_of(&second, 9), 0);
+    }
+
+    #[test]
+    fn a_member_held_at_the_cap_does_not_use_up_the_budget() {
+        // Ten members, one of which holds far more stake than the cap lets it
+        // use. It must not ask for the extra every epoch.
+        let mut stakes: Vec<(u8, Amount)> = (1..=9).map(|n| (n, 1_000)).collect();
+        stakes.push((10, 1_000_000));
+        let r = registry_of(&stakes);
+        let first = pick(&r, &[], 20);
+        let cap = mul_div(first.total_power(), 2_000, 10_000);
+        assert!(power_of(&first, 10) <= cap);
+        let second = pick(&r, &first.members, 20);
+        assert_eq!(
+            first.members, second.members,
+            "nothing changed, so nothing moves"
+        );
     }
 
     #[test]

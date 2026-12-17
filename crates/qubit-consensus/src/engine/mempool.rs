@@ -62,6 +62,21 @@ impl ConsensusEngine {
         // proposal failed its preview and this proposer produced nothing.
         let mut scratch = self.state.clone();
         let ctx = self.state.tx_context(self.height);
+
+        // Evidence goes first on the scratch copy, in the order a block applies
+        // it, so what is chosen here is what the block will accept: a key that
+        // an earlier item in the same block already banned, or one that has
+        // nothing left to punish, is left out. It stays queued until a block
+        // that carries it is finalized, so a proposal that fails or loses its
+        // round does not lose it.
+        let evidence: Vec<_> = self
+            .pending_evidence
+            .iter()
+            .filter(|e| scratch.apply_evidence_at(e, self.height).is_ok())
+            .take(MAX_EVIDENCE_PER_BLOCK)
+            .cloned()
+            .collect();
+
         let mut txs = Vec::new();
         for tx in &self.mempool {
             if txs.len() >= MAX_TRANSACTIONS_PER_BLOCK {
@@ -71,16 +86,6 @@ impl ConsensusEngine {
                 txs.push(tx.clone());
             }
         }
-
-        // Evidence stays queued until a block that carries it is finalized. A
-        // proposal that fails or loses its round must not lose it.
-        let evidence: Vec<_> = self
-            .pending_evidence
-            .iter()
-            .filter(|e| !self.state.evidence_applied(&e.evidence_hash()))
-            .take(MAX_EVIDENCE_PER_BLOCK)
-            .cloned()
-            .collect();
 
         let mut block = Block {
             header: BlockHeader {

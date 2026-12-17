@@ -57,7 +57,7 @@ fn double_signing_burns_five_percent_of_bonded_and_unbonding_stake_and_bans() {
     sm.registry.begin_unbond(&key, 400_000, 1_000).unwrap();
     let supply = sm.total_supply().unwrap();
 
-    sm.apply_evidence(&[double_sign(&sm, &kps[0], 3)], V2)
+    sm.apply_evidence(&[double_sign(&sm, &kps[0], 3)], 5, V2)
         .unwrap();
 
     let entry = sm.registry().get(&key).unwrap();
@@ -76,20 +76,21 @@ fn double_signing_burns_five_percent_of_bonded_and_unbonding_stake_and_bans() {
 }
 
 #[test]
-fn the_same_evidence_cannot_be_used_twice_and_a_banned_key_is_not_punished_again() {
+fn a_key_is_punished_once_however_much_evidence_there_is() {
     let (mut sm, kps) = state_with_real_keys(1);
     let first = double_sign(&sm, &kps[0], 3);
-    sm.apply_evidence(std::slice::from_ref(&first), V2).unwrap();
-    assert!(matches!(
-        sm.apply_evidence(&[first], V2),
-        Err(CoreError::EvidenceReplay { .. })
-    ));
-
-    let after_first = sm.registry().get(&kps[0].public.0).unwrap().bonded;
-    // A different offence by the same, already banned, key: accepted so a
-    // block carrying it is still valid, but the stake is not cut again.
-    sm.apply_evidence(&[double_sign(&sm, &kps[0], 4)], V2)
+    sm.apply_evidence(std::slice::from_ref(&first), 5, V2)
         .unwrap();
+    let after_first = sm.registry().get(&kps[0].public.0).unwrap().bonded;
+    let used = sm.state_root();
+
+    // The same proof again, and a different offence by the now banned key:
+    // both refused, so a banned key cannot make the state grow or be cut twice.
+    assert!(sm.apply_evidence(&[first], 5, V2).is_err());
+    assert!(sm
+        .apply_evidence(&[double_sign(&sm, &kps[0], 4)], 5, V2)
+        .is_err());
+    assert_eq!(sm.state_root(), used);
     assert_eq!(
         sm.registry().get(&kps[0].public.0).unwrap().bonded,
         after_first
@@ -97,14 +98,41 @@ fn the_same_evidence_cannot_be_used_twice_and_a_banned_key_is_not_punished_again
 }
 
 #[test]
-fn evidence_against_a_key_with_no_stake_changes_nothing_but_is_used_up() {
+fn evidence_against_a_key_with_no_stake_is_refused_and_not_remembered() {
     let (mut sm, _) = state_with_real_keys(1);
     let stranger = dev_validator_keypair(7);
     let ev = double_sign(&sm, &stranger, 3);
-    let registry_before = sm.registry().clone();
-    sm.apply_evidence(std::slice::from_ref(&ev), V2).unwrap();
-    assert_eq!(sm.registry(), &registry_before);
-    assert!(sm.evidence_applied(&ev.evidence_hash()));
+    let root = sm.state_root();
+    assert!(matches!(
+        sm.apply_evidence(std::slice::from_ref(&ev), 5, V2),
+        Err(CoreError::InvalidEvidence(_))
+    ));
+    assert_eq!(sm.state_root(), root);
+    assert!(!sm.evidence_applied(&ev.evidence_hash()));
+}
+
+#[test]
+fn evidence_about_a_height_that_has_not_finished_is_refused() {
+    let (mut sm, kps) = state_with_real_keys(1);
+    // Votes for height 5 cannot be proof inside the block at height 5.
+    assert!(sm
+        .apply_evidence(&[double_sign(&sm, &kps[0], 5)], 5, V2)
+        .is_err());
+    assert!(sm
+        .apply_evidence(&[double_sign(&sm, &kps[0], 4)], 5, V2)
+        .is_ok());
+}
+
+#[test]
+fn old_evidence_still_works_while_the_stake_is_locked() {
+    let (mut sm, kps) = state_with_real_keys(1);
+    let key = kps[0].public.0;
+    // It has left the active set and is withdrawing everything.
+    sm.registry.begin_unbond(&key, STAKE, 1_000_000).unwrap();
+    let ev = double_sign(&sm, &kps[0], 3);
+    sm.apply_evidence(&[ev], 900_000, V2).unwrap();
+    let entry = sm.registry().get(&key).unwrap();
+    assert_eq!(entry.unbonding[0].amount, STAKE - STAKE / 20);
 }
 
 #[test]
@@ -114,20 +142,20 @@ fn bad_evidence_is_refused() {
     let mut forged = double_sign(&sm, &kps[0], 3);
     forged.signer = dev_validator_keypair(5).public.0;
     assert!(matches!(
-        sm.apply_evidence(&[forged], V2),
+        sm.apply_evidence(&[forged], 5, V2),
         Err(CoreError::InvalidEvidence(_))
     ));
     // Two votes for the same block are not a conflict.
     let mut same = double_sign(&sm, &kps[0], 3);
     same.vote_b = same.vote_a.clone();
-    assert!(sm.apply_evidence(&[same], V2).is_err());
+    assert!(sm.apply_evidence(&[same], 5, V2).is_err());
 }
 
 #[test]
 fn a_banned_key_cannot_bond_again_but_can_still_withdraw_what_is_left() {
     let (mut sm, kps) = state_with_real_keys(1);
     let key = kps[0].public.0;
-    sm.apply_evidence(&[double_sign(&sm, &kps[0], 3)], V2)
+    sm.apply_evidence(&[double_sign(&sm, &kps[0], 3)], 5, V2)
         .unwrap();
     assert!(sm
         .registry
@@ -141,7 +169,7 @@ fn a_banned_key_cannot_bond_again_but_can_still_withdraw_what_is_left() {
 fn a_banned_validator_is_left_out_of_the_next_set() {
     let (mut sm, kps) = state_with_real_keys(3);
     sm.settle_staking(EPOCH, V2).unwrap();
-    sm.apply_evidence(&[double_sign(&sm, &kps[1], 3)], V2)
+    sm.apply_evidence(&[double_sign(&sm, &kps[1], 3)], 5, V2)
         .unwrap();
     // It keeps its seat for the rest of the epoch: powers are fixed at the
     // boundary so nobody's weight changes in the middle of a round.
