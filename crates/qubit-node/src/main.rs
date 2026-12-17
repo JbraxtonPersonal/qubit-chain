@@ -60,7 +60,12 @@ fn run_node() {
         store,
         material,
         validator_set,
-    } = match bootstrap_engine(config.validator_id, &config.data_dir, &config.key_mode) {
+    } = match bootstrap_engine(
+        config.validator_id,
+        &config.data_dir,
+        &config.key_mode,
+        &config.network,
+    ) {
         Ok(b) => b,
         Err(e) => {
             tracing::error!(error = %e, "failed to initialize node (keys/storage)");

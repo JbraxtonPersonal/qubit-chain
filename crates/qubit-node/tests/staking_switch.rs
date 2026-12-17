@@ -1,0 +1,153 @@
+//! Four real node processes cross the switch from the fixed validator set to
+//! the open one (protocol version 2) and keep finalizing, with a transfer
+//! before the switch and another after it.
+//! Run: cargo test -p qubit-node --release --test staking_switch -- --ignored --nocapture
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use qubit_core::account::Address;
+use qubit_core::dev_keypair;
+use qubit_core::genesis::DEV_GENESIS_BALANCE;
+use qubit_core::transaction::{SignedTransaction, Transaction};
+use qubit_node::rpc::{
+    rpc_get_account, rpc_get_balance, rpc_get_block, rpc_get_status, rpc_submit_tx,
+};
+
+const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+const PORT_BASE: u16 = 26000;
+/// First height on the open set, and its epoch length: small so the test also
+/// crosses an epoch boundary on the new rules.
+const STAKING_FROM: u64 = 8;
+const EPOCH_BLOCKS: u64 = 5;
+
+fn gossip_addr(id: u8) -> SocketAddr {
+    SocketAddr::new(LOCALHOST, PORT_BASE + id as u16)
+}
+
+fn rpc(id: u8) -> SocketAddr {
+    SocketAddr::new(LOCALHOST, PORT_BASE + 100 + id as u16)
+}
+
+fn data_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("qubit-staking-switch-{}", std::process::id()))
+}
+
+fn spawn_node(id: u8) -> Child {
+    let peers = (0..4u8)
+        .filter(|&p| p != id)
+        .map(|p| gossip_addr(p).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    Command::new(env!("CARGO_BIN_EXE_qubit-node"))
+        .args([
+            "--id",
+            &id.to_string(),
+            "--listen",
+            &gossip_addr(id).to_string(),
+            "--rpc",
+            &rpc(id).to_string(),
+            "--peers",
+            &peers,
+            "--data-dir",
+            data_dir().to_str().unwrap(),
+            "--dev-keys",
+            "--staking-from",
+            &STAKING_FROM.to_string(),
+            "--epoch-blocks",
+            &EPOCH_BLOCKS.to_string(),
+        ])
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn height(id: u8) -> u64 {
+    rpc_get_status(rpc(id)).map(|(h, _)| h).unwrap_or(0)
+}
+
+fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < limit, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn send(from_seed: u8, to: Address, amount: u64) {
+    let sender = dev_keypair(from_seed);
+    let from = Address::from_public_key(&sender.public.0);
+    let (_, nonce) = rpc_get_account(rpc(0), from).unwrap();
+    let body = Transaction::transfer(sender.public.0, to, amount as _, nonce);
+    let sig = sender.sign(&body.signing_bytes(&qubit_core::dev_chain_id()));
+    rpc_submit_tx(
+        rpc(0),
+        &SignedTransaction {
+            tx: body,
+            signature: sig.0,
+        },
+    )
+    .expect("submit");
+}
+
+#[test]
+#[ignore]
+fn four_processes_cross_into_the_open_validator_set() {
+    let _ = std::fs::remove_dir_all(data_dir());
+    let mut nodes: Vec<Child> = (0..4u8).map(spawn_node).collect();
+
+    wait_until("nodes to start", Duration::from_secs(60), || {
+        (0..4u8).all(|id| rpc_get_status(rpc(id)).is_ok())
+    });
+    wait_until("height 3", Duration::from_secs(90), || {
+        (0..4u8).all(|id| height(id) >= 3)
+    });
+
+    let to = Address::from_public_key(&dev_keypair(1).public.0);
+    send(0, to, 100);
+    let after_first = DEV_GENESIS_BALANCE + 100;
+    wait_until(
+        "transfer before the switch",
+        Duration::from_secs(60),
+        || (0..4u8).all(|id| rpc_get_balance(rpc(id), to).ok() == Some(after_first)),
+    );
+    assert!(
+        (0..4u8).all(|id| height(id) < STAKING_FROM + 3),
+        "the first transfer should land on the old rules"
+    );
+
+    // Two epochs past the switch.
+    let target = STAKING_FROM + 2 * EPOCH_BLOCKS + 2;
+    wait_until("the open set to run", Duration::from_secs(180), || {
+        (0..4u8).all(|id| height(id) >= target)
+    });
+
+    // Blocks carry the version their height calls for, on every node.
+    for id in 0..4u8 {
+        for (h, want) in [(STAKING_FROM - 1, 1), (STAKING_FROM, 2), (target, 2)] {
+            let block = rpc_get_block(rpc(id), h).unwrap().expect("block exists");
+            assert_eq!(block.header.protocol_version, want, "node {id} height {h}");
+        }
+    }
+
+    send(0, to, 7);
+    let after_second = after_first + 7;
+    wait_until("transfer after the switch", Duration::from_secs(60), || {
+        (0..4u8).all(|id| rpc_get_balance(rpc(id), to).ok() == Some(after_second))
+    });
+
+    // Still moving: the chain did not just stall after the last transfer.
+    let before = height(0);
+    wait_until("more blocks", Duration::from_secs(60), || {
+        height(0) > before
+    });
+
+    for mut node in nodes.drain(..) {
+        let _ = node.kill();
+        let _ = node.wait();
+    }
+    let _ = std::fs::remove_dir_all(data_dir());
+}

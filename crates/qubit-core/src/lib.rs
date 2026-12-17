@@ -31,8 +31,8 @@ pub use consensus_vote::{SignedVote, Vote, VoteRecord, VoteSlot, VoteType};
 pub use error::CoreError;
 pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 pub use genesis::{
-    dev_chain_id, dev_genesis, dev_keypair, genesis, genesis_block, genesis_with_accounts,
-    DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE,
+    dev_accounts, dev_chain_id, dev_genesis, dev_keypair, genesis, genesis_block, genesis_on,
+    genesis_with_accounts, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE,
 };
 pub use keyfile::ValidatorKeyMaterial;
 pub use registry::{Registry, StakingError, StakingParams, ValidatorKey, ValidatorStatus};

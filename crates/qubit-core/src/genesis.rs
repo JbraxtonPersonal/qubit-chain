@@ -30,13 +30,17 @@ pub fn dev_genesis() -> (StateMachine, Block) {
 /// accounts funded. Their secret keys are derived from `[index; 32]`, so anyone
 /// can spend them: only ever use this for dev/CI networks.
 pub fn genesis(validator_set: &ValidatorSetKeys) -> (StateMachine, Block) {
-    let dev_accounts: Vec<(Address, Amount)> = (0..DEV_ACCOUNT_COUNT as u8)
+    genesis_with_accounts(validator_set, &dev_accounts())
+}
+
+/// The eight well-known funded dev accounts (public keys, so dev/CI only).
+pub fn dev_accounts() -> Vec<(Address, Amount)> {
+    (0..DEV_ACCOUNT_COUNT as u8)
         .map(|i| {
             let kp = dev_keypair(i);
             (Address::from_public_key(&kp.public.0), DEV_GENESIS_BALANCE)
         })
-        .collect();
-    genesis_with_accounts(validator_set, &dev_accounts)
+        .collect()
 }
 
 /// Build genesis for `validator_set` with exactly the given funded accounts.
@@ -47,8 +51,17 @@ pub fn genesis_with_accounts(
     validator_set: &ValidatorSetKeys,
     accounts: &[(Address, Amount)],
 ) -> (StateMachine, Block) {
-    let mut state = StateMachine::new(validator_set.clone());
+    genesis_on(StateMachine::new(validator_set.clone()), accounts)
+}
 
+/// Like [`genesis_with_accounts`] but on a state the caller has already
+/// configured (a protocol schedule, staking numbers). The validator set is the
+/// one the state was built with.
+pub fn genesis_on(
+    mut state: StateMachine,
+    accounts: &[(Address, Amount)],
+) -> (StateMachine, Block) {
+    let validator_set = state.validator_set().clone();
     for vid in 0..validator_set.len() {
         let _ = state.set_validator_bonded_stake(vid as ValidatorId, DEV_TESTNET_BOND_AMOUNT);
     }

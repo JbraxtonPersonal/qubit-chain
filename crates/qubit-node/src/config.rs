@@ -70,6 +70,18 @@ pub struct NodeConfig {
     /// Always-on metrics/health HTTP endpoint (`/metrics`, `/healthz`).
     pub metrics: SocketAddr,
     pub key_mode: KeyMode,
+    pub network: NetworkOptions,
+}
+
+/// Rules a dev network is created with. They only matter when the chain is
+/// first created: a node that resumes reads them back from its own saved
+/// state, so a changed flag can never move a running chain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetworkOptions {
+    /// First height on the open validator set (protocol version 2).
+    pub staking_from: Option<u64>,
+    /// Blocks per epoch, for a network that wants shorter ones than mainline.
+    pub epoch_blocks: Option<u64>,
 }
 
 pub fn parse_node_config() -> Result<NodeConfig, String> {
@@ -85,6 +97,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut dev_validators = qubit_core::VALIDATOR_COUNT;
     let mut key_file: Option<PathBuf> = None;
     let mut validator_set: Option<PathBuf> = None;
+    let mut network = NetworkOptions::default();
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -174,6 +187,28 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 let raw = args.get(i).ok_or("missing --validator-set value")?;
                 validator_set = Some(PathBuf::from(raw));
             }
+            "--staking-from" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --staking-from value")?;
+                let height: u64 = raw
+                    .parse()
+                    .map_err(|e| format!("invalid --staking-from: {e}"))?;
+                if height == 0 {
+                    return Err("--staking-from must be at least 1".into());
+                }
+                network.staking_from = Some(height);
+            }
+            "--epoch-blocks" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --epoch-blocks value")?;
+                let blocks: u64 = raw
+                    .parse()
+                    .map_err(|e| format!("invalid --epoch-blocks: {e}"))?;
+                if blocks == 0 {
+                    return Err("--epoch-blocks must be at least 1".into());
+                }
+                network.epoch_blocks = Some(blocks);
+            }
             "--help" | "-h" => {
                 print_node_help();
                 std::process::exit(0);
@@ -193,6 +228,12 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     // scrapable without extra flags, while staying clear of the gossip/RPC ports.
     let metrics =
         metrics.unwrap_or_else(|| SocketAddr::new(rpc.ip(), rpc.port().saturating_add(1000)));
+
+    // A real network's rules come from its genesis ceremony, not from flags a
+    // node operator could mistype.
+    if (network.staking_from.is_some() || network.epoch_blocks.is_some()) && !dev_keys {
+        return Err("--staking-from and --epoch-blocks need --dev-keys".into());
+    }
 
     let key_mode = if dev_keys {
         if key_file.is_some() || validator_set.is_some() {
@@ -217,6 +258,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
         metrics,
         key_mode,
+        network,
     })
 }
 
@@ -281,6 +323,8 @@ pub fn print_node_help() {
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
          --dev-keys        DEV/CI ONLY: deterministic keys from validator id\n  \
+         --staking-from    DEV/CI ONLY: height where the open validator set starts (new chains only)\n  \
+         --epoch-blocks    DEV/CI ONLY: blocks per epoch (new chains only)\n  \
          --dev-validators  DEV/CI ONLY: size of the dev validator set with --dev-keys (4-16, default 4)\n\n\
          Key subcommands:\n  \
          key export-pubkey --key-file <path> [--id <N>]\n  \

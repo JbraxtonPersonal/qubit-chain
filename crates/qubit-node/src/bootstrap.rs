@@ -11,9 +11,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use qubit_consensus::engine::ConsensusEngine;
-use qubit_core::{genesis, genesis_with_accounts, ValidatorKeyMaterial, ValidatorSetKeys};
+use qubit_core::{
+    dev_accounts, genesis_on, protocol::ProtocolSchedule, StakingParams, StateMachine,
+    ValidatorKeyMaterial, ValidatorSetKeys,
+};
 use qubit_storage::ChainStore;
 
+use crate::config::NetworkOptions;
 use crate::keys::{self, KeyMode};
 use qubit_node::persistence::StoreJournal;
 
@@ -31,6 +35,7 @@ pub fn bootstrap_engine(
     validator_id: u8,
     data_dir: &Path,
     key_mode: &KeyMode,
+    network: &NetworkOptions,
 ) -> Result<Bootstrapped, String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
@@ -118,10 +123,12 @@ pub fn bootstrap_engine(
             // Only a dev network gets the funded dev accounts: their secret keys
             // are derived from public constants, so on a real network anyone
             // could spend them.
-            let (state, genesis_block) = match key_mode {
-                KeyMode::Dev { .. } => genesis(&validator_set),
-                KeyMode::File { .. } => genesis_with_accounts(&validator_set, &[]),
+            let accounts = match key_mode {
+                KeyMode::Dev { .. } => dev_accounts(),
+                KeyMode::File { .. } => Vec::new(),
             };
+            let (state, genesis_block) =
+                genesis_on(configured_state(&validator_set, network)?, &accounts);
             let mut engine = ConsensusEngine::with_genesis(
                 validator_id,
                 state,
@@ -143,6 +150,30 @@ pub fn bootstrap_engine(
             })
         }
     }
+}
+
+/// A fresh state carrying the rules the network options ask for.
+fn configured_state(
+    validator_set: &ValidatorSetKeys,
+    network: &NetworkOptions,
+) -> Result<StateMachine, String> {
+    let mut state = StateMachine::new(validator_set.clone());
+    if let Some(height) = network.staking_from {
+        let schedule = ProtocolSchedule::new(vec![(0, 1), (height, 2)])
+            .map_err(|e| format!("--staking-from: {e:?}"))?;
+        state = state.with_protocol_schedule(schedule);
+    }
+    if let Some(epoch_blocks) = network.epoch_blocks {
+        let staking = StakingParams {
+            epoch_blocks,
+            ..StakingParams::default()
+        };
+        staking
+            .validate()
+            .map_err(|e| format!("--epoch-blocks: {e:?}"))?;
+        state = state.with_staking_params(staking);
+    }
+    Ok(state)
 }
 
 /// Confirm this node's own public keys match its row in the authoritative set,
@@ -215,7 +246,7 @@ mod tests {
             key_file,
             validator_set: vset_file,
         };
-        match bootstrap_engine(0, &data_dir, &mode) {
+        match bootstrap_engine(0, &data_dir, &mode, &NetworkOptions::default()) {
             Err(err) => assert!(
                 err.contains("does not match validator-set"),
                 "unexpected error: {err}"
@@ -233,7 +264,8 @@ mod tests {
         let data_dir = dir.join("data");
 
         // Validator 1 proposes height 1, so starting the height makes it sign.
-        let first = bootstrap_engine(1, &data_dir, &KeyMode::dev()).unwrap();
+        let first =
+            bootstrap_engine(1, &data_dir, &KeyMode::dev(), &NetworkOptions::default()).unwrap();
         let mut engine = first.engine;
         engine.start_height(1);
         let saved = first.store.load_vote_records(1).unwrap();
@@ -241,7 +273,8 @@ mod tests {
         drop(engine);
         drop(first.store);
 
-        let second = bootstrap_engine(1, &data_dir, &KeyMode::dev()).unwrap();
+        let second =
+            bootstrap_engine(1, &data_dir, &KeyMode::dev(), &NetworkOptions::default()).unwrap();
         assert_eq!(second.store.load_vote_records(1).unwrap(), saved);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -274,7 +307,8 @@ mod tests {
             key_file,
             validator_set: set_file,
         };
-        let booted = bootstrap_engine(0, &dir.join("data"), &mode).unwrap();
+        let booted =
+            bootstrap_engine(0, &dir.join("data"), &mode, &NetworkOptions::default()).unwrap();
         for i in 0..DEV_ACCOUNT_COUNT as u8 {
             let addr = Address::from_public_key(&dev_keypair(i).public.0);
             let funded = booted
