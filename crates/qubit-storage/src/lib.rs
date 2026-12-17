@@ -23,9 +23,9 @@ use std::path::Path;
 
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
-use qubit_core::{CoreError, ValidatorSetKeys};
+use qubit_core::{CoreError, ValidatorSetKeys, VoteRecord, VoteSlot};
 
-use redb::{Database, ReadableDatabase, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
 /// The canonical snapshot format lives in `qubit-core`; storage is a pure
 /// persistence mechanism operating on it. Re-exported so existing callers can
@@ -37,6 +37,10 @@ pub use qubit_core::{ChainSnapshot, SCHEMA_VERSION};
 const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 /// Block table: height -> encoded [`Block`].
 const BLOCKS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
+
+/// Vote journal: [`VoteSlot::to_key`] -> 32-byte block hash. Written before a
+/// vote is signed; pruned in the same transaction that commits the height.
+const VOTE_JOURNAL_TABLE: TableDefinition<u128, &[u8]> = TableDefinition::new("vote_journal");
 
 const SNAPSHOT_KEY: &str = "chain_snapshot";
 /// Meta key for the durably-embedded validator set (written once, at genesis).
@@ -92,6 +96,9 @@ impl ChainStore {
             write
                 .open_table(BLOCKS_TABLE)
                 .map_err(db_err!("open blocks table"))?;
+            write
+                .open_table(VOTE_JOURNAL_TABLE)
+                .map_err(db_err!("open vote journal table"))?;
         }
         write.commit().map_err(db_err!("commit init txn"))?;
         Ok(Self { db })
@@ -129,9 +136,68 @@ impl ChainStore {
                 .map_err(db_err!("open meta table"))?;
             meta.insert(SNAPSHOT_KEY, snapshot_bytes.as_slice())
                 .map_err(db_err!("insert snapshot"))?;
+
+            // Votes for this height and below can no longer matter once the
+            // block is final; dropping them atomically with the block keeps the
+            // journal from growing without bound.
+            let mut journal = write
+                .open_table(VOTE_JOURNAL_TABLE)
+                .map_err(db_err!("open vote journal table"))?;
+            let finished: Vec<u128> = journal
+                .range(..=VoteSlot::last_key_of_height(block.header.height))
+                .map_err(db_err!("scan vote journal"))?
+                .map(|entry| entry.map(|(k, _)| k.value()))
+                .collect::<Result<_, _>>()
+                .map_err(db_err!("read vote journal"))?;
+            for key in finished {
+                journal.remove(key).map_err(db_err!("prune vote journal"))?;
+            }
         }
         write.commit().map_err(db_err!("commit write txn"))?;
         Ok(())
+    }
+
+    /// Durably record what this validator is about to sign. Returns only after
+    /// the record has been committed (redb fsyncs on commit), because the vote
+    /// must not leave the process before this is safe on disk.
+    pub fn record_vote(&self, record: &VoteRecord) -> Result<(), StorageError> {
+        let write = self.db.begin_write().map_err(db_err!("begin write txn"))?;
+        {
+            let mut journal = write
+                .open_table(VOTE_JOURNAL_TABLE)
+                .map_err(db_err!("open vote journal table"))?;
+            journal
+                .insert(record.slot.to_key(), record.block_hash.as_slice())
+                .map_err(db_err!("insert vote record"))?;
+        }
+        write.commit().map_err(db_err!("commit vote record"))?;
+        Ok(())
+    }
+
+    /// Every journaled vote at `min_height` or later, used to rebuild the
+    /// engine's memory of what it already signed after a restart.
+    pub fn load_vote_records(&self, min_height: u64) -> Result<Vec<VoteRecord>, StorageError> {
+        let read = self.db.begin_read().map_err(db_err!("begin read txn"))?;
+        let journal = read
+            .open_table(VOTE_JOURNAL_TABLE)
+            .map_err(db_err!("open vote journal table"))?;
+        let first = VoteSlot::last_key_of_height(min_height.saturating_sub(1));
+        let start = if min_height == 0 { 0 } else { first + 1 };
+        let mut records = Vec::new();
+        for entry in journal
+            .range(start..)
+            .map_err(db_err!("scan vote journal"))?
+        {
+            let (key, value) = entry.map_err(db_err!("read vote journal"))?;
+            let slot = VoteSlot::from_key(key.value()).ok_or_else(|| {
+                StorageError::InconsistentStore("vote journal has an unreadable key".into())
+            })?;
+            let block_hash: [u8; 32] = value.value().try_into().map_err(|_| {
+                StorageError::InconsistentStore("vote journal has a malformed hash".into())
+            })?;
+            records.push(VoteRecord { slot, block_hash });
+        }
+        Ok(records)
     }
 
     /// Persist the genesis block, its state snapshot, AND the validator set in
@@ -275,6 +341,55 @@ mod tests {
             Vec::new(),
         );
         (genesis, snap)
+    }
+
+    fn vote(height: u64, round: u32, vote_type: qubit_core::VoteType, byte: u8) -> VoteRecord {
+        VoteRecord {
+            slot: VoteSlot {
+                height,
+                round,
+                vote_type,
+            },
+            block_hash: [byte; 32],
+        }
+    }
+
+    #[test]
+    fn vote_journal_survives_reopen() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let first = vote(3, 0, qubit_core::VoteType::Prevote, 7);
+        let second = vote(3, 1, qubit_core::VoteType::Precommit, 9);
+        {
+            let store = ChainStore::open(tmp.path()).unwrap();
+            store.record_vote(&first).unwrap();
+            store.record_vote(&second).unwrap();
+        }
+        let store = ChainStore::open(tmp.path()).unwrap();
+        assert_eq!(store.load_vote_records(0).unwrap(), vec![first, second]);
+    }
+
+    #[test]
+    fn load_vote_records_skips_finished_heights() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open(tmp.path()).unwrap();
+        let old = vote(2, 0, qubit_core::VoteType::Prevote, 1);
+        let live = vote(3, 0, qubit_core::VoteType::Prevote, 2);
+        store.record_vote(&old).unwrap();
+        store.record_vote(&live).unwrap();
+        assert_eq!(store.load_vote_records(3).unwrap(), vec![live]);
+    }
+
+    #[test]
+    fn committing_a_block_prunes_its_votes_and_older_ones() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open(tmp.path()).unwrap();
+        let (genesis, snap) = genesis_snapshot();
+        let at_genesis = vote(0, 0, qubit_core::VoteType::Prevote, 1);
+        let next = vote(1, 0, qubit_core::VoteType::Prevote, 2);
+        store.record_vote(&at_genesis).unwrap();
+        store.record_vote(&next).unwrap();
+        store.commit_block(&genesis, &snap).unwrap();
+        assert_eq!(store.load_vote_records(0).unwrap(), vec![next]);
     }
 
     #[test]

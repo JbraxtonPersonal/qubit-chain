@@ -5,9 +5,12 @@
 //! the [`ChainStore`] — writes the block and snapshot atomically. This keeps the
 //! consensus crate free of any storage dependency.
 
-use qubit_consensus::engine::ConsensusEvent;
+use std::sync::Arc;
+
+use qubit_consensus::engine::{ConsensusEvent, VoteJournal};
 use qubit_core::block::Block;
 use qubit_core::snapshot::ChainSnapshot;
+use qubit_core::VoteRecord;
 use qubit_storage::ChainStore;
 
 /// Persist a finalized block together with its snapshot.
@@ -34,5 +37,16 @@ pub fn persist_finalized_events(store: &ChainStore, events: &[ConsensusEvent]) {
         {
             persist_finalized(store, block, snapshot);
         }
+    }
+}
+
+/// Gives the engine its signing journal: every vote is saved to the same redb
+/// file as the chain before it is signed, so a restart cannot sign a different
+/// vote for a round it already voted in.
+pub struct StoreJournal(pub Arc<ChainStore>);
+
+impl VoteJournal for StoreJournal {
+    fn record(&mut self, record: &VoteRecord) -> Result<(), String> {
+        self.0.record_vote(record).map_err(|e| e.to_string())
     }
 }

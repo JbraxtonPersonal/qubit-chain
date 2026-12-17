@@ -8,18 +8,20 @@
 //! fully dependent on that external file surviving every restart.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use qubit_consensus::engine::ConsensusEngine;
 use qubit_core::{genesis, ValidatorKeyMaterial, ValidatorSetKeys};
 use qubit_storage::ChainStore;
 
 use crate::keys::{self, KeyMode};
+use qubit_node::persistence::StoreJournal;
 
 /// Everything startup needs after durable load-or-genesis: the engine, the open
 /// store, this node's private material, and the authoritative validator set.
 pub struct Bootstrapped {
     pub engine: ConsensusEngine,
-    pub store: ChainStore,
+    pub store: Arc<ChainStore>,
     pub material: ValidatorKeyMaterial,
     pub validator_set: ValidatorSetKeys,
 }
@@ -33,7 +35,7 @@ pub fn bootstrap_engine(
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
     let db_path = data_dir.join(format!("validator-{validator_id}.redb"));
-    let store = ChainStore::open(&db_path).map_err(|e| format!("open store: {e}"))?;
+    let store = Arc::new(ChainStore::open(&db_path).map_err(|e| format!("open store: {e}"))?);
 
     let material = keys::resolve_material(key_mode, validator_id)?;
     let external = keys::load_external_set(key_mode)?;
@@ -76,12 +78,19 @@ pub fn bootstrap_engine(
                 path = %db_path.display(),
                 "resuming from durable state"
             );
-            let engine = ConsensusEngine::from_snapshot(
+            let mut engine = ConsensusEngine::from_snapshot(
                 validator_id,
                 snapshot,
                 material.dsa.clone(),
                 validator_set.clone(),
             );
+            // Reload what this validator already signed for the live height, so
+            // the restart cannot sign a different vote for the same round.
+            let saved = store
+                .load_vote_records(height + 1)
+                .map_err(|e| format!("load vote journal: {e}"))?;
+            engine.restore_vote_records(saved);
+            engine.set_vote_journal(Box::new(StoreJournal(Arc::clone(&store))));
             Ok(Bootstrapped {
                 engine,
                 store,
@@ -103,13 +112,14 @@ pub fn bootstrap_engine(
                 "no durable state; initializing from genesis"
             );
             let (state, genesis_block) = genesis(&validator_set);
-            let engine = ConsensusEngine::with_genesis(
+            let mut engine = ConsensusEngine::with_genesis(
                 validator_id,
                 state,
                 &genesis_block,
                 material.dsa.clone(),
                 validator_set.clone(),
             );
+            engine.set_vote_journal(Box::new(StoreJournal(Arc::clone(&store))));
             // Genesis is the one commit that embeds the validator set, atomically
             // alongside the block + snapshot (reuses the two-phase redb txn).
             store
@@ -202,6 +212,27 @@ mod tests {
             ),
             Ok(_) => panic!("mismatched identity must refuse to start"),
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A vote signed before a crash must be on disk, and a restarted node must
+    // load it, otherwise it could sign a different vote for the same round.
+    #[test]
+    fn restart_reloads_the_votes_signed_before_it() {
+        let dir = tmp_dir("journal");
+        let data_dir = dir.join("data");
+
+        // Validator 1 proposes height 1, so starting the height makes it sign.
+        let first = bootstrap_engine(1, &data_dir, &KeyMode::Dev).unwrap();
+        let mut engine = first.engine;
+        engine.start_height(1);
+        let saved = first.store.load_vote_records(1).unwrap();
+        assert!(!saved.is_empty(), "the vote was signed but never saved");
+        drop(engine);
+        drop(first.store);
+
+        let second = bootstrap_engine(1, &data_dir, &KeyMode::Dev).unwrap();
+        assert_eq!(second.store.load_vote_records(1).unwrap(), saved);
         let _ = std::fs::remove_dir_all(dir);
     }
 

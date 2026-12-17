@@ -5,7 +5,7 @@ pub mod message;
 pub mod signing;
 pub mod validator;
 
-pub use engine::{ConsensusEngine, ConsensusEvent, ConsensusStep};
+pub use engine::{ConsensusEngine, ConsensusEvent, ConsensusStep, VoteJournal};
 pub use signing::{sign_proposal, sign_vote, verify_proposal, verify_vote};
 // Validator keys live in qubit-core (single source of truth); re-export the
 // signing keys here so existing `qubit_consensus::validator_keypair` paths hold.

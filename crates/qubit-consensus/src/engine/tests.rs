@@ -1617,3 +1617,103 @@ fn repeated_split_precommit_eventually_finalizes_height() {
         );
     }
 }
+
+// --- Signing journal (gap D4) ---------------------------------------------
+
+struct FailingJournal;
+
+impl VoteJournal for FailingJournal {
+    fn record(&mut self, _: &qubit_core::VoteRecord) -> Result<(), String> {
+        Err("disk full".into())
+    }
+}
+
+fn fresh_engine(validator: ValidatorId) -> ConsensusEngine {
+    let (state, genesis) = dev_genesis();
+    ConsensusEngine::with_dev_genesis(validator, state, &genesis)
+}
+
+#[test]
+fn engine_refuses_to_sign_when_the_journal_cannot_save() {
+    let mut engine = fresh_engine(0);
+    engine.set_vote_journal(Box::new(FailingJournal));
+    engine.start_height(1);
+
+    let events = engine.cast_prevote();
+
+    assert!(collect_broadcasts(events).is_empty());
+    assert!(engine.prevotes.is_empty(), "recorded a vote it never saved");
+}
+
+#[test]
+fn re_entering_a_round_keeps_the_original_vote() {
+    let mut engine = fresh_engine(0);
+    engine.start_height(1);
+
+    assert_eq!(
+        engine.commit_to_vote(VoteType::Prevote, [1; 32]),
+        Some([1; 32])
+    );
+    // Halt/resume and sync paths re-enter the same round, which wipes the
+    // per-round maps but must not wipe what was already signed.
+    engine.enter_round(0);
+    assert_eq!(
+        engine.commit_to_vote(VoteType::Prevote, [2; 32]),
+        Some([1; 32])
+    );
+    // A different round or vote type is a different slot.
+    assert_eq!(
+        engine.commit_to_vote(VoteType::Precommit, [3; 32]),
+        Some([3; 32])
+    );
+    engine.enter_round(1);
+    assert_eq!(
+        engine.commit_to_vote(VoteType::Prevote, [2; 32]),
+        Some([2; 32])
+    );
+}
+
+#[test]
+fn restored_records_decide_the_vote_after_a_restart() {
+    let mut engine = fresh_engine(0);
+    engine.restore_vote_records([
+        qubit_core::VoteRecord {
+            slot: qubit_core::VoteSlot {
+                height: 1,
+                round: 0,
+                vote_type: VoteType::Prevote,
+            },
+            block_hash: [5; 32],
+        },
+        // Already-final heights are ignored.
+        qubit_core::VoteRecord {
+            slot: qubit_core::VoteSlot {
+                height: 0,
+                round: 0,
+                vote_type: VoteType::Prevote,
+            },
+            block_hash: [6; 32],
+        },
+    ]);
+    engine.start_height(1);
+
+    // With no proposal the engine would normally prevote nil.
+    let votes = collect_broadcasts(engine.cast_prevote());
+
+    match &votes[..] {
+        [ConsensusMessage::Vote(v)] => assert_eq!(v.vote.block_hash, [5; 32]),
+        other => panic!("expected one prevote, got {other:?}"),
+    }
+}
+
+#[test]
+fn finalizing_a_height_forgets_its_vote_records() {
+    let mut engine = fresh_engine(0);
+    engine.start_height(1);
+    engine.commit_to_vote(VoteType::Prevote, [1; 32]);
+    engine.finalized_height = 1;
+
+    engine.prune_vote_slots();
+
+    assert!(engine.vote_slots.is_empty());
+}

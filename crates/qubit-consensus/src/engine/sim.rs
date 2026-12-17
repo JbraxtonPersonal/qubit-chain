@@ -14,6 +14,7 @@
 //! violation is reported with the time it happened.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use super::*;
 use qubit_core::dev_genesis;
@@ -80,6 +81,18 @@ impl Default for NetConfig {
     }
 }
 
+/// A validator's saved votes, shared between the engine and the simulator so a
+/// restart can reload them, as the node reloads its on-disk journal.
+#[derive(Clone, Default)]
+pub(super) struct SimJournal(Arc<Mutex<Vec<qubit_core::VoteRecord>>>);
+
+impl VoteJournal for SimJournal {
+    fn record(&mut self, record: &qubit_core::VoteRecord) -> Result<(), String> {
+        self.0.lock().unwrap().push(*record);
+        Ok(())
+    }
+}
+
 /// Boxing the block would only add noise to a test harness whose messages are
 /// short-lived, so the size difference between variants is accepted.
 #[derive(Clone)]
@@ -111,6 +124,8 @@ pub(super) struct Sim {
     pub violations: Vec<String>,
     /// Per engine: height -> proposal hash it finalized.
     pub finalized: Vec<BTreeMap<u64, [u8; 32]>>,
+    /// Per validator: what it saved before signing.
+    pub journals: Vec<SimJournal>,
     /// First finalized block seen at each height, for tests that tamper with it.
     pub blocks: BTreeMap<u64, Block>,
     queue: BTreeMap<(u64, u64), (usize, Payload)>,
@@ -125,9 +140,13 @@ pub(super) struct Sim {
 impl Sim {
     pub(super) fn new(seed: u64, net: NetConfig) -> Self {
         let (state, genesis) = dev_genesis();
-        let engines: Vec<_> = (0..VALIDATOR_COUNT as u8)
+        let mut engines: Vec<_> = (0..VALIDATOR_COUNT as u8)
             .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
             .collect();
+        let journals: Vec<SimJournal> = engines.iter().map(|_| SimJournal::default()).collect();
+        for (engine, journal) in engines.iter_mut().zip(&journals) {
+            engine.set_vote_journal(Box::new(journal.clone()));
+        }
         let n = engines.len();
         Self {
             engines,
@@ -139,6 +158,7 @@ impl Sim {
             filter: None,
             violations: Vec::new(),
             finalized: vec![BTreeMap::new(); n],
+            journals,
             blocks: BTreeMap::new(),
             queue: BTreeMap::new(),
             seq: 0,
@@ -383,7 +403,10 @@ impl Sim {
         let next = snapshot.finalized_height + 1;
         let key = keys::dev_validator_keypair(i as u8);
         let set = ValidatorSetKeys::dev_derived();
-        self.engines[i] = ConsensusEngine::from_snapshot(i as u8, snapshot, key, set);
+        let mut engine = ConsensusEngine::from_snapshot(i as u8, snapshot, key, set);
+        engine.restore_vote_records(self.journals[i].0.lock().unwrap().iter().copied());
+        engine.set_vote_journal(Box::new(self.journals[i].clone()));
+        self.engines[i] = engine;
         let events = self.engines[i].start_height(next);
         self.route(i, events);
     }

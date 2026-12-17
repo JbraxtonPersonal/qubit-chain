@@ -101,11 +101,15 @@ impl ConsensusEngine {
             return Vec::new();
         }
         self.round_waiting_ticks = 0;
-        let block_hash = self
+        let wanted = self
             .proposal
             .as_ref()
             .map(|b| b.proposal_hash())
             .unwrap_or([0u8; 32]);
+        // An earlier decision for this slot wins over what we would pick now.
+        let Some(block_hash) = self.commit_to_vote(VoteType::Prevote, wanted) else {
+            return Vec::new();
+        };
         let vote = Vote {
             vote_type: VoteType::Prevote,
             height: self.height,
@@ -125,6 +129,9 @@ impl ConsensusEngine {
             return Vec::new();
         }
         self.round_waiting_ticks = 0;
+        let Some(block_hash) = self.commit_to_vote(VoteType::Precommit, block_hash) else {
+            return Vec::new();
+        };
         let vote = Vote {
             vote_type: VoteType::Precommit,
             height: self.height,

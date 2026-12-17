@@ -70,7 +70,6 @@ fn even_partition_then_heal_never_disagrees() {
 /// restarts the live height at round 0, which clears the record of what the
 /// validator already signed, so it signs a second, different prevote.
 #[test]
-#[ignore = "D4: halt/resume re-enters round 0 and re-signs"]
 fn partition_heal_does_not_make_honest_validators_double_sign() {
     let net = NetConfig {
         model_absence: true,
@@ -94,7 +93,6 @@ fn partition_heal_does_not_make_honest_validators_double_sign() {
 // --- Gap D4: nothing durable about what a validator already signed --------
 
 #[test]
-#[ignore = "D4: signed votes are memory-only, lost on restart"]
 fn restarted_validator_signs_at_most_one_prevote_per_round() {
     let mut sim = Sim::new(7, quiet());
     sim.start();

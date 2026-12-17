@@ -203,6 +203,7 @@ impl ConsensusEngine {
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
         self.step = ConsensusStep::Commit;
+        self.prune_vote_slots();
 
         // Snapshot BEFORE advancing: start_height may drain pending_evidence into
         // this proposer's next proposal, so the snapshot must be taken while the

@@ -21,6 +21,7 @@
 //! `pub(crate)` so siblings can call them without widening the public API.
 
 mod finalize;
+mod journal;
 mod liveness;
 mod mempool;
 mod proposal;
@@ -39,6 +40,7 @@ pub(crate) use std::collections::{HashMap, HashSet};
 
 pub(crate) use qubit_crypto::DsaKeypair;
 
+pub use journal::VoteJournal;
 pub(crate) use qubit_core::block::{Block, BlockHeader};
 pub(crate) use qubit_core::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 pub(crate) use qubit_core::snapshot::ChainSnapshot;
@@ -131,6 +133,10 @@ pub struct ConsensusEngine {
     pending_evidence: Vec<EquivocationEvidence>,
     pending_evidence_hashes: HashSet<[u8; 32]>,
     halted_insufficient_validators: bool,
+    /// What this validator has already signed, per slot. Unlike
+    /// `signed_prevotes`/`signed_precommits` this survives round re-entry.
+    vote_slots: HashMap<qubit_core::VoteSlot, [u8; 32]>,
+    vote_journal: Option<Box<dyn VoteJournal>>,
 }
 
 /// Main-loop ticks before non-proposers nil-vote (caller should tick every ~2s).
@@ -172,6 +178,8 @@ impl ConsensusEngine {
             pending_evidence: Vec::new(),
             pending_evidence_hashes: HashSet::new(),
             halted_insufficient_validators: false,
+            vote_slots: HashMap::new(),
+            vote_journal: None,
         }
     }
 
