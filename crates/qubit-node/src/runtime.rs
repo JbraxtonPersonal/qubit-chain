@@ -423,12 +423,12 @@ mod tests {
         use qubit_core::account::Address;
         use qubit_core::transaction::{SignedTransaction, Transaction};
         let sender = qubit_core::dev_keypair(0);
-        let body = Transaction {
-            sender: sender.public.0,
-            recipient: Address::from_public_key(&qubit_core::dev_keypair(1).public.0),
-            value: 1,
+        let body = Transaction::transfer(
+            sender.public.0,
+            Address::from_public_key(&qubit_core::dev_keypair(1).public.0),
+            1,
             nonce,
-        };
+        );
         let signature = sender.sign(&body.signing_bytes(&qubit_core::dev_chain_id()));
         SignedTransaction {
             tx: body,

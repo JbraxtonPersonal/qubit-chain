@@ -233,14 +233,45 @@ Limits today:
   a declared length larger than the bytes remaining, and reserve at most 1024
   slots up front, so a lying length cannot force a large allocation.
 
-### State root (v2)
+### State root (v3)
 
-The state root is a hash over a versioned domain tag (`qubit-state-root/v2`),
+The state root is a hash over a versioned domain tag (`qubit-state-root/v3`),
 the chain id, the protocol schedule, the validator key registry, every bond and
-absence counter, the applied evidence hashes (sorted) and every account, each
-section length-prefixed. Local data such as the mempool is not part of it. A
-test changes each part in turn and checks that the root moves. Snapshot schema
-is now v6; older data directories are refused.
+absence counter, the staking registry (below), the applied evidence hashes
+(sorted) and every account, each section length-prefixed. Local data such as
+the mempool is not part of it. A test changes each part in turn and checks that
+the root moves. Snapshot schema is now v7; older data directories are refused.
+
+### Transactions (v2 format)
+
+Every transaction is one tagged format: sender key, nonce, then a kind tag and
+that kind's fields. The kinds are Transfer, Bond, BeginUnbond and Unjail. The
+signing domain is `qubit-tx/v2` and covers the chain id and the whole encoding
+including the kind, so a signature for one kind cannot be replayed as another,
+and an unknown kind is refused outright. The three staking kinds are valid only
+from protocol version 2 on; a block under version 1 that carries one is
+rejected on every path (mempool, proposal, apply), so a chain that has not
+activated the open validator set behaves exactly as before.
+
+### Staking registry
+
+Keyed by validator public key, in key order, so there is one encoding per
+state. Each entry holds the transport key, bonded stake, status (Pending,
+Active, Jailed), the height a jail ends, a banned flag and withdrawals in
+flight. The sender's key is the validator's identity. Bond registers a new key
+(at least the minimum, 0.001% of current supply, never below 1) or adds to an
+existing one (any amount, same transport key). BeginUnbond moves stake into a
+withdrawal that returns to the account at a release height and stays slashable
+until then; at most 16 are in flight per key and two in the same block merge.
+Unjail returns a jailed key to Pending once its sentence is over. A banned key
+stays in the registry after its stake is gone so it cannot register again.
+Matured withdrawals are credited back at the start of each version 2 block.
+Total supply counts account balances, the genesis bonds and everything locked
+in the registry, and no staking operation changes it.
+
+Numbers are protocol constants, not state. The unbonding period is 21 days of
+blocks assuming a 6 second block, which is a placeholder until the real block
+time is measured.
 
 ### Re-proposing a locked block, and early messages
 

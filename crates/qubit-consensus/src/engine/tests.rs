@@ -875,12 +875,7 @@ fn four_validators_finalize_after_one_marked_absent() {
 
     let sender = dev_keypair(0);
     let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-    let tx_body = Transaction {
-        sender: sender.public.0,
-        recipient,
-        value: 50,
-        nonce: 0,
-    };
+    let tx_body = Transaction::transfer(sender.public.0, recipient, 50, 0);
     let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
@@ -968,12 +963,7 @@ fn four_validators_finalize_transfer() {
 
     let sender = dev_keypair(0);
     let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-    let tx_body = Transaction {
-        sender: sender.public.0,
-        recipient,
-        value: 100,
-        nonce: 0,
-    };
+    let tx_body = Transaction::transfer(sender.public.0, recipient, 100, 0);
     let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
@@ -1017,12 +1007,7 @@ fn mempool_tx_included_in_block() {
 
     let sender = dev_keypair(0);
     let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-    let tx_body = Transaction {
-        sender: sender.public.0,
-        recipient,
-        value: 100,
-        nonce: 0,
-    };
+    let tx_body = Transaction::transfer(sender.public.0, recipient, 100, 0);
     let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
@@ -2093,12 +2078,12 @@ fn an_engine_halts_at_a_protocol_version_it_does_not_implement() {
 
 fn transfer_of(value: u128, nonce: u64) -> SignedTransaction {
     let sender = dev_keypair(0);
-    let body = Transaction {
-        sender: sender.public.0,
-        recipient: Address::from_public_key(&dev_keypair(1).public.0),
+    let body = Transaction::transfer(
+        sender.public.0,
+        Address::from_public_key(&dev_keypair(1).public.0),
         value,
         nonce,
-    };
+    );
     let sig = sender.sign(&body.signing_bytes(&qubit_core::dev_chain_id()));
     SignedTransaction {
         tx: body,

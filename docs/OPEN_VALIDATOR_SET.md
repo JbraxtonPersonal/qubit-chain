@@ -1,6 +1,6 @@
 # Open validator set: draft rules (for review, not built)
 
-Status: draft written 17 Dec 2026; accepted by the founder the same day. Implementation starts with the validator registry in state. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
+Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) is built and tested but not active; nothing in consensus uses it yet. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
 
 ## What changes
 

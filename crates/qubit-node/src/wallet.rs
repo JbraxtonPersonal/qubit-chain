@@ -119,12 +119,7 @@ fn wallet_send(args: &[String]) -> Result<(), String> {
 
     let (_, nonce) = rpc::rpc_get_account(rpc_addr, sender_addr)?;
 
-    let tx_body = Transaction {
-        sender: kp.public.0,
-        recipient,
-        value,
-        nonce,
-    };
+    let tx_body = Transaction::transfer(kp.public.0, recipient, value, nonce);
     let sig = kp.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,

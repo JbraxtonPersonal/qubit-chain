@@ -14,6 +14,11 @@
 /// Highest protocol version this build understands.
 pub const SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 
+/// First protocol version in which staking transactions are valid. Blocks under
+/// an earlier version that carry one are rejected, so a chain that has not
+/// activated the open validator set behaves exactly as before.
+pub const STAKING_VERSION: u32 = 2;
+
 /// Why a schedule was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScheduleError {

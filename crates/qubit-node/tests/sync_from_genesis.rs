@@ -128,12 +128,8 @@ fn submit_transfer(from_seed: u8, to_seed: u8, value: u128, via_rpc: SocketAddr)
     let Ok((_, nonce)) = rpc_get_account(via_rpc, sender_addr) else {
         return false;
     };
-    let tx_body = qubit_core::transaction::Transaction {
-        sender: sender.public.0,
-        recipient,
-        value,
-        nonce,
-    };
+    let tx_body =
+        qubit_core::transaction::Transaction::transfer(sender.public.0, recipient, value, nonce);
     let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = qubit_core::transaction::SignedTransaction {
         tx: tx_body,

@@ -11,6 +11,7 @@ pub mod evidence;
 pub mod genesis;
 pub mod keyfile;
 pub mod protocol;
+pub mod registry;
 pub mod snapshot;
 pub mod state;
 pub mod transaction;
@@ -31,9 +32,10 @@ pub use genesis::{
     DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE,
 };
 pub use keyfile::ValidatorKeyMaterial;
+pub use registry::{Registry, StakingError, StakingParams, ValidatorKey, ValidatorStatus};
 pub use snapshot::{ChainSnapshot, SCHEMA_VERSION};
-pub use state::{StateMachine, StateSnapshot};
-pub use transaction::{SignedTransaction, Transaction};
+pub use state::{StateMachine, StateSnapshot, TxContext};
+pub use transaction::{SignedTransaction, Transaction, TxBody};
 pub use validator::min_active_validator_floor;
 pub use validator::{ValidatorId, VALIDATOR_COUNT};
 pub use validator::{

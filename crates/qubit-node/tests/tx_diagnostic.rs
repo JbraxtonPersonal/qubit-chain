@@ -127,12 +127,7 @@ fn diagnose_transfer_finalization() {
     // submit tx
     let sender = dev_keypair(0);
     let (_, nonce) = rpc_get_account(rpc(0), addr0).unwrap();
-    let tx_body = Transaction {
-        sender: sender.public.0,
-        recipient: addr1,
-        value: 100,
-        nonce,
-    };
+    let tx_body = Transaction::transfer(sender.public.0, addr1, 100, nonce);
     let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,

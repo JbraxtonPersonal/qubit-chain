@@ -428,12 +428,7 @@ mod tests {
 
         let sender = dev_keypair(0);
         let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-        let tx_body = Transaction {
-            sender: sender.public.0,
-            recipient,
-            value: 100,
-            nonce: 0,
-        };
+        let tx_body = Transaction::transfer(sender.public.0, recipient, 100, 0);
         let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
         let signed = SignedTransaction {
             tx: tx_body,

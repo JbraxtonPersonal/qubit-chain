@@ -10,6 +10,7 @@ use crate::account::{Account, Address, Amount};
 use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
 use crate::protocol::ProtocolSchedule;
+use crate::registry::Registry;
 use crate::validator::MAX_VALIDATORS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct StateSnapshot {
     pub validator_bonds: Vec<Amount>,
     pub applied_evidence_hashes: Vec<[u8; 32]>,
     pub consecutive_absent_blocks: Vec<u32>,
+    /// Everyone who has bonded stake, by public key.
+    pub registry: Registry,
 }
 
 impl Encode for StateSnapshot {
@@ -53,6 +56,7 @@ impl Encode for StateSnapshot {
         for counter in &self.consecutive_absent_blocks {
             counter.encode(out);
         }
+        self.registry.encode(out);
     }
 }
 
@@ -125,6 +129,9 @@ impl Decode for StateSnapshot {
             consecutive_absent_blocks.push(v);
         }
 
+        let (registry, n) = Registry::decode(&buf[off..])?;
+        off += n;
+
         Ok((
             StateSnapshot {
                 chain_id,
@@ -133,6 +140,7 @@ impl Decode for StateSnapshot {
                 validator_bonds,
                 applied_evidence_hashes,
                 consecutive_absent_blocks,
+                registry,
             },
             off,
         ))
@@ -167,6 +175,17 @@ mod tests {
             validator_bonds: vec![10, 20, 30, 40],
             applied_evidence_hashes: vec![[7u8; 32], [8u8; 32]],
             consecutive_absent_blocks: vec![0, 1, 2, 3],
+            registry: {
+                let mut r = Registry::new();
+                r.bond(
+                    &[3u8; qubit_crypto::DSA_PUBKEY_LEN],
+                    &[4u8; qubit_crypto::KEM_PUBKEY_LEN],
+                    50,
+                    1,
+                )
+                .unwrap();
+                r
+            },
         };
 
         let mut buf = Vec::new();

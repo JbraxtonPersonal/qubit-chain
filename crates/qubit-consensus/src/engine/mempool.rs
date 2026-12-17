@@ -17,7 +17,8 @@ impl ConsensusEngine {
         if self.seen_tx_hashes.contains(&hash) {
             return Ok(Vec::new());
         }
-        self.state.validate_transaction(&tx)?;
+        self.state
+            .validate_transaction(&tx, self.state.tx_context(self.height))?;
         self.seen_tx_hashes.insert(hash);
         self.mempool.push(tx);
         Ok(Vec::new())
@@ -60,12 +61,13 @@ impl ConsensusEngine {
         // two valid transfers with the same nonce both in, and then the whole
         // proposal failed its preview and this proposer produced nothing.
         let mut scratch = self.state.clone();
+        let ctx = self.state.tx_context(self.height);
         let mut txs = Vec::new();
         for tx in &self.mempool {
             if txs.len() >= MAX_TRANSACTIONS_PER_BLOCK {
                 break;
             }
-            if scratch.apply_transaction(tx).is_ok() {
+            if scratch.apply_transaction(tx, ctx).is_ok() {
                 txs.push(tx.clone());
             }
         }

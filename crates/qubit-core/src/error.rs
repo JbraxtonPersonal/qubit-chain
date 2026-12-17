@@ -53,6 +53,8 @@ pub enum CoreError {
         found: u32,
         supported: u32,
     },
+    /// A staking transaction or registry operation was refused.
+    Staking(crate::registry::StakingError),
     /// Key file or validator-set configuration error.
     KeyFile {
         path: String,

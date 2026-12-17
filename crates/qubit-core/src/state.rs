@@ -10,8 +10,9 @@ use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::VoteType;
 use crate::error::CoreError;
 use crate::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
-use crate::protocol::ProtocolSchedule;
-use crate::transaction::SignedTransaction;
+use crate::protocol::{ProtocolSchedule, STAKING_VERSION};
+use crate::registry::{Registry, StakingError, StakingParams};
+use crate::transaction::{SignedTransaction, TxBody};
 use crate::validator::{
     ValidatorId, DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_MIN_ACTIVE_STAKE,
     DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
@@ -20,6 +21,9 @@ use crate::validator_set::ValidatorSetKeys;
 
 mod snapshot;
 pub use snapshot::StateSnapshot;
+
+#[cfg(test)]
+mod staking_tests;
 
 /// `bps` basis points (hundredths of a percent) of `amount`, rounded down.
 /// Split into whole and remainder parts so it cannot overflow, whatever the
@@ -47,8 +51,13 @@ fn derive_chain_id(network: &str, validator_set: &ValidatorSetKeys) -> [u8; 32] 
     hash256(&buf)
 }
 
-fn recipient_of(signed: &SignedTransaction) -> Address {
-    signed.tx.recipient
+/// Where a transaction is being run: the height of the block that would carry
+/// it and the protocol version that block must have. Rules that depend on the
+/// version, and the release height of withdrawn stake, need both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TxContext {
+    pub height: u64,
+    pub protocol_version: u32,
 }
 
 /// Applies validated transactions and deterministic slashing rules to state.
@@ -65,6 +74,11 @@ pub struct StateMachine {
     applied_evidence_hashes: HashSet<[u8; 32]>,
     /// Consecutive finalized blocks without a commit participation bit per validator.
     consecutive_absent_blocks: Vec<u32>,
+    /// Every key that has bonded stake, whether or not it is in the active set.
+    registry: Registry,
+    /// Staking numbers of the rule set. Not state: every node of a network runs
+    /// the same ones, and changing them takes a new protocol version.
+    staking: StakingParams,
 }
 
 impl StateMachine {
@@ -87,6 +101,8 @@ impl StateMachine {
             validator_bonds: vec![0; count],
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: vec![0; count],
+            registry: Registry::new(),
+            staking: StakingParams::default(),
         }
     }
 
@@ -105,6 +121,45 @@ impl StateMachine {
     pub fn with_protocol_schedule(mut self, protocol: ProtocolSchedule) -> Self {
         self.protocol = protocol;
         self
+    }
+
+    /// Use other staking numbers (tests, or a network with its own).
+    pub fn with_staking_params(mut self, staking: StakingParams) -> Self {
+        self.staking = staking;
+        self
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// Where a transaction in the block at `height` runs.
+    pub fn tx_context(&self, height: u64) -> TxContext {
+        TxContext {
+            height,
+            protocol_version: self.protocol.version_at(height),
+        }
+    }
+
+    /// Every coin in existence: account balances, the genesis validators'
+    /// bonds, and everything locked in the registry. `None` if the sum does
+    /// not fit, which a valid state never produces.
+    pub fn total_supply(&self) -> Option<Amount> {
+        let accounts = self
+            .accounts
+            .values()
+            .try_fold(0 as Amount, |acc, a| acc.checked_add(a.balance))?;
+        let bonds = self
+            .validator_bonds
+            .iter()
+            .try_fold(accounts, |acc, b| acc.checked_add(*b))?;
+        bonds.checked_add(self.registry.total_locked()?)
+    }
+
+    /// The smallest stake a new validator may register with right now.
+    pub fn min_bond(&self) -> Result<Amount, CoreError> {
+        let supply = self.total_supply().ok_or(CoreError::Overflow)?;
+        Ok(self.staking.min_bond(supply))
     }
 
     /// Protocol version blocks at `height` must carry.
@@ -228,8 +283,15 @@ impl StateMachine {
             self.apply_equivocation_evidence(evidence)?;
         }
 
+        let ctx = TxContext {
+            height,
+            protocol_version: expected,
+        };
         for tx in &block.transactions {
-            self.apply_transaction(tx)?;
+            self.apply_transaction(tx, ctx)?;
+        }
+        if expected >= STAKING_VERSION {
+            self.release_matured_stake(height)?;
         }
 
         // Height 1's parent is genesis, which has no commit, so there is nothing
@@ -465,19 +527,33 @@ impl StateMachine {
     }
 
     /// Validate without mutating state.
-    pub fn validate_transaction(&self, signed: &SignedTransaction) -> Result<(), CoreError> {
+    pub fn validate_transaction(
+        &self,
+        signed: &SignedTransaction,
+        ctx: TxContext,
+    ) -> Result<(), CoreError> {
         if !signed.verify(&self.chain_id) {
             return Err(CoreError::InvalidSignature);
         }
+        // Before the version that introduces staking, a staking transaction is
+        // not merely useless but invalid, so nodes that have not activated it
+        // and nodes that have cannot disagree about a block.
+        if signed.tx.body.is_staking() && ctx.protocol_version < STAKING_VERSION {
+            return Err(StakingError::NotActiveYet {
+                needs_version: STAKING_VERSION,
+                at_version: ctx.protocol_version,
+            }
+            .into());
+        }
 
         let sender = Address::from_public_key(&signed.tx.sender);
-        let sender_acct = self
-            .accounts
-            .get(&sender)
-            .ok_or(CoreError::InsufficientBalance {
-                have: 0,
-                need: signed.tx.value,
-            })?;
+        let need = signed.tx.debit();
+        let default_account = Account::default();
+        let sender_acct = match self.accounts.get(&sender) {
+            Some(acct) => acct,
+            None if need > 0 => return Err(CoreError::InsufficientBalance { have: 0, need }),
+            None => &default_account,
+        };
 
         if sender_acct.nonce != signed.tx.nonce {
             return Err(CoreError::InvalidNonce {
@@ -486,10 +562,10 @@ impl StateMachine {
             });
         }
 
-        if sender_acct.balance < signed.tx.value {
+        if sender_acct.balance < need {
             return Err(CoreError::InsufficientBalance {
                 have: sender_acct.balance,
-                need: signed.tx.value,
+                need,
             });
         }
 
@@ -498,30 +574,68 @@ impl StateMachine {
         if sender_acct.nonce.checked_add(1).is_none() {
             return Err(CoreError::Overflow);
         }
-        if recipient_of(signed) != sender {
-            let held = self
-                .accounts
-                .get(&signed.tx.recipient)
-                .map_or(0, |a| a.balance);
-            if held.checked_add(signed.tx.value).is_none() {
-                return Err(CoreError::Overflow);
-            }
-        }
 
+        let key = &signed.tx.sender;
+        match &signed.tx.body {
+            TxBody::Transfer { recipient, value } => {
+                if *recipient != sender {
+                    let held = self.accounts.get(recipient).map_or(0, |a| a.balance);
+                    if held.checked_add(*value).is_none() {
+                        return Err(CoreError::Overflow);
+                    }
+                }
+            }
+            TxBody::Bond { kem_key, amount } => {
+                self.registry
+                    .check_bond(key, kem_key, *amount, self.min_bond()?)?;
+            }
+            TxBody::BeginUnbond { amount } => {
+                self.registry
+                    .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
+            }
+            TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
+        }
         Ok(())
     }
 
-    pub fn apply_transaction(&mut self, signed: &SignedTransaction) -> Result<(), CoreError> {
-        self.validate_transaction(signed)?;
+    /// The block at which stake withdrawn at `height` goes back to its owner.
+    fn release_height(&self, height: u64) -> Result<u64, CoreError> {
+        height
+            .checked_add(self.staking.unbonding_blocks)
+            .ok_or(CoreError::Overflow)
+    }
+
+    pub fn apply_transaction(
+        &mut self,
+        signed: &SignedTransaction,
+        ctx: TxContext,
+    ) -> Result<(), CoreError> {
+        self.validate_transaction(signed, ctx)?;
 
         let sender = Address::from_public_key(&signed.tx.sender);
-        let recipient = signed.tx.recipient;
-        let value = signed.tx.value;
+        let debit = signed.tx.debit();
+        let key = &signed.tx.sender;
 
-        let sender_acct = self.accounts.get_mut(&sender).expect("validated");
+        // The registry changes first: it is the part that can refuse, and it
+        // refuses before changing anything, so a failure here leaves the
+        // accounts untouched too.
+        match &signed.tx.body {
+            TxBody::Transfer { .. } => {}
+            TxBody::Bond { kem_key, amount } => {
+                let min_bond = self.min_bond()?;
+                self.registry.bond(key, kem_key, *amount, min_bond)?;
+            }
+            TxBody::BeginUnbond { amount } => {
+                let release = self.release_height(ctx.height)?;
+                self.registry.begin_unbond(key, *amount, release)?;
+            }
+            TxBody::Unjail => self.registry.unjail(key, ctx.height)?,
+        }
+
+        let sender_acct = self.accounts.entry(sender).or_default();
         let new_balance = sender_acct
             .balance
-            .checked_sub(value)
+            .checked_sub(debit)
             .ok_or(CoreError::Overflow)?;
         let new_nonce = sender_acct
             .nonce
@@ -530,27 +644,44 @@ impl StateMachine {
         sender_acct.balance = new_balance;
         sender_acct.nonce = new_nonce;
 
-        // For a transfer to oneself the sender's balance was already reduced
-        // above, so the credit lands on top of that and the total is unchanged.
-        let recipient_acct = self.accounts.entry(recipient).or_default();
-        recipient_acct.balance = recipient_acct
-            .balance
-            .checked_add(value)
-            .ok_or(CoreError::Overflow)?;
+        if let TxBody::Transfer { recipient, value } = &signed.tx.body {
+            // For a transfer to oneself the sender's balance was already reduced
+            // above, so the credit lands on top of that and the total is unchanged.
+            let recipient_acct = self.accounts.entry(*recipient).or_default();
+            recipient_acct.balance = recipient_acct
+                .balance
+                .checked_add(*value)
+                .ok_or(CoreError::Overflow)?;
+        }
 
+        Ok(())
+    }
+
+    /// Return withdrawn stake whose lock has run out to its owners' accounts.
+    fn release_matured_stake(&mut self, height: u64) -> Result<(), CoreError> {
+        for (key, amount) in self.registry.release_matured(height) {
+            let account = self
+                .accounts
+                .entry(Address::from_public_key(&key))
+                .or_default();
+            account.balance = account
+                .balance
+                .checked_add(amount)
+                .ok_or(CoreError::Overflow)?;
+        }
         Ok(())
     }
 
     /// A commitment to everything that decides how future blocks execute:
     /// chain identity, the protocol schedule, the validator keys, each bond
-    /// and absence counter, the evidence already applied, and every account.
+    /// and absence counter, the validator registry, the evidence already applied, and every account.
     /// Anything left out could differ between two nodes without their roots
     /// showing it. Each section is length-prefixed so one cannot be read as
     /// part of the next, and the version in the domain tag changes whenever
     /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"qubit-state-root/v2");
+        buf.extend_from_slice(b"qubit-state-root/v3");
         self.chain_id.encode(&mut buf);
 
         let activations = self.protocol.activations();
@@ -566,6 +697,8 @@ impl StateMachine {
             self.validator_bonds[vid].encode(&mut buf);
             self.consecutive_absent_blocks[vid].encode(&mut buf);
         }
+
+        self.registry.encode(&mut buf);
 
         // A set has no order of its own, so sort for a stable encoding.
         let mut evidence: Vec<_> = self.applied_evidence_hashes.iter().collect();
@@ -723,6 +856,7 @@ impl StateMachine {
             validator_bonds: self.validator_bonds.clone(),
             applied_evidence_hashes,
             consecutive_absent_blocks: self.consecutive_absent_blocks.clone(),
+            registry: self.registry.clone(),
         }
     }
 
@@ -760,6 +894,8 @@ impl StateMachine {
             validator_bonds: snapshot.validator_bonds,
             applied_evidence_hashes: snapshot.applied_evidence_hashes.into_iter().collect(),
             consecutive_absent_blocks: snapshot.consecutive_absent_blocks,
+            registry: snapshot.registry,
+            staking: StakingParams::default(),
         })
     }
 }
@@ -1132,12 +1268,7 @@ mod tests {
         value: Amount,
         nonce: u64,
     ) -> SignedTransaction {
-        let tx = Transaction {
-            sender: kp.public.0,
-            recipient,
-            value,
-            nonce,
-        };
+        let tx = Transaction::transfer(kp.public.0, recipient, value, nonce);
         let sig = kp.sign(&tx.signing_bytes(&crate::genesis::dev_chain_id()));
         SignedTransaction {
             tx,
@@ -1151,12 +1282,7 @@ mod tests {
     fn transaction_signed_for_another_chain_is_rejected() {
         let (sm, _) = dev_genesis();
         let kp = dev_keypair(0);
-        let tx = Transaction {
-            sender: kp.public.0,
-            recipient: Address([5u8; 32]),
-            value: 1,
-            nonce: 0,
-        };
+        let tx = Transaction::transfer(kp.public.0, Address([5u8; 32]), 1, 0);
         let other_chain = [0x42u8; 32];
         let sig = kp.sign(&tx.signing_bytes(&other_chain));
         let signed = SignedTransaction {
@@ -1164,7 +1290,7 @@ mod tests {
             signature: sig.0,
         };
         assert!(matches!(
-            sm.validate_transaction(&signed),
+            sm.validate_transaction(&signed, sm.tx_context(1)),
             Err(CoreError::InvalidSignature)
         ));
     }
@@ -1270,9 +1396,15 @@ mod tests {
         let recipient = Address::from_public_key(&dev_keypair(1).public.0);
         sm.insert_account(recipient, Account::new(Amount::MAX));
         let tx = signed_transfer(&sender, recipient, 1, 0);
-        assert_eq!(sm.validate_transaction(&tx), Err(CoreError::Overflow));
+        assert_eq!(
+            sm.validate_transaction(&tx, sm.tx_context(1)),
+            Err(CoreError::Overflow)
+        );
         let before = sm.state_root();
-        assert_eq!(sm.apply_transaction(&tx), Err(CoreError::Overflow));
+        assert_eq!(
+            sm.apply_transaction(&tx, sm.tx_context(1)),
+            Err(CoreError::Overflow)
+        );
         assert_eq!(sm.state_root(), before);
     }
 
@@ -1286,7 +1418,10 @@ mod tests {
         acct.nonce = u64::MAX;
         sm.insert_account(sender_addr, acct);
         let tx = signed_transfer(&sender, recipient, 1, u64::MAX);
-        assert_eq!(sm.validate_transaction(&tx), Err(CoreError::Overflow));
+        assert_eq!(
+            sm.validate_transaction(&tx, sm.tx_context(1)),
+            Err(CoreError::Overflow)
+        );
     }
 
     #[test]
@@ -1296,7 +1431,7 @@ mod tests {
         let me = Address::from_public_key(&sender.public.0);
         let before = sm.account(&me).unwrap().balance;
         let tx = signed_transfer(&sender, me, 500, 0);
-        assert!(sm.apply_transaction(&tx).is_ok());
+        assert!(sm.apply_transaction(&tx, sm.tx_context(1)).is_ok());
         assert_eq!(sm.account(&me).unwrap().balance, before);
         assert_eq!(sm.account(&me).unwrap().nonce, 1);
     }
@@ -1411,7 +1546,7 @@ mod tests {
         let recipient = Address::from_public_key(&recipient_kp.public.0);
 
         let tx = signed_transfer(&sender_kp, recipient, 500, 0);
-        sm.apply_transaction(&tx).unwrap();
+        sm.apply_transaction(&tx, sm.tx_context(1)).unwrap();
 
         assert_eq!(
             sm.account(&sender).unwrap().balance,
