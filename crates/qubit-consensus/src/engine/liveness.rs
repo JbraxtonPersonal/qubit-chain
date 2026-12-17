@@ -88,16 +88,16 @@ impl ConsensusEngine {
         self.ensure_own_precommit(true)
     }
 
-    fn log_prevote_stall_if_fully_voted(&self, quorum: usize) {
+    fn log_prevote_stall_if_fully_voted(&self, quorum: Amount) {
         let nil = [0u8; 32];
+        if self.power_yet_to_vote_prevotes() > 0 {
+            return;
+        }
         let voted = self
             .prevotes
             .keys()
             .filter(|id| self.is_participating(**id))
             .count();
-        if voted < self.participating_count() {
-            return;
-        }
         let block_hashes: HashSet<_> = self
             .prevotes
             .values()
@@ -189,14 +189,9 @@ impl ConsensusEngine {
 
     /// All participating validators have precommitted but neither a block nor nil
     /// vote can reach quorum — the split that previously deadlocked the round.
-    fn irreconcilable_precommit_split(&self, quorum: usize) -> bool {
+    fn irreconcilable_precommit_split(&self, quorum: Amount) -> bool {
         let nil = [0u8; 32];
-        let voted = self
-            .precommits
-            .keys()
-            .filter(|id| self.is_participating(**id))
-            .count();
-        if voted < self.participating_count() {
+        if self.power_yet_to_vote_precommits() > 0 {
             return false;
         }
         let block_hashes: HashSet<_> = self
@@ -269,7 +264,19 @@ impl ConsensusEngine {
         self.participating_count() >= self.min_active_floor()
     }
 
-    pub(crate) fn effective_quorum(&self) -> usize {
+    /// Voting power a vote must reach to count as a quorum: strictly more than
+    /// two thirds of the total power in the agreed state. It depends on the
+    /// state alone, never on which validators this node currently believes are
+    /// reachable, so every node computes the same number.
+    pub(crate) fn effective_quorum(&self) -> Amount {
+        if !self.has_min_active_validators() {
+            return Amount::MAX;
+        }
+        self.state.quorum_power()
+    }
+
+    /// The same threshold as a head count, for status displays only.
+    pub(crate) fn effective_quorum_count(&self) -> usize {
         if !self.has_min_active_validators() {
             return usize::MAX / 2;
         }

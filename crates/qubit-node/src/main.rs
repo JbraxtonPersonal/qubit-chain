@@ -10,7 +10,6 @@ mod config;
 mod keys;
 mod wallet;
 
-use qubit_core::Amount;
 use std::env;
 use std::net::SocketAddr;
 use std::sync::mpsc;

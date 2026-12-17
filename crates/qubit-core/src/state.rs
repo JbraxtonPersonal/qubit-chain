@@ -12,9 +12,8 @@ use crate::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 use crate::protocol::ProtocolSchedule;
 use crate::transaction::SignedTransaction;
 use crate::validator::{
-    is_valid_validator, min_active_validator_floor, ValidatorId, DEV_DOWNTIME_WINDOW_BLOCKS,
-    DEV_TESTNET_MIN_ACTIVE_STAKE, DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS,
-    DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS, VALIDATOR_COUNT,
+    is_valid_validator, ValidatorId, DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_MIN_ACTIVE_STAKE,
+    DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS, VALIDATOR_COUNT,
 };
 use crate::validator_set::ValidatorSetKeys;
 
@@ -288,9 +287,16 @@ impl StateMachine {
             seen[vote.validator as usize] = true;
             mask |= 1 << vote.validator;
         }
-        if (mask.count_ones() as usize) < min_active_validator_floor(VALIDATOR_COUNT) {
+        // Weighted by bonded stake. Signers are not filtered by activity here: a
+        // validator that signed the previous block may have been slashed by
+        // applying it, and its signature still counts for that block.
+        let signed_power = (0..VALIDATOR_COUNT as ValidatorId)
+            .filter(|id| mask & (1 << id) != 0)
+            .map(|id| self.validator_bonds[id as usize])
+            .fold(0, Amount::saturating_add);
+        if signed_power < self.quorum_power() {
             return Err(CoreError::InvalidCommitCertificate(
-                "last commit below supermajority floor".into(),
+                "last commit below supermajority".into(),
             ));
         }
         Ok(mask)
@@ -378,10 +384,9 @@ impl StateMachine {
             ));
         }
 
-        let count = derived_mask.count_ones() as usize;
-        if count < min_active_validator_floor(VALIDATOR_COUNT) {
+        if self.mask_voting_power(derived_mask) < self.quorum_power() {
             return Err(CoreError::InvalidCommitCertificate(
-                "certificate below supermajority floor".into(),
+                "certificate below supermajority".into(),
             ));
         }
 
@@ -541,6 +546,40 @@ impl StateMachine {
         Ok(self.validator_bonds[id as usize])
     }
 
+    /// A validator's weight in votes: its bonded stake while it is active, and
+    /// nothing otherwise.
+    pub fn voting_power(&self, id: ValidatorId) -> Amount {
+        match self.validator_active(id) {
+            Ok(true) => self.validator_bonds[id as usize],
+            _ => 0,
+        }
+    }
+
+    /// Combined weight of every active validator.
+    pub fn total_voting_power(&self) -> Amount {
+        (0..VALIDATOR_COUNT as ValidatorId)
+            .map(|id| self.voting_power(id))
+            .fold(0, Amount::saturating_add)
+    }
+
+    /// The smallest weight that is strictly more than two thirds of the total.
+    /// A quorum is any set of votes at or above this, so two quorums always
+    /// overlap in more than a third of the weight.
+    pub fn quorum_power(&self) -> Amount {
+        let total = self.total_voting_power();
+        // floor(2*total/3) + 1, split so it cannot overflow.
+        (total / 3) * 2 + (total % 3) * 2 / 3 + 1
+    }
+
+    /// Combined weight of the validators in `mask`, counting only those that
+    /// are active in this state.
+    pub fn mask_voting_power(&self, mask: u8) -> Amount {
+        (0..VALIDATOR_COUNT as ValidatorId)
+            .filter(|id| mask & (1 << id) != 0)
+            .map(|id| self.voting_power(id))
+            .fold(0, Amount::saturating_add)
+    }
+
     pub fn validator_active(&self, id: ValidatorId) -> Result<bool, CoreError> {
         let stake = self.validator_bonded_stake(id)?;
         Ok(stake >= DEV_TESTNET_MIN_ACTIVE_STAKE)
@@ -638,6 +677,55 @@ impl StateMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quorum_is_strictly_more_than_two_thirds_of_the_power() {
+        let mut sm = StateMachine::new(ValidatorSetKeys::dev_derived());
+        let bond = DEV_TESTNET_BOND_AMOUNT;
+        for id in 0..VALIDATOR_COUNT as ValidatorId {
+            sm.set_validator_bonded_stake(id, bond).unwrap();
+        }
+        // Four equal validators: three are enough, two are not.
+        assert_eq!(sm.total_voting_power(), 4 * bond);
+        assert!(2 * bond < sm.quorum_power() && sm.quorum_power() <= 3 * bond);
+        assert!(sm.mask_voting_power(0b0111) >= sm.quorum_power());
+        assert!(sm.mask_voting_power(0b0011) < sm.quorum_power());
+    }
+
+    #[test]
+    fn unequal_stakes_change_who_can_make_a_quorum() {
+        let mut sm = StateMachine::new(ValidatorSetKeys::dev_derived());
+        let bond = DEV_TESTNET_BOND_AMOUNT;
+        // One heavy validator and three light ones.
+        sm.set_validator_bonded_stake(0, 10 * bond).unwrap();
+        for id in 1..VALIDATOR_COUNT as ValidatorId {
+            sm.set_validator_bonded_stake(id, bond).unwrap();
+        }
+        // Three light validators are three of four heads but a minority of power.
+        assert!(sm.mask_voting_power(0b1110) < sm.quorum_power());
+        // The heavy validator plus one light one clears two thirds.
+        assert!(sm.mask_voting_power(0b0011) >= sm.quorum_power());
+    }
+
+    #[test]
+    fn an_inactive_validator_carries_no_power() {
+        let mut sm = StateMachine::new(ValidatorSetKeys::dev_derived());
+        sm.set_validator_bonded_stake(0, DEV_TESTNET_BOND_AMOUNT)
+            .unwrap();
+        sm.set_validator_bonded_stake(1, DEV_TESTNET_MIN_ACTIVE_STAKE - 1)
+            .unwrap();
+        assert_eq!(sm.voting_power(0), DEV_TESTNET_BOND_AMOUNT);
+        assert_eq!(sm.voting_power(1), 0);
+    }
+
+    #[test]
+    fn the_quorum_threshold_cannot_overflow() {
+        let mut sm = StateMachine::new(ValidatorSetKeys::dev_derived());
+        for id in 0..VALIDATOR_COUNT as ValidatorId {
+            sm.set_validator_bonded_stake(id, Amount::MAX / 2).unwrap();
+        }
+        assert!(sm.quorum_power() > 0);
+    }
 
     #[test]
     fn basis_points_never_overflow_and_round_down() {

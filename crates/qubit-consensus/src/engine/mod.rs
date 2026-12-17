@@ -49,6 +49,7 @@ pub(crate) use qubit_core::transaction::SignedTransaction;
 
 pub(crate) use qubit_core::validator::min_active_validator_floor;
 pub(crate) use qubit_core::validator_keys as keys;
+pub(crate) use qubit_core::Amount;
 pub(crate) use qubit_core::ValidatorSetKeys;
 
 pub(crate) use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
@@ -348,15 +349,15 @@ impl ConsensusEngine {
         let nil = [0u8; 32];
         let proposal_hash = self.proposal.as_ref().map(|b| b.proposal_hash());
         let block_prevotes = proposal_hash
-            .map(|h| self.prevote_quorum_for(h))
+            .map(|h| self.prevote_count_for(h))
             .unwrap_or(0);
         let block_precommits = proposal_hash
-            .map(|h| self.precommit_quorum_for(h))
+            .map(|h| self.precommit_count_for(h))
             .unwrap_or(0);
         let active_count = self.participating_count();
         let min_active_floor = self.min_active_floor();
         let quorum_display = if self.has_min_active_validators() {
-            self.effective_quorum()
+            self.effective_quorum_count()
         } else {
             0
         };
@@ -375,7 +376,7 @@ impl ConsensusEngine {
             prevote_count: self.prevotes.len() as u32,
             precommit_count: self.precommits.len() as u32,
             block_prevotes: block_prevotes as u32,
-            nil_prevotes: self.nil_prevote_quorum() as u32,
+            nil_prevotes: self.nil_prevote_count() as u32,
             block_precommits: block_precommits as u32,
             nil_precommits: self
                 .precommits

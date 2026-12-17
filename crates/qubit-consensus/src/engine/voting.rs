@@ -227,18 +227,52 @@ impl ConsensusEngine {
         (mask, certificate)
     }
 
-    pub(crate) fn nil_prevote_quorum(&self) -> usize {
+    /// Number of participating validators that prevoted nil (display only).
+    pub(crate) fn nil_prevote_count(&self) -> usize {
         self.prevotes
             .values()
             .filter(|v| v.block_hash == [0u8; 32] && self.is_participating(v.validator))
             .count()
     }
 
-    pub(crate) fn prevote_quorum_for(&self, hash: [u8; 32]) -> usize {
+    /// Number of participating validators that prevoted `hash` (display only).
+    pub(crate) fn prevote_count_for(&self, hash: [u8; 32]) -> usize {
         self.prevotes
             .values()
             .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
             .count()
+    }
+
+    /// Voting power behind nil prevotes.
+    pub(crate) fn nil_prevote_quorum(&self) -> Amount {
+        self.prevote_quorum_for([0u8; 32])
+    }
+
+    /// Voting power behind prevotes for `hash`. Decisions use power, never a
+    /// head count, so the rule stays right when validators carry different
+    /// stakes.
+    pub(crate) fn prevote_quorum_for(&self, hash: [u8; 32]) -> Amount {
+        self.prevotes
+            .values()
+            .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
+            .map(|v| self.state.voting_power(v.validator))
+            .fold(0, Amount::saturating_add)
+    }
+
+    pub(crate) fn power_yet_to_vote_prevotes(&self) -> Amount {
+        self.power_yet_to_vote(&self.prevotes)
+    }
+
+    pub(crate) fn power_yet_to_vote_precommits(&self) -> Amount {
+        self.power_yet_to_vote(&self.precommits)
+    }
+
+    /// Power of participating validators that have not yet voted in `votes`.
+    fn power_yet_to_vote<T>(&self, votes: &HashMap<ValidatorId, T>) -> Amount {
+        (0..VALIDATOR_COUNT as ValidatorId)
+            .filter(|id| self.is_participating(*id) && !votes.contains_key(id))
+            .map(|id| self.state.voting_power(id))
+            .fold(0, Amount::saturating_add)
     }
 
     /// True if +2/3 prevotes for `hash` are still achievable given current votes.
@@ -248,13 +282,7 @@ impl ConsensusEngine {
         if have >= quorum {
             return false;
         }
-        let voted = self
-            .prevotes
-            .keys()
-            .filter(|id| self.is_participating(**id))
-            .count();
-        let remaining = self.participating_count().saturating_sub(voted);
-        have + remaining >= quorum
+        have.saturating_add(self.power_yet_to_vote(&self.prevotes)) >= quorum
     }
 
     pub(crate) fn block_precommit_can_still_reach_quorum(&self, hash: [u8; 32]) -> bool {
@@ -263,19 +291,23 @@ impl ConsensusEngine {
         if have >= quorum {
             return false;
         }
-        let voted = self
-            .precommits
-            .keys()
-            .filter(|id| self.is_participating(**id))
-            .count();
-        let remaining = self.participating_count().saturating_sub(voted);
-        have + remaining >= quorum
+        have.saturating_add(self.power_yet_to_vote(&self.precommits)) >= quorum
     }
 
-    pub(crate) fn precommit_quorum_for(&self, hash: [u8; 32]) -> usize {
+    /// Number of participating validators that precommitted `hash` (display only).
+    pub(crate) fn precommit_count_for(&self, hash: [u8; 32]) -> usize {
         self.precommits
             .values()
             .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
             .count()
+    }
+
+    /// Voting power behind precommits for `hash`.
+    pub(crate) fn precommit_quorum_for(&self, hash: [u8; 32]) -> Amount {
+        self.precommits
+            .values()
+            .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
+            .map(|v| self.state.voting_power(v.validator))
+            .fold(0, Amount::saturating_add)
     }
 }

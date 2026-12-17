@@ -196,3 +196,7 @@ Decision: build the version number and activation height first. Status: built (D
 ## Amounts
 
 Balances, transfer values and bonds are 128-bit unsigned integers (`Amount`) in the smallest coin unit, encoded as 16 little-endian bytes. All arithmetic on them is checked, and the slash percentage is computed in a way that cannot overflow. This leaves room for a one-billion-coin supply with 18 decimals. The number of decimals is still an open decision and nothing in the code depends on it yet.
+
+## Voting power and quorum
+
+A validator's voting power is its bonded stake while it is active, and zero otherwise. A quorum is any set of votes whose power is strictly more than two thirds of the total power in the agreed state. The threshold is computed from that state alone. It does not depend on which validators a node currently thinks are reachable, so every node arrives at the same number. Commit certificates, the previous block's commit, and the engine's prevote and precommit decisions all use this rule. Head counts remain only in status displays. With four equally bonded validators it works out to three, exactly as before. The validator list itself is still fixed at four, and the commit bitmask is still one byte; moving both into state is the next step toward the open set.
