@@ -81,9 +81,6 @@ Info docs and engineering writeups live under [`docs/`](docs/). Root `README.md`
 | Doc | Role |
 |-----|------|
 | [`docs/QUBIT_WHITEPAPER_V0_4.md`](docs/QUBIT_WHITEPAPER_V0_4.md) | Current whitepaper (v0.4.1 engineering sync) |
-| [`docs/QBT_LAUNCH_PLAN.md`](docs/QBT_LAUNCH_PLAN.md) | Phase-gated engineering launch plan |
-| [`docs/QBG_DESIGN_DOC.md`](docs/QBG_DESIGN_DOC.md) | QBG (store-of-value) design — not yet built |
-| [`docs/QBT_GOVERNANCE_DESIGN_DOC.md`](docs/QBT_GOVERNANCE_DESIGN_DOC.md) | QBT governance scope — not yet built |
 | [`docs/slashing-evidence.md`](docs/slashing-evidence.md) | Phase 1 slashing evidence model (test/engineering writeup) |
 | [`docs/oom-finalized-chain.md`](docs/oom-finalized-chain.md) | Full-chain RAM OOM writeup (test/engineering writeup) |
 

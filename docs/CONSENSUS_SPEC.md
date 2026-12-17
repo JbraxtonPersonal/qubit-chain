@@ -2,7 +2,7 @@
 
 Status: draft for review, December 2026. This describes the protocol Qubit should implement. It is not implemented, not model-checked and not independently reviewed. Where it describes today's code, that was read directly from the repository at commit `ec9c368`, not run.
 
-Related: `temp/CHATGPT_ARCHITECTURE_SECURITY_AUDIT_2026-12-16.md` (findings QC-03 and QC-06 are the reason this document exists), `QBT_LAUNCH_PLAN.md`.
+Related: an internal architecture review (findings QC-03 and QC-06 are the reason this document exists).
 
 ## 1. Why a specification first
 
