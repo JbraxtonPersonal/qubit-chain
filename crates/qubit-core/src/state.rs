@@ -304,7 +304,8 @@ impl StateMachine {
         // Weighted by bonded stake. Signers are not filtered by activity here: a
         // validator that signed the previous block may have been slashed by
         // applying it, and its signature still counts for that block.
-        let signed_power = (0..self.validator_count() as ValidatorId)
+        let signed_power = self
+            .validator_ids()
             .filter(|id| mask.contains(*id as usize))
             .map(|id| self.validator_bonds[id as usize])
             .fold(0, Amount::saturating_add);
@@ -572,9 +573,16 @@ impl StateMachine {
         }
     }
 
+    /// Every validator id in the set. Built from the count as a `usize` range
+    /// and converted per id, because a set of exactly 256 has a count that
+    /// does not fit in a `ValidatorId`.
+    pub fn validator_ids(&self) -> impl Iterator<Item = ValidatorId> {
+        (0..self.validator_count()).map(|i| i as ValidatorId)
+    }
+
     /// Combined weight of every active validator.
     pub fn total_voting_power(&self) -> Amount {
-        (0..self.validator_count() as ValidatorId)
+        self.validator_ids()
             .map(|id| self.voting_power(id))
             .fold(0, Amount::saturating_add)
     }
@@ -591,7 +599,7 @@ impl StateMachine {
     /// Combined weight of the validators in `mask`, counting only those that
     /// are active in this state.
     pub fn mask_voting_power(&self, mask: &ValidatorBitmap) -> Amount {
-        (0..self.validator_count() as ValidatorId)
+        self.validator_ids()
             .filter(|id| mask.contains(*id as usize))
             .map(|id| self.voting_power(id))
             .fold(0, Amount::saturating_add)
@@ -610,6 +618,16 @@ impl StateMachine {
         if !self.is_validator(id) {
             return Err(CoreError::InvalidValidator { id });
         }
+        // Every weight sum in consensus relies on the bonds fitting in one
+        // `Amount`, so a change that would break that is refused here.
+        let others = self
+            .validator_bonds
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != id as usize)
+            .try_fold(0 as Amount, |acc, (_, b)| acc.checked_add(*b))
+            .ok_or(CoreError::Overflow)?;
+        others.checked_add(bonded).ok_or(CoreError::Overflow)?;
         self.validator_bonds[id as usize] = bonded;
         Ok(())
     }
@@ -684,6 +702,13 @@ impl StateMachine {
         {
             return Err(CoreError::InvalidEncoding);
         }
+        // The same bound `set_validator_bonded_stake` keeps, so a snapshot
+        // cannot smuggle in bonds whose total does not fit.
+        snapshot
+            .validator_bonds
+            .iter()
+            .try_fold(0 as Amount, |acc, b| acc.checked_add(*b))
+            .ok_or(CoreError::InvalidEncoding)?;
         let mut accounts = BTreeMap::new();
         for (addr, acct) in snapshot.accounts {
             accounts.insert(addr, acct);
@@ -706,7 +731,48 @@ impl StateMachine {
 mod tests {
     use super::*;
     use crate::codec::Decode;
-    use crate::validator::VALIDATOR_COUNT;
+
+    #[test]
+    fn full_size_set_has_power_for_every_validator() {
+        // 256 is the largest allowed set; its count does not fit in a u8.
+        let set = crate::validator_set::cycled_dev_set(MAX_VALIDATORS);
+        let mut state = StateMachine::new(set);
+        for id in state.validator_ids().collect::<Vec<_>>() {
+            state
+                .set_validator_bonded_stake(id, DEV_TESTNET_MIN_ACTIVE_STAKE)
+                .unwrap();
+        }
+        assert_eq!(state.validator_ids().count(), MAX_VALIDATORS);
+        assert_eq!(
+            state.total_voting_power(),
+            DEV_TESTNET_MIN_ACTIVE_STAKE * MAX_VALIDATORS as Amount
+        );
+        assert!(state.voting_power(255) > 0);
+    }
+
+    #[test]
+    fn bonds_that_overflow_in_total_are_refused() {
+        let mut state = StateMachine::new(ValidatorSetKeys::dev_derived());
+        state.set_validator_bonded_stake(0, Amount::MAX).unwrap();
+        assert!(matches!(
+            state.set_validator_bonded_stake(1, 1),
+            Err(CoreError::Overflow)
+        ));
+        // Replacing the big one is fine; only the sum matters.
+        state.set_validator_bonded_stake(0, 5).unwrap();
+        state.set_validator_bonded_stake(1, 1).unwrap();
+    }
+
+    #[test]
+    fn snapshot_with_overflowing_bonds_is_refused() {
+        let state = StateMachine::new(ValidatorSetKeys::dev_derived());
+        let mut snap = state.export_snapshot();
+        snap.validator_bonds[0] = Amount::MAX;
+        snap.validator_bonds[1] = 1;
+        assert!(StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snap).is_err());
+    }
+
+    use crate::validator::{MAX_VALIDATORS, VALIDATOR_COUNT};
 
     fn state_with_validators(n: usize) -> StateMachine {
         use crate::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
@@ -864,10 +930,14 @@ mod tests {
     #[test]
     fn the_quorum_threshold_cannot_overflow() {
         let mut sm = StateMachine::new(ValidatorSetKeys::dev_derived());
+        // The largest bonds whose total still fits: the sum is what has to
+        // stay representable, so each of four gets a quarter.
         for id in 0..VALIDATOR_COUNT as ValidatorId {
-            sm.set_validator_bonded_stake(id, Amount::MAX / 2).unwrap();
+            sm.set_validator_bonded_stake(id, Amount::MAX / 4).unwrap();
         }
-        assert!(sm.quorum_power() > 0);
+        let quorum = sm.quorum_power();
+        assert!(quorum > sm.total_voting_power() / 3 * 2);
+        assert!(quorum <= sm.total_voting_power());
     }
 
     #[test]

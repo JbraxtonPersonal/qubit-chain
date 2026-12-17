@@ -216,7 +216,7 @@ impl ConsensusEngine {
     ) -> (qubit_core::ValidatorBitmap, Vec<SignedVote>) {
         let mut mask = qubit_core::ValidatorBitmap::empty(self.state.validator_count());
         let mut certificate = Vec::new();
-        for vid in 0..self.state.validator_count() as u8 {
+        for vid in self.state.validator_ids() {
             if let Some(signed) = self.signed_precommits.get(&vid) {
                 if signed.vote.block_hash == proposal_hash && self.is_participating(vid) {
                     mask.set(vid as usize);
@@ -269,7 +269,8 @@ impl ConsensusEngine {
 
     /// Power of participating validators that have not yet voted in `votes`.
     fn power_yet_to_vote<T>(&self, votes: &HashMap<ValidatorId, T>) -> Amount {
-        (0..self.state.validator_count() as ValidatorId)
+        self.state
+            .validator_ids()
             .filter(|id| self.is_participating(*id) && !votes.contains_key(id))
             .map(|id| self.state.voting_power(id))
             .fold(0, Amount::saturating_add)

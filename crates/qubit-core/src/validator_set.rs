@@ -287,6 +287,20 @@ pub(crate) fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+/// A set of any allowed size built by cycling the 16 distinct dev keys, for
+/// tests of size limits that do not depend on the keys being unique.
+#[cfg(test)]
+pub(crate) fn cycled_dev_set(n: usize) -> ValidatorSetKeys {
+    let base = ValidatorSetKeys::dev_derived_n(16);
+    let dsa = (0..n)
+        .map(|i| base.dsa((i % 16) as u8).clone())
+        .collect::<Vec<_>>();
+    let kem = (0..n)
+        .map(|i| base.kem((i % 16) as u8).clone())
+        .collect::<Vec<_>>();
+    ValidatorSetKeys::new(dsa, kem)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

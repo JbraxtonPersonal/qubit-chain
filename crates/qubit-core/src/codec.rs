@@ -167,3 +167,19 @@ mod tests {
         assert_eq!(decoded, v);
     }
 }
+
+/// Largest number of slots reserved up front for a list whose length came off
+/// the wire. The length is attacker-controlled, so memory is only committed as
+/// items actually decode.
+const MAX_PREALLOC: usize = 1024;
+
+/// Reads a list length and refuses one that cannot fit in what is left of the
+/// buffer, given each item takes at least one byte. Returns the length and a
+/// safe capacity to reserve.
+pub fn checked_list_len(len: u32, remaining: usize) -> Result<(usize, usize), CoreError> {
+    let len = len as usize;
+    if len > remaining {
+        return Err(CoreError::InvalidEncoding);
+    }
+    Ok((len, len.min(MAX_PREALLOC)))
+}

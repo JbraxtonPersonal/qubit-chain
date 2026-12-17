@@ -223,3 +223,14 @@ Limits today:
   split, which stalls progress (tracked under audit R2-02; the ignored test
   `seven_validators_never_stall_for_any_seed` reproduces it).
 
+
+### Bounds on sizes and sums
+
+- Validator ids are enumerated from the count as a `usize` range, so a set of
+  exactly `MAX_VALIDATORS` (256) works even though 256 does not fit in an id.
+- Bonds must sum to no more than `Amount::MAX`. Setting a bond that would break
+  this fails with `Overflow`, and a snapshot whose bonds break it is refused.
+  Weight sums therefore never saturate.
+- Lists decoded from the wire (transactions, votes, evidence, accounts) refuse
+  a declared length larger than the bytes remaining, and reserve at most 1024
+  slots up front, so a lying length cannot force a large allocation.

@@ -149,7 +149,8 @@ fn encode_vote_list(items: &[SignedVote], out: &mut Vec<u8>) {
 
 fn decode_vote_list(buf: &[u8]) -> Result<(Vec<SignedVote>, usize), CoreError> {
     let (len, mut off) = u32::decode(buf)?;
-    let mut items = Vec::with_capacity(len as usize);
+    let (len, capacity) = crate::codec::checked_list_len(len, buf.len() - off)?;
+    let mut items = Vec::with_capacity(capacity);
     for _ in 0..len {
         let (item, n) = SignedVote::decode(&buf[off..])?;
         off += n;
@@ -160,7 +161,8 @@ fn decode_vote_list(buf: &[u8]) -> Result<(Vec<SignedVote>, usize), CoreError> {
 
 fn decode_signed_tx_list(buf: &[u8]) -> Result<(Vec<SignedTransaction>, usize), CoreError> {
     let (len, mut off) = u32::decode(buf)?;
-    let mut items = Vec::with_capacity(len as usize);
+    let (len, capacity) = crate::codec::checked_list_len(len, buf.len() - off)?;
+    let mut items = Vec::with_capacity(capacity);
     for _ in 0..len {
         let (item, n) = SignedTransaction::decode(&buf[off..])?;
         off += n;
@@ -171,7 +173,8 @@ fn decode_signed_tx_list(buf: &[u8]) -> Result<(Vec<SignedTransaction>, usize), 
 
 fn decode_evidence_list(buf: &[u8]) -> Result<(Vec<EquivocationEvidence>, usize), CoreError> {
     let (len, mut off) = u32::decode(buf)?;
-    let mut items = Vec::with_capacity(len as usize);
+    let (len, capacity) = crate::codec::checked_list_len(len, buf.len() - off)?;
+    let mut items = Vec::with_capacity(capacity);
     for _ in 0..len {
         let (item, n) = EquivocationEvidence::decode(&buf[off..])?;
         off += n;
@@ -235,6 +238,15 @@ impl GenesisConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_huge_declared_list_length_is_refused_without_allocating() {
+        // Claims four billion transactions in a 4-byte buffer.
+        let bytes = u32::MAX.to_le_bytes();
+        assert!(decode_signed_tx_list(&bytes).is_err());
+        assert!(decode_vote_list(&bytes).is_err());
+        assert!(decode_evidence_list(&bytes).is_err());
+    }
+
     use super::*;
 
     #[test]

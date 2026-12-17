@@ -66,7 +66,7 @@ impl Decode for StateSnapshot {
         if count == 0 || count > 1024 {
             return Err(CoreError::InvalidEncoding);
         }
-        let mut activations = Vec::with_capacity(count as usize);
+        let mut activations = Vec::with_capacity((count as usize).min(16));
         for _ in 0..count {
             let (height, n) = u64::decode(&buf[off..])?;
             off += n;
@@ -78,7 +78,8 @@ impl Decode for StateSnapshot {
             ProtocolSchedule::new(activations).map_err(|_| CoreError::InvalidEncoding)?;
         let (account_len, n) = u32::decode(&buf[off..])?;
         off += n;
-        let mut accounts = Vec::with_capacity(account_len as usize);
+        let (account_len, capacity) = crate::codec::checked_list_len(account_len, buf.len() - off)?;
+        let mut accounts = Vec::with_capacity(capacity);
         for _ in 0..account_len {
             let (addr_bytes, n) = <[u8; 32]>::decode(&buf[off..])?;
             off += n;
@@ -103,7 +104,9 @@ impl Decode for StateSnapshot {
 
         let (evidence_len, n) = u32::decode(&buf[off..])?;
         off += n;
-        let mut applied_evidence_hashes = Vec::with_capacity(evidence_len as usize);
+        let (evidence_len, capacity) =
+            crate::codec::checked_list_len(evidence_len, buf.len() - off)?;
+        let mut applied_evidence_hashes = Vec::with_capacity(capacity);
         for _ in 0..evidence_len {
             let (hash, n) = <[u8; 32]>::decode(&buf[off..])?;
             off += n;
