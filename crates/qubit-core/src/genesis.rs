@@ -15,6 +15,12 @@ pub fn dev_keypair(index: u8) -> DsaKeypair {
 }
 
 /// Dev genesis with deterministic validator keys (`ValidatorSetKeys::dev_derived`).
+/// Chain id of the built-in dev network, for wallets and tests that sign
+/// transactions for it.
+pub fn dev_chain_id() -> [u8; 32] {
+    *dev_genesis().0.chain_id()
+}
+
 pub fn dev_genesis() -> (StateMachine, Block) {
     genesis(&ValidatorSetKeys::dev_derived())
 }

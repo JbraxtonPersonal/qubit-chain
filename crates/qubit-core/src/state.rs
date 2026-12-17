@@ -20,10 +20,27 @@ use crate::validator_set::ValidatorSetKeys;
 mod snapshot;
 pub use snapshot::StateSnapshot;
 
+/// Derived from the validator set the network started with, so two networks
+/// with different validators cannot replay each other's transactions.
+/// Nothing is stored, so existing snapshots keep working.
+///
+/// Limit: networks started from the same (e.g. dev) keys share an id, and
+/// once the validator set can change this must come from a genesis file
+/// instead.
+fn derive_chain_id(validator_set: &ValidatorSetKeys) -> [u8; 32] {
+    let mut buf = b"qubit-chain-id/v1".to_vec();
+    for id in 0..VALIDATOR_COUNT {
+        buf.extend_from_slice(&validator_set.dsa(id as ValidatorId).0);
+    }
+    hash256(&buf)
+}
+
 /// Applies validated transactions and deterministic slashing rules to state.
 #[derive(Clone, Debug)]
 pub struct StateMachine {
     validator_set: ValidatorSetKeys,
+    /// Network identity bound into every transaction signature.
+    chain_id: [u8; 32],
     accounts: BTreeMap<Address, Account>,
     validator_bonds: [u64; VALIDATOR_COUNT],
     applied_evidence_hashes: HashSet<[u8; 32]>,
@@ -34,12 +51,18 @@ pub struct StateMachine {
 impl StateMachine {
     pub fn new(validator_set: ValidatorSetKeys) -> Self {
         Self {
+            chain_id: derive_chain_id(&validator_set),
             validator_set,
             accounts: BTreeMap::new(),
             validator_bonds: [0u64; VALIDATOR_COUNT],
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: [0u32; VALIDATOR_COUNT],
         }
+    }
+
+    /// The id wallets must sign transactions for.
+    pub fn chain_id(&self) -> &[u8; 32] {
+        &self.chain_id
     }
 
     pub fn validator_set(&self) -> &ValidatorSetKeys {
@@ -251,7 +274,7 @@ impl StateMachine {
 
     /// Validate without mutating state.
     pub fn validate_transaction(&self, signed: &SignedTransaction) -> Result<(), CoreError> {
-        if !signed.verify() {
+        if !signed.verify(&self.chain_id) {
             return Err(CoreError::InvalidSignature);
         }
 
@@ -402,6 +425,7 @@ impl StateMachine {
             accounts.insert(addr, acct);
         }
         Self {
+            chain_id: derive_chain_id(&validator_set),
             validator_set,
             accounts,
             validator_bonds: snapshot.validator_bonds,
@@ -435,11 +459,55 @@ mod tests {
             value,
             nonce,
         };
-        let sig = kp.sign(&tx.signing_bytes());
+        let sig = kp.sign(&tx.signing_bytes(&crate::genesis::dev_chain_id()));
         SignedTransaction {
             tx,
             signature: sig.0,
         }
+    }
+
+    /// The same key, balance and nonce on a different network must not accept a
+    /// transaction signed for this one.
+    #[test]
+    fn transaction_signed_for_another_chain_is_rejected() {
+        let (sm, _) = dev_genesis();
+        let kp = dev_keypair(0);
+        let tx = Transaction {
+            sender: kp.public.0,
+            recipient: Address([5u8; 32]),
+            value: 1,
+            nonce: 0,
+        };
+        let other_chain = [0x42u8; 32];
+        let sig = kp.sign(&tx.signing_bytes(&other_chain));
+        let signed = SignedTransaction {
+            tx,
+            signature: sig.0,
+        };
+        assert!(matches!(
+            sm.validate_transaction(&signed),
+            Err(CoreError::InvalidSignature)
+        ));
+    }
+
+    #[test]
+    fn different_validator_sets_give_different_chain_ids() {
+        let (dev, _) = dev_genesis();
+        let mut other = ValidatorSetKeys::dev_derived();
+        let replacement = crate::validator_keys::validator_keypair(0).public.clone();
+        let mut bytes = replacement.0;
+        bytes[0] ^= 1;
+        other = ValidatorSetKeys::new(
+            std::array::from_fn(|i| {
+                if i == 0 {
+                    qubit_crypto::DsaPublicKey(bytes)
+                } else {
+                    other.dsa(i as u8).clone()
+                }
+            }),
+            std::array::from_fn(|i| other.kem(i as u8).clone()),
+        );
+        assert_ne!(dev.chain_id(), StateMachine::new(other).chain_id());
     }
 
     fn signed_vote(vote: Vote) -> SignedVote {

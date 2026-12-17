@@ -752,7 +752,7 @@ fn four_validators_finalize_after_one_marked_absent() {
         value: 50,
         nonce: 0,
     };
-    let sig = sender.sign(&tx_body.signing_bytes());
+    let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
         signature: sig.0,
@@ -842,7 +842,7 @@ fn four_validators_finalize_transfer() {
         value: 100,
         nonce: 0,
     };
-    let sig = sender.sign(&tx_body.signing_bytes());
+    let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
         signature: sig.0,
@@ -891,7 +891,7 @@ fn mempool_tx_included_in_block() {
         value: 100,
         nonce: 0,
     };
-    let sig = sender.sign(&tx_body.signing_bytes());
+    let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
         signature: sig.0,

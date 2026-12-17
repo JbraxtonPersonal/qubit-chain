@@ -125,7 +125,7 @@ fn wallet_send(args: &[String]) -> Result<(), String> {
         value,
         nonce,
     };
-    let sig = kp.sign(&tx_body.signing_bytes());
+    let sig = kp.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
         signature: sig.0,

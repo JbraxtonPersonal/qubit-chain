@@ -3,6 +3,9 @@ use crate::codec::{Decode, Encode};
 use crate::CoreError;
 
 /// Unsigned transfer transaction body.
+/// Separates transaction signatures from every other signed message type.
+const TX_SIGNING_DOMAIN: &[u8] = b"qubit-tx/v1";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
     pub sender: [u8; qubit_crypto::DSA_PUBKEY_LEN],
@@ -12,8 +15,13 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    pub fn signing_bytes(&self) -> Vec<u8> {
+    /// Bytes a sender signs. The domain tag and chain id are part of them so a
+    /// signature made for one network is worthless on another, and cannot be
+    /// confused with a signature over any other kind of message.
+    pub fn signing_bytes(&self, chain_id: &[u8; 32]) -> Vec<u8> {
         let mut out = Vec::new();
+        out.extend_from_slice(TX_SIGNING_DOMAIN);
+        out.extend_from_slice(chain_id);
         self.sender.encode(&mut out);
         self.recipient.0.encode(&mut out);
         self.value.encode(&mut out);
@@ -66,10 +74,10 @@ impl SignedTransaction {
         qubit_crypto::hash256(&buf)
     }
 
-    pub fn verify(&self) -> bool {
+    pub fn verify(&self, chain_id: &[u8; 32]) -> bool {
         let pk = qubit_crypto::DsaPublicKey::from_bytes(self.tx.sender);
         let sig = qubit_crypto::DsaSignature(self.signature);
-        pk.verify(&self.tx.signing_bytes(), &sig)
+        pk.verify(&self.tx.signing_bytes(chain_id), &sig)
     }
 }
 
@@ -103,12 +111,17 @@ mod tests {
             value: 100,
             nonce: 0,
         };
-        let sig = kp.sign(&tx.signing_bytes());
+        let chain_id = [9u8; 32];
+        let sig = kp.sign(&tx.signing_bytes(&chain_id));
         let signed = SignedTransaction {
             tx,
             signature: sig.0,
         };
-        assert!(signed.verify());
+        assert!(signed.verify(&chain_id));
+        assert!(
+            !signed.verify(&[8u8; 32]),
+            "a signature for one chain must not verify on another"
+        );
 
         let mut bytes = Vec::new();
         signed.encode(&mut bytes);

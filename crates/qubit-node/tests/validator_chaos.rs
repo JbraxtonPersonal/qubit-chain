@@ -131,7 +131,7 @@ fn submit_transfer(from_seed: u8, to_seed: u8, value: u64, via_rpc: SocketAddr) 
         value,
         nonce,
     };
-    let sig = sender.sign(&tx_body.signing_bytes());
+    let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
     let signed = SignedTransaction {
         tx: tx_body,
         signature: sig.0,

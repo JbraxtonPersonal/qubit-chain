@@ -434,7 +434,7 @@ mod tests {
             value: 100,
             nonce: 0,
         };
-        let sig = sender.sign(&tx_body.signing_bytes());
+        let sig = sender.sign(&tx_body.signing_bytes(&qubit_core::dev_chain_id()));
         let signed = SignedTransaction {
             tx: tx_body,
             signature: sig.0,
