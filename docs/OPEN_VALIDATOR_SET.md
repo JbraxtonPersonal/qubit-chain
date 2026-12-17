@@ -1,0 +1,61 @@
+# Open validator set: draft rules (for review, not built)
+
+Status: draft written 17 Dec 2026. Nothing here is implemented. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
+
+## What changes
+
+Today the validator set is fixed at genesis and every validator has an equal share. Version 2 lets anyone with enough stake join, lets validators leave, and weights everything (votes, quorum, proposer turns, round skipping) by stake. The weighted quorum, weighted round skip, variable-size set and state-root fields that this needs are already in version 1 code.
+
+## Life of a validator
+
+| State | Meaning |
+| --- | --- |
+| Pending | Has bonded at least the minimum but is not yet in the active set |
+| Active | In the top 100 by stake at the current epoch; votes, proposes and earns |
+| Jailed | Removed for downtime; stake stays bonded and slashable; can rejoin by asking |
+| Unbonding | Asked to leave; out of the set from the next epoch; stake locked for 21 days |
+| Banned | Signed two conflicting votes; this key can never validate again |
+
+Three transactions drive it: **Bond** (add stake, or register a new validator key), **BeginUnbond** (ask to leave or reduce stake) and **Unjail**. Withdrawal after unbonding needs no transaction; the coins return to the account automatically.
+
+## Epochs
+
+An epoch is 1,000 blocks. The active set is recomputed only at the epoch boundary and takes effect one block later, so nobody changes the rules in the middle of a round.
+
+At each boundary:
+
+1. Take every validator that is not jailed, unbonding or banned and has at least the minimum bond.
+2. Rank by bonded stake, ties broken by the validator's public key bytes, so every node ranks identically.
+3. The top 100 are active.
+4. Apply the per-epoch change limit below.
+
+## Rules, and why
+
+**Minimum bond: 0.01% of supply** (100,000 QBT at 1B). A share of supply and not a fixed number, so it holds up whatever the price is. It also means at most 10,000 could ever qualify, and the top 100 rule keeps blocks cheap to verify.
+
+**Voting power = bonded stake, capped at 20% of total voting power.** The cap is applied by water-filling: cap the largest, recompute the total, repeat until none exceeds 20%. Stake above the cap earns nothing extra and does not vote. *Edge case:* with fewer than 10 active validators a 20% cap cannot be met (four equal validators are 25% each), so the cap switches on once the active set has 10 or more. Before that the network is openly small and the docs say so.
+
+**Change limit: at most one third of voting power may change per epoch.** New validators beyond that wait in a queue for the next epoch. This matters for safety: a signed certificate has to stay verifiable against the set that signed it, and a set that could be replaced wholesale in one step would break that. Old sets are kept for as long as a certificate might need them (the reviewer's R3-04).
+
+**Proposer: weighted rotation.** Each validator proposes in proportion to its voting power, using a deterministic schedule (no randomness yet), so a validator with twice the power proposes twice as often.
+
+**Unbonding: 21 days, and still slashable.** Evidence of double-signing stays valid for at least 21 days, so a validator cannot sign badly and leave before it can be punished.
+
+**Equivocation (two conflicting votes at the same height and round): 5% of bonded stake slashed, key banned forever.** The remaining 95% comes back after unbonding. Slashed coins are burned.
+
+**Downtime: 0.1% slashed and jailed.** Downtime means missing more than half the blocks in a rolling window (window length to be set from the real block time). A jailed validator can ask to rejoin after one epoch.
+
+**Delegation: not in version 2.** Validators bond their own coins. Letting others delegate to a validator (and share rewards and slashing) is a separate feature with its own rules, and it is easier to design once the base set works.
+
+## State, and what must be tested
+
+New state: for each validator its keys, stake, status, jail-until height, unbonding entries, and a banned flag; plus the validator set of each epoch kept for as long as certificates may reference it. All of this goes into the state root, which becomes version 3.
+
+Tests to write first: join and leave across an epoch boundary; the change limit queueing excess joiners; the cap with and without 10 validators; unbonding stake still being slashed; a banned key being refused; every node ranking identically; a certificate verifying against the set at its own height; and a randomized run of joins, leaves and faults that checks all nodes agree.
+
+## Decisions I need from you
+
+1. Cap switches on at 10 active validators (my proposal), or a different number.
+2. One-third change limit per epoch, or tighter.
+3. Jail for one epoch, or longer.
+4. Delegation left out of version 2.
