@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use qubit_crypto::hash256;
 
 use crate::account::{Account, Address, Amount};
+use crate::active_set::ActiveSet;
 use crate::bitmap::ValidatorBitmap;
 use crate::block::Block;
 use crate::codec::Encode;
@@ -19,9 +20,13 @@ use crate::validator::{
 };
 use crate::validator_set::ValidatorSetKeys;
 
+mod epoch;
 mod snapshot;
+pub use epoch::ACTIVE_SET_HISTORY;
 pub use snapshot::StateSnapshot;
 
+#[cfg(test)]
+mod epoch_tests;
 #[cfg(test)]
 mod staking_tests;
 
@@ -76,6 +81,8 @@ pub struct StateMachine {
     consecutive_absent_blocks: Vec<u32>,
     /// Every key that has bonded stake, whether or not it is in the active set.
     registry: Registry,
+    /// The active sets in force, oldest first (see `ACTIVE_SET_HISTORY`).
+    active_sets: Vec<ActiveSet>,
     /// Staking numbers of the rule set. Not state: every node of a network runs
     /// the same ones, and changing them takes a new protocol version.
     staking: StakingParams,
@@ -102,6 +109,7 @@ impl StateMachine {
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: vec![0; count],
             registry: Registry::new(),
+            active_sets: Vec::new(),
             staking: StakingParams::default(),
         }
     }
@@ -290,9 +298,7 @@ impl StateMachine {
         for tx in &block.transactions {
             self.apply_transaction(tx, ctx)?;
         }
-        if expected >= STAKING_VERSION {
-            self.release_matured_stake(height)?;
-        }
+        self.settle_staking(height, expected)?;
 
         // Height 1's parent is genesis, which has no commit, so there is nothing
         // to fold in yet.
@@ -657,6 +663,20 @@ impl StateMachine {
         Ok(())
     }
 
+    /// The staking work that ends a block: pay out matured withdrawals, and at
+    /// an epoch boundary choose the next active set. Does nothing under a
+    /// protocol version that predates staking.
+    fn settle_staking(&mut self, height: u64, protocol_version: u32) -> Result<(), CoreError> {
+        if protocol_version < STAKING_VERSION {
+            return Ok(());
+        }
+        self.release_matured_stake(height)?;
+        if self.is_epoch_boundary(height) {
+            self.run_epoch_boundary(height)?;
+        }
+        Ok(())
+    }
+
     /// Return withdrawn stake whose lock has run out to its owners' accounts.
     fn release_matured_stake(&mut self, height: u64) -> Result<(), CoreError> {
         for (key, amount) in self.registry.release_matured(height) {
@@ -674,7 +694,7 @@ impl StateMachine {
 
     /// A commitment to everything that decides how future blocks execute:
     /// chain identity, the protocol schedule, the validator keys, each bond
-    /// and absence counter, the validator registry, the evidence already applied, and every account.
+    /// and absence counter, the validator registry and active sets, the evidence already applied, and every account.
     /// Anything left out could differ between two nodes without their roots
     /// showing it. Each section is length-prefixed so one cannot be read as
     /// part of the next, and the version in the domain tag changes whenever
@@ -699,6 +719,10 @@ impl StateMachine {
         }
 
         self.registry.encode(&mut buf);
+        (self.active_sets.len() as u32).encode(&mut buf);
+        for set in &self.active_sets {
+            set.encode(&mut buf);
+        }
 
         // A set has no order of its own, so sort for a stable encoding.
         let mut evidence: Vec<_> = self.applied_evidence_hashes.iter().collect();
@@ -857,6 +881,7 @@ impl StateMachine {
             applied_evidence_hashes,
             consecutive_absent_blocks: self.consecutive_absent_blocks.clone(),
             registry: self.registry.clone(),
+            active_sets: self.active_sets.clone(),
         }
     }
 
@@ -895,6 +920,7 @@ impl StateMachine {
             applied_evidence_hashes: snapshot.applied_evidence_hashes.into_iter().collect(),
             consecutive_absent_blocks: snapshot.consecutive_absent_blocks,
             registry: snapshot.registry,
+            active_sets: snapshot.active_sets,
             staking: StakingParams::default(),
         })
     }

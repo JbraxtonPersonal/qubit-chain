@@ -7,6 +7,7 @@
 //! format change and must be gated behind the storage schema version.
 
 use crate::account::{Account, Address, Amount};
+use crate::active_set::ActiveSet;
 use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
 use crate::protocol::ProtocolSchedule;
@@ -27,6 +28,8 @@ pub struct StateSnapshot {
     pub consecutive_absent_blocks: Vec<u32>,
     /// Everyone who has bonded stake, by public key.
     pub registry: Registry,
+    /// The active sets in force, oldest first.
+    pub active_sets: Vec<ActiveSet>,
 }
 
 impl Encode for StateSnapshot {
@@ -57,6 +60,10 @@ impl Encode for StateSnapshot {
             counter.encode(out);
         }
         self.registry.encode(out);
+        (self.active_sets.len() as u32).encode(out);
+        for set in &self.active_sets {
+            set.encode(out);
+        }
     }
 }
 
@@ -131,6 +138,24 @@ impl Decode for StateSnapshot {
 
         let (registry, n) = Registry::decode(&buf[off..])?;
         off += n;
+        let (set_count, n) = u32::decode(&buf[off..])?;
+        off += n;
+        if set_count as usize > super::epoch::ACTIVE_SET_HISTORY {
+            return Err(CoreError::InvalidEncoding);
+        }
+        let mut active_sets = Vec::with_capacity(set_count as usize);
+        for _ in 0..set_count {
+            let (set, n) = ActiveSet::decode(&buf[off..])?;
+            off += n;
+            // Oldest first, each starting after the one before.
+            if active_sets
+                .last()
+                .is_some_and(|l: &ActiveSet| l.start_height >= set.start_height)
+            {
+                return Err(CoreError::InvalidEncoding);
+            }
+            active_sets.push(set);
+        }
 
         Ok((
             StateSnapshot {
@@ -141,6 +166,7 @@ impl Decode for StateSnapshot {
                 applied_evidence_hashes,
                 consecutive_absent_blocks,
                 registry,
+                active_sets,
             },
             off,
         ))
@@ -175,6 +201,13 @@ mod tests {
             validator_bonds: vec![10, 20, 30, 40],
             applied_evidence_hashes: vec![[7u8; 32], [8u8; 32]],
             consecutive_absent_blocks: vec![0, 1, 2, 3],
+            active_sets: vec![ActiveSet {
+                start_height: 1_001,
+                members: vec![crate::active_set::Member {
+                    key: [3u8; qubit_crypto::DSA_PUBKEY_LEN],
+                    power: 50,
+                }],
+            }],
             registry: {
                 let mut r = Registry::new();
                 r.bond(

@@ -269,6 +269,34 @@ Matured withdrawals are credited back at the start of each version 2 block.
 Total supply counts account balances, the genesis bonds and everything locked
 in the registry, and no staking operation changes it.
 
+### Active set and epochs
+
+An epoch is 1,000 blocks. The block at the end of each epoch (height divisible
+by 1,000, version 2 and later) computes the set for the next epoch, which starts
+one block later. The set is recomputed from the registry and the set in force:
+
+1. Eligible means not banned, not jailed, and bonded at least the minimum.
+2. Members of the old set that are still eligible stay.
+3. Candidates are ranked by bonded stake, ties by public key bytes, and join in
+   rank order. In a full set (100) a candidate must outrank the weakest member
+   to take its place.
+4. Joiners may bring in at most one third of the old set's voting power. The
+   first candidate that does not fit, and everyone ranked below it, waits for
+   the next epoch (strict order, so a smaller stake cannot jump the queue). A
+   set with nobody left from the old one is rebuilt without the limit.
+5. Voting power is bonded stake. From 10 members on, powers are capped by
+   water-filling so no member holds more than 20% of the total.
+
+Stake changes of existing members take effect at the next boundary and do not
+count against the join limit; the cap bounds how much any one of them matters.
+The state keeps the last two sets (the current one and the one before it), each
+with its start height, in key order; a validator's position in its epoch's set
+is its id for that epoch only. Each validator's registry status is updated at
+the boundary (Active for members, Pending for the rest, Jailed unchanged).
+Evidence against a validator that has left does not depend on this history,
+because a withdrawing validator stays in the registry for the whole unbonding
+period.
+
 Numbers are protocol constants, not state. The unbonding period is 21 days of
 blocks assuming a 6 second block, which is a placeholder until the real block
 time is measured.

@@ -36,6 +36,15 @@ pub struct StakingParams {
     pub unbonding_blocks: u64,
     /// The minimum bond is current supply divided by this.
     pub min_bond_divisor: Amount,
+    /// Blocks between recomputations of the active set.
+    pub epoch_blocks: u64,
+    /// Most validators in the active set.
+    pub max_active: usize,
+    /// The per-validator cap on voting power applies once the active set has
+    /// at least this many members. Below it a cap cannot be met.
+    pub cap_min_validators: usize,
+    /// The cap, in basis points of total voting power.
+    pub cap_bps: u64,
 }
 
 impl StakingParams {
@@ -45,6 +54,10 @@ impl StakingParams {
     pub const MAINLINE: StakingParams = StakingParams {
         unbonding_blocks: 21 * 24 * 60 * 10,
         min_bond_divisor: 100_000,
+        epoch_blocks: 1_000,
+        max_active: 100,
+        cap_min_validators: 10,
+        cap_bps: 2_000,
     };
 
     /// The smallest stake a new validator may register with. Never below 1, so
@@ -359,6 +372,21 @@ impl Registry {
             .ok_or(StakingError::UnknownValidator)?;
         entry.banned = true;
         Ok(())
+    }
+
+    /// Record who is in the active set: members become Active, everyone else
+    /// who is not jailed goes back to Pending. A jailed validator stays jailed.
+    pub fn refresh_statuses(&mut self, is_active: impl Fn(&ValidatorKey) -> bool) {
+        for (key, entry) in self.entries.iter_mut() {
+            if entry.status == ValidatorStatus::Jailed {
+                continue;
+            }
+            entry.status = if is_active(key) {
+                ValidatorStatus::Active
+            } else {
+                ValidatorStatus::Pending
+            };
+        }
     }
 
     /// Take out every withdrawal whose release height has been reached and

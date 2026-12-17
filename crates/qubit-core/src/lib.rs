@@ -1,6 +1,7 @@
 //! Core blockchain types: accounts, transactions, blocks, and state machine.
 
 pub mod account;
+pub mod active_set;
 pub mod bitmap;
 pub mod block;
 pub mod codec;
@@ -20,6 +21,7 @@ pub mod validator_keys;
 pub mod validator_set;
 
 pub use account::{Account, AccountId, Address, Amount, ADDRESS_LEN};
+pub use active_set::{select_active_set, ActiveSet, Member};
 pub use bitmap::ValidatorBitmap;
 pub use block::{Block, BlockHeader, GenesisConfig};
 pub use codec::{Decode, Encode};
