@@ -35,6 +35,17 @@ impl ConsensusEngine {
     }
 
     pub fn build_proposal_block(&mut self) -> Option<Block> {
+        // Every block above height 1 must carry the commit of its parent. An
+        // engine that lost it (restarted without reloading the tip) must stay
+        // quiet rather than propose a block every peer will reject.
+        if self.height >= 2 && self.last_commit.is_empty() {
+            tracing::error!(
+                height = self.height,
+                "cannot propose: the previous block's commit is not loaded"
+            );
+            return None;
+        }
+
         let mut txs = Vec::new();
         for tx in &self.mempool {
             if self.state.validate_transaction(tx).is_ok() {
@@ -55,6 +66,7 @@ impl ConsensusEngine {
             },
             transactions: txs,
             evidence,
+            last_commit_precommits: self.last_commit.clone(),
             commit_participants: 0,
             commit_precommits: Vec::new(),
         };

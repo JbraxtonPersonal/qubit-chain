@@ -114,7 +114,6 @@ fn restarted_validator_signs_at_most_one_prevote_per_round() {
 /// absent they abandon the round and finalize a different block at the same
 /// height. When the proposer returns, two blocks were final at height 1.
 #[test]
-#[ignore = "D5: proposer-only finalization lets a crash fork the chain"]
 fn crashed_proposer_after_finalizing_does_not_fork_the_chain() {
     let net = NetConfig {
         model_absence: true,
@@ -135,7 +134,6 @@ fn crashed_proposer_after_finalizing_does_not_fork_the_chain() {
 /// The proposer withholds the finalized block from two validators. They hold a
 /// full precommit quorum but never finalize, because only the proposer may.
 #[test]
-#[ignore = "D5: a validator with a precommit quorum waits on the proposer forever"]
 fn validators_with_a_precommit_quorum_finalize_without_the_proposer() {
     let mut sim = Sim::new(11, quiet());
     sim.byz.insert(1);
@@ -194,7 +192,6 @@ fn certificate_mixing_rounds_is_rejected() {
 /// A block's identity must not depend on which valid quorum signed it, or two
 /// honest nodes holding different valid certificates disagree on the chain hash.
 #[test]
-#[ignore = "D7: block hash includes the certificate subset"]
 fn block_identity_does_not_depend_on_certificate_subset() {
     let helper = Sim::new(1, quiet());
     let block = first_block();

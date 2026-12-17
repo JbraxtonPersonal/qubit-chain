@@ -51,12 +51,11 @@ impl ConsensusEngine {
             if self.precommit_quorum_for(hash) >= quorum {
                 if let Some(block) = self.proposal.clone() {
                     if block.proposal_hash() == hash {
-                        let proposer = ValidatorSet::proposer(self.height, self.round);
-                        if self.validator != proposer {
-                            // Only the proposer assembles canonical finalize metadata
-                            // (commit_participants) and broadcasts the exact block.
-                            return Vec::new();
-                        }
+                        // Any validator holding the proposal and a precommit
+                        // quorum finalizes it. Waiting for the proposer let a
+                        // crash at the wrong moment strand everyone else. This is
+                        // safe because the block's identity does not depend on
+                        // which valid quorum signed it.
                         return self.finalize(block);
                     }
                 }
@@ -151,6 +150,7 @@ impl ConsensusEngine {
             .retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
+        self.last_commit = block.commit_precommits.clone();
         Ok(self.chain_snapshot())
     }
 
@@ -202,6 +202,7 @@ impl ConsensusEngine {
             .retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
+        self.last_commit = block.commit_precommits.clone();
         self.step = ConsensusStep::Commit;
         self.prune_vote_slots();
 

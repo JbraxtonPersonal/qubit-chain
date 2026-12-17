@@ -59,6 +59,7 @@ fn honest_height1_block(state: &StateMachine, genesis: &Block) -> Block {
         },
         transactions: Vec::new(),
         evidence: Vec::new(),
+        last_commit_precommits: Vec::new(),
         commit_participants: 0,
         commit_precommits: Vec::new(),
     };

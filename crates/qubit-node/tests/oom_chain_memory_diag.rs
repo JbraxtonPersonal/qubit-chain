@@ -31,6 +31,7 @@ fn typical_finalized_block(height: u64, prev: [u8; 32], n_precommits: usize) -> 
             header: header.clone(),
             transactions: Vec::new(),
             evidence: Vec::new(),
+            last_commit_precommits: Vec::new(),
             commit_participants: 0,
             commit_precommits: Vec::new(),
         };
@@ -56,6 +57,7 @@ fn typical_finalized_block(height: u64, prev: [u8; 32], n_precommits: usize) -> 
         header,
         transactions: Vec::new(),
         evidence: Vec::new(),
+        last_commit_precommits: Vec::new(),
         commit_participants: mask,
         commit_precommits,
     }

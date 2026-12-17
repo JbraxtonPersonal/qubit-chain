@@ -63,6 +63,11 @@ pub struct Block {
     pub transactions: Vec<SignedTransaction>,
     /// Equivocation evidence applied deterministically during block processing.
     pub evidence: Vec<EquivocationEvidence>,
+    /// Signed precommits that finalized the PREVIOUS block, chosen by this
+    /// block's proposer. Because it is part of the proposal, every node applies
+    /// the same participation to downtime accounting, whichever valid quorum
+    /// each of them happened to hold. Empty only at height 1 (parent is genesis).
+    pub last_commit_precommits: Vec<SignedVote>,
     /// Bit `i` set when validator `i` precommitted for this block at finalize.
     /// Filled at finalize time; not part of the proposal vote hash. MUST be
     /// backed by `commit_precommits` — verified during block processing.
@@ -75,28 +80,27 @@ pub struct Block {
 }
 
 impl Block {
-    /// Hash of the proposal body used for prevote/precommit voting.
+    /// Block identity, and the hash that prevotes and precommits sign.
     ///
-    /// Deliberately excludes finalize-time commit metadata (`commit_participants`
-    /// and `commit_precommits`) because precommits sign this hash — including
-    /// them would be circular.
+    /// Deliberately excludes this block's own finality certificate
+    /// (`commit_participants`, `commit_precommits`): the precommits sign this
+    /// hash, so including them would be circular, and two nodes that finalize the
+    /// same block from different valid quorums must still agree on its identity.
+    /// It includes `last_commit_precommits`, which the proposer chose and every
+    /// voter saw.
     pub fn proposal_hash(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         self.header.encode(&mut buf);
         encode_signed_tx_list(&self.transactions, &mut buf);
         encode_evidence_list(&self.evidence, &mut buf);
+        encode_vote_list(&self.last_commit_precommits, &mut buf);
         hash256(&buf)
     }
 
-    /// Full block identity including finalize-time participation metadata.
+    /// Same as [`Block::proposal_hash`]: one identity, independent of which
+    /// valid certificate a node holds for the block.
     pub fn hash(&self) -> [u8; 32] {
-        let mut buf = Vec::new();
-        self.header.encode(&mut buf);
-        encode_signed_tx_list(&self.transactions, &mut buf);
-        encode_evidence_list(&self.evidence, &mut buf);
-        self.commit_participants.encode(&mut buf);
-        encode_vote_list(&self.commit_precommits, &mut buf);
-        hash256(&buf)
+        self.proposal_hash()
     }
 }
 
@@ -105,6 +109,7 @@ impl Encode for Block {
         self.header.encode(out);
         encode_signed_tx_list(&self.transactions, out);
         encode_evidence_list(&self.evidence, out);
+        encode_vote_list(&self.last_commit_precommits, out);
         self.commit_participants.encode(out);
         encode_vote_list(&self.commit_precommits, out);
     }
@@ -171,6 +176,8 @@ impl Decode for Block {
         off += n;
         let (evidence, n) = decode_evidence_list(&buf[off..])?;
         off += n;
+        let (last_commit_precommits, n) = decode_vote_list(&buf[off..])?;
+        off += n;
         let (commit_participants, n) = u8::decode(&buf[off..])?;
         off += n;
         let (commit_precommits, n) = decode_vote_list(&buf[off..])?;
@@ -180,6 +187,7 @@ impl Decode for Block {
                 header,
                 transactions,
                 evidence,
+                last_commit_precommits,
                 commit_participants,
                 commit_precommits,
             },
@@ -206,6 +214,7 @@ impl GenesisConfig {
             },
             transactions: Vec::new(),
             evidence: Vec::new(),
+            last_commit_precommits: Vec::new(),
             commit_participants: 0,
             commit_precommits: Vec::new(),
         }
@@ -230,16 +239,41 @@ mod tests {
     }
 
     #[test]
-    fn proposal_hash_ignores_commit_participants() {
+    fn identity_ignores_the_blocks_own_certificate() {
         let mut block = GenesisConfig {
             chain_id: [1u8; 32],
             timestamp: 1,
         }
         .genesis_block();
         block.commit_participants = 0x01;
-        let h0 = block.proposal_hash();
+        let h0 = block.hash();
         block.commit_participants = 0x0E;
+        // Two nodes that finalize the same block from different valid quorums
+        // must still agree on which block it is.
+        assert_eq!(block.hash(), h0);
         assert_eq!(block.proposal_hash(), h0);
-        assert_ne!(block.hash(), h0);
+    }
+
+    #[test]
+    fn identity_covers_the_previous_commit_the_proposer_chose() {
+        let mut block = GenesisConfig {
+            chain_id: [1u8; 32],
+            timestamp: 1,
+        }
+        .genesis_block();
+        let before = block.hash();
+        block.last_commit_precommits.push(SignedVote {
+            vote: crate::consensus_vote::Vote {
+                vote_type: crate::consensus_vote::VoteType::Precommit,
+                height: 0,
+                round: 0,
+                block_hash: [7u8; 32],
+                validator: 0,
+            },
+            signature: vec![0u8; 3309]
+                .try_into()
+                .unwrap_or_else(|_| unreachable!()),
+        });
+        assert_ne!(block.hash(), before);
     }
 }

@@ -54,7 +54,7 @@ pub fn bootstrap_engine(
             let height = snapshot.finalized_height;
             // Tip-only integrity check: refuse a torn store, but do NOT load
             // 0..=height into RAM (ML-DSA commit certs make that O(height) GiB).
-            match store
+            let tip_commit = match store
                 .load_block(height)
                 .map_err(|e| format!("load tip block {height}: {e}"))?
             {
@@ -65,13 +65,15 @@ pub fn bootstrap_engine(
                             "inconsistent store: tip block {height} hash mismatch vs snapshot"
                         ));
                     }
+                    // The next proposal must carry this block's commit.
+                    tip.commit_precommits
                 }
                 None => {
                     return Err(format!(
                         "inconsistent store: missing tip block at height {height}"
                     ));
                 }
-            }
+            };
             tracing::info!(
                 validator = validator_id,
                 height,
@@ -90,6 +92,7 @@ pub fn bootstrap_engine(
                 .load_vote_records(height + 1)
                 .map_err(|e| format!("load vote journal: {e}"))?;
             engine.restore_vote_records(saved);
+            engine.set_last_commit(tip_commit);
             engine.set_vote_journal(Box::new(StoreJournal(Arc::clone(&store))));
             Ok(Bootstrapped {
                 engine,

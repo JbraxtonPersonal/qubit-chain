@@ -50,6 +50,7 @@ pub fn genesis(validator_set: &ValidatorSetKeys) -> (StateMachine, Block) {
         },
         transactions: Vec::new(),
         evidence: Vec::new(),
+        last_commit_precommits: Vec::new(),
         commit_participants: 0,
         commit_precommits: Vec::new(),
     };

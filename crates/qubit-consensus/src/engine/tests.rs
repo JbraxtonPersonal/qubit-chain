@@ -86,8 +86,36 @@ fn partial_proposal_recipients(height: u64, round: u32) -> Vec<u8> {
     }
 }
 
+/// Tests that jump straight to a later height skip the real chain history, so
+/// give the engine the previous-block commit a live node would hold. Without it
+/// the engine (correctly) refuses to propose a block no peer would accept.
+fn prime_last_commit(engine: &mut ConsensusEngine, height: u64) {
+    if height < 2 {
+        return;
+    }
+    let commit = (0..3u8)
+        .map(|v| {
+            let vote = Vote {
+                vote_type: VoteType::Precommit,
+                height: height - 1,
+                round: 0,
+                block_hash: engine.last_finalized_hash,
+                validator: v,
+            };
+            SignedVote {
+                signature: signing::sign_vote(&vote, &keys::validator_keypair(v)),
+                vote,
+            }
+        })
+        .collect();
+    engine.set_last_commit(commit);
+}
+
 fn bootstrap_live_height(engines: &mut [ConsensusEngine], height: u64) {
     let proposer = ValidatorSet::proposer(height, 0) as usize;
+    for e in engines.iter_mut() {
+        prime_last_commit(e, height);
+    }
     let mut events = Vec::new();
     events.extend(engines[proposer].start_height(height));
     for (i, e) in engines.iter_mut().enumerate() {
@@ -865,6 +893,9 @@ fn partial_block_prevotes_do_not_deadlock_timeout() {
     let mut voter0 = ConsensusEngine::with_dev_genesis(0, state.clone(), &genesis);
     let mut voter2 = ConsensusEngine::with_dev_genesis(2, state, &genesis);
 
+    for e in [&mut proposer, &mut voter0, &mut voter2] {
+        prime_last_commit(e, 5);
+    }
     for e in [&mut voter0, &mut voter2] {
         e.mark_validator_absent(3);
         e.start_height(5);
@@ -1089,6 +1120,7 @@ fn honest_finalized_block(state: &StateMachine, genesis: &Block) -> Block {
         },
         transactions: Vec::new(),
         evidence: Vec::new(),
+        last_commit_precommits: Vec::new(),
         commit_participants: 0,
         commit_precommits: Vec::new(),
     };
@@ -1441,6 +1473,8 @@ fn steady_state_block_prevote_then_timeout_does_not_equivocate() {
     let mut proposer = ConsensusEngine::with_dev_genesis(proposer_id, state.clone(), &genesis);
     let mut victim = ConsensusEngine::with_dev_genesis(2, state, &genesis);
 
+    prime_last_commit(&mut proposer, height);
+    prime_last_commit(&mut victim, height);
     victim.start_height(height);
     let proposal_msg = collect_broadcasts(proposer.start_height(height))
         .into_iter()

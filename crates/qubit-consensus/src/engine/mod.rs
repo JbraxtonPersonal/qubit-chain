@@ -141,6 +141,9 @@ pub struct ConsensusEngine {
     /// Highest later round each validator has been seen at, this height. Only
     /// when [`SKIP_THRESHOLD`] distinct validators are ahead do we follow them.
     ahead: HashMap<ValidatorId, u32>,
+    /// The commit (signed precommits) that finalized the last block. Carried
+    /// into our next proposal so every node accounts participation identically.
+    last_commit: Vec<SignedVote>,
     vote_journal: Option<Box<dyn VoteJournal>>,
 }
 
@@ -185,6 +188,7 @@ impl ConsensusEngine {
             halted_insufficient_validators: false,
             vote_slots: HashMap::new(),
             ahead: HashMap::new(),
+            last_commit: Vec::new(),
             vote_journal: None,
         }
     }
@@ -246,6 +250,12 @@ impl ConsensusEngine {
         let signing_key = keys::dev_validator_keypair(validator);
         let (state, genesis) = qubit_core::dev_genesis();
         Self::with_genesis(validator, state, &genesis, signing_key, validator_set)
+    }
+
+    /// Restore the commit of the last finalized block after a restart; it is
+    /// stored on that block, not in the snapshot.
+    pub fn set_last_commit(&mut self, votes: Vec<SignedVote>) {
+        self.last_commit = votes;
     }
 
     pub fn validator_set(&self) -> &ValidatorSetKeys {

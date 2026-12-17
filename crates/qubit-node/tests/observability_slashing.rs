@@ -65,6 +65,12 @@ fn empty_block_with_cert(sm: &StateMachine, prev: &Block, present: &[ValidatorId
         },
         transactions: Vec::new(),
         evidence: Vec::new(),
+        // A block carries its parent's commit; that is what downtime counts.
+        last_commit_precommits: if prev.header.height >= 1 {
+            prev.commit_precommits.clone()
+        } else {
+            Vec::new()
+        },
         commit_participants: 0,
         commit_precommits: Vec::new(),
     };
@@ -125,6 +131,7 @@ fn inferred_equivocation_matches_engine_ground_truth() {
         },
         transactions: Vec::new(),
         evidence: vec![evidence.clone()],
+        last_commit_precommits: Vec::new(),
         commit_participants: 0,
         commit_precommits: Vec::new(),
     };
@@ -160,7 +167,8 @@ fn inferred_downtime_matches_engine_ground_truth() {
     // lands on the (window + 1)-th absent block.
     let mut prev = genesis;
     let mut timeline = Vec::new();
-    for _ in 0..=DEV_DOWNTIME_WINDOW_BLOCKS {
+    // One extra block: counting starts with the commit of block 1.
+    for _ in 0..=DEV_DOWNTIME_WINDOW_BLOCKS + 1 {
         let block = empty_block_with_cert(&sm, &prev, &[1, 2, 3]);
         let prev_bonds = bonds(&sm);
         sm.apply_block(&block).unwrap();

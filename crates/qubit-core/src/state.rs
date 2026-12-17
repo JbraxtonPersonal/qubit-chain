@@ -83,11 +83,11 @@ impl StateMachine {
 
     /// Simulate applying a proposed block for state_root checks.
     ///
-    /// At proposal time the commit certificate does not exist yet, so this
-    /// clears finalize-time commit metadata and skips certificate verification.
-    /// The resulting state_root is well-defined because downtime slashing is
-    /// decided from *prior* finalized participation, never from this block's own
-    /// commit_participants.
+    /// At proposal time the block's own finality certificate does not exist yet,
+    /// so this clears it and skips its verification. The resulting state_root is
+    /// well-defined because everything the state depends on is already in the
+    /// proposal: downtime accounting uses `last_commit_precommits`, which the
+    /// proposer chose and which is verified here like on any other path.
     pub fn preview_state_root_after_proposal(&self, block: &Block) -> Result<[u8; 32], CoreError> {
         let mut sim = self.clone();
         let mut preview = block.clone();
@@ -125,6 +125,11 @@ impl StateMachine {
         if verify_cert {
             self.verify_commit_certificate(block)?;
         }
+        // Participation for downtime accounting comes from the PREVIOUS block's
+        // commit, carried inside this proposal. It is verified on every path
+        // (including proposal preview) so a bad one is rejected before anyone
+        // votes for the block, not after it fails to apply.
+        let last_commit_mask = self.verify_last_commit(block)?;
 
         for evidence in &block.evidence {
             self.apply_equivocation_evidence(evidence)?;
@@ -134,10 +139,81 @@ impl StateMachine {
             self.apply_transaction(tx)?;
         }
 
-        if block.header.height != 0 {
-            self.apply_downtime_for_block(block.commit_participants)?;
+        // Height 1's parent is genesis, which has no commit, so there is nothing
+        // to fold in yet.
+        if block.header.height >= 2 {
+            self.apply_downtime_for_block(last_commit_mask)?;
         }
         Ok(())
+    }
+
+    /// Verify the previous block's commit carried in `block` and return the
+    /// participation mask it proves.
+    ///
+    /// Checked: every vote is a Precommit for height `h - 1` and for exactly the
+    /// block this one builds on (`prev_hash`); one round only; distinct
+    /// validators; valid signatures; and at least the supermajority floor, so a
+    /// proposer cannot mark honest validators absent by attaching a token
+    /// handful of votes.
+    ///
+    /// Not checked: whether each signer is still bonded. A validator slashed by
+    /// the previous block itself legitimately signed before that happened, and
+    /// the previous block's own certificate already passed the active-validator
+    /// check when it was applied.
+    fn verify_last_commit(&self, block: &Block) -> Result<u8, CoreError> {
+        let height = block.header.height;
+        if height <= 1 {
+            if !block.last_commit_precommits.is_empty() {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "block above genesis-only parent carries a last commit".into(),
+                ));
+            }
+            return Ok(0);
+        }
+        let mut seen = [false; VALIDATOR_COUNT];
+        let mut mask = 0u8;
+        let mut round: Option<u32> = None;
+        for signed in &block.last_commit_precommits {
+            let vote = &signed.vote;
+            if vote.vote_type != VoteType::Precommit
+                || vote.height != height - 1
+                || vote.block_hash != block.header.prev_hash
+            {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "last commit vote is not a precommit for the parent block".into(),
+                ));
+            }
+            if !is_valid_validator(vote.validator) {
+                return Err(CoreError::InvalidValidator { id: vote.validator });
+            }
+            if seen[vote.validator as usize] {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "duplicate validator in last commit".into(),
+                ));
+            }
+            match round {
+                None => round = Some(vote.round),
+                Some(r) if r != vote.round => {
+                    return Err(CoreError::InvalidCommitCertificate(
+                        "last commit mixes precommits from different rounds".into(),
+                    ));
+                }
+                Some(_) => {}
+            }
+            if !verify_signed_vote(&self.validator_set, vote, &signed.signature) {
+                return Err(CoreError::InvalidCommitCertificate(
+                    "invalid signature in last commit".into(),
+                ));
+            }
+            seen[vote.validator as usize] = true;
+            mask |= 1 << vote.validator;
+        }
+        if (mask.count_ones() as usize) < min_active_validator_floor(VALIDATOR_COUNT) {
+            return Err(CoreError::InvalidCommitCertificate(
+                "last commit below supermajority floor".into(),
+            ));
+        }
+        Ok(mask)
     }
 
     /// Independently verify that `commit_participants` is backed by a valid
@@ -564,6 +640,13 @@ mod tests {
             },
             transactions: Vec::new(),
             evidence: Vec::new(),
+            // The parent's finality proof rides in this block; it decides the
+            // downtime accounting. Genesis has none.
+            last_commit_precommits: if prev.header.height >= 1 {
+                prev.commit_precommits.clone()
+            } else {
+                Vec::new()
+            },
             commit_participants: 0,
             commit_precommits: Vec::new(),
         };
@@ -635,6 +718,7 @@ mod tests {
             },
             transactions: Vec::new(),
             evidence: vec![evidence.clone()],
+            last_commit_precommits: Vec::new(),
             commit_participants: 0,
             commit_precommits: Vec::new(),
         };
@@ -660,9 +744,11 @@ mod tests {
         sm.apply_block(&genesis).unwrap();
 
         // Slashing decisions read the counter accumulated by PRIOR blocks, so the
-        // slash lands on the (threshold + 1)-th absent block.
+        // slash lands on the (threshold + 1)-th absent block. A block accounts for
+        // its PARENT's commit and height 1's parent is genesis, so counting starts
+        // one block later than the blocks themselves.
         let mut prev = genesis;
-        for _ in 0..=DEV_DOWNTIME_WINDOW_BLOCKS {
+        for _ in 0..=DEV_DOWNTIME_WINDOW_BLOCKS + 1 {
             // Validator 0 absent from every block; 1,2,3 form the quorum.
             let block = block_with_cert(&sm, &prev, &[1, 2, 3]);
             sm.apply_block(&block).unwrap();

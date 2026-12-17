@@ -3,7 +3,39 @@
 use super::*;
 
 impl ConsensusEngine {
+    /// A precommit for the block we just finalized that arrived after we already
+    /// moved on. It still counts as proof the validator was present, so fold it
+    /// into the commit our next proposal carries; otherwise a validator whose
+    /// precommit merely lost the race to the first quorum would be counted
+    /// absent and, over enough blocks, slashed for downtime.
+    fn absorb_late_precommit(&mut self, signed: SignedVote) {
+        let vote = &signed.vote;
+        let Some(first) = self.last_commit.first() else {
+            return;
+        };
+        if vote.vote_type != VoteType::Precommit
+            || vote.height != self.finalized_height
+            || vote.block_hash != self.last_finalized_hash
+            || vote.round != first.vote.round
+            || self
+                .last_commit
+                .iter()
+                .any(|s| s.vote.validator == vote.validator)
+            || !ValidatorSet::is_valid(vote.validator)
+            || !self.is_participating(vote.validator)
+            || !signing::verify_vote(&self.validator_set, vote, &signed.signature)
+        {
+            return;
+        }
+        self.last_commit.push(signed);
+        self.last_commit.sort_by_key(|s| s.vote.validator);
+    }
+
     pub(crate) fn handle_vote(&mut self, signed: SignedVote) -> Vec<ConsensusEvent> {
+        if signed.vote.height + 1 == self.height {
+            self.absorb_late_precommit(signed);
+            return Vec::new();
+        }
         if signed.vote.height != self.height {
             return Vec::new();
         }
@@ -165,8 +197,9 @@ impl ConsensusEngine {
 
     /// Assemble the signed precommit certificate justifying finalization of
     /// `proposal_hash`, plus the matching participation bitmask. Iterates in
-    /// validator-id order for deterministic byte output. Only the round proposer
-    /// calls this (it alone assembles and broadcasts the canonical block).
+    /// validator-id order for deterministic byte output. Any validator holding a
+    /// precommit quorum may call this; the result is valid proof of finality but
+    /// not canonical, which is why block identity excludes it.
     pub(crate) fn build_commit_certificate(
         &self,
         proposal_hash: [u8; 32],
