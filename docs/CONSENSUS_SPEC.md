@@ -210,8 +210,8 @@ The record of which validators precommitted a block is a bitmap with one bit per
 The validator list lives in state and its length is not fixed in the core or
 consensus crates. Each validator has a bond and an absence counter, the
 snapshot stores both with a count prefix (at most `MAX_VALIDATORS` = 256), and
-quorum, the proposer rotation and the skip threshold (`count / 3 + 1`) follow
-the count. The chain id includes the count, so a snapshot for a different
+quorum, the proposer rotation and round skipping (see below) follow
+the set. The chain id includes the count, so a snapshot for a different
 validator set is refused.
 
 Limits today:
@@ -255,4 +255,13 @@ Authenticated proposals and votes for a round up to 8 ahead of ours are kept
 per round) and handled when we enter that round. Everything is cleared on a new
 height. Without this, a proposer that moved on a moment before the rest had its
 proposal dropped on arrival.
+
+### Skipping ahead is weighted
+
+A validator leaves its round for a later one only when validators holding more
+than a third of the voting power (`skip_power()` = total / 3 + 1) have been seen
+at a later round. It moves to the highest round that much weight has reached.
+Counting validators instead would let many light ones outvote a few heavy ones,
+and a validator with no voting power never moves anyone. The count-based
+`skip_threshold` is gone.
 

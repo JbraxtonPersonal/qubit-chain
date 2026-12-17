@@ -57,7 +57,7 @@ pub(crate) use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vo
 pub(crate) use crate::signing;
 #[cfg(test)]
 pub(crate) use crate::validator::VALIDATOR_COUNT;
-pub(crate) use crate::validator::{skip_threshold, ValidatorId, ValidatorSet};
+pub(crate) use crate::validator::{ValidatorId, ValidatorSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsensusStep {
@@ -145,7 +145,7 @@ pub struct ConsensusEngine {
     /// `signed_prevotes`/`signed_precommits` this survives round re-entry.
     vote_slots: HashMap<qubit_core::VoteSlot, [u8; 32]>,
     /// Highest later round each validator has been seen at, this height. Only
-    /// when [`skip_threshold`] distinct validators are ahead do we follow them.
+    /// when they hold more than a third of the voting power do we follow them.
     ahead: HashMap<ValidatorId, u32>,
     /// Authenticated messages for a round we have not reached yet, kept so
     /// they can be handled when we get there. Without this, a proposer that

@@ -625,6 +625,14 @@ impl StateMachine {
         (total / 3) * 2 + (total % 3) * 2 / 3 + 1
     }
 
+    /// The smallest weight that is strictly more than one third of the total.
+    /// If that much weight has reached a round, at least some of it is honest
+    /// (faults hold at most a third), so moving to that round is safe, and
+    /// less than that is not reason enough to leave the round we are in.
+    pub fn skip_power(&self) -> Amount {
+        self.total_voting_power() / 3 + 1
+    }
+
     /// Combined weight of the validators in `mask`, counting only those that
     /// are active in this state.
     pub fn mask_voting_power(&self, mask: &ValidatorBitmap) -> Amount {
@@ -818,6 +826,19 @@ mod tests {
             b.applied_evidence_hashes.insert(h);
         }
         assert_eq!(a.state_root(), b.state_root());
+    }
+
+    #[test]
+    fn skip_power_is_just_over_a_third() {
+        let mut state = StateMachine::new(ValidatorSetKeys::dev_derived());
+        for id in 0..4 {
+            state
+                .set_validator_bonded_stake(id, DEV_TESTNET_MIN_ACTIVE_STAKE)
+                .unwrap();
+        }
+        let total = state.total_voting_power();
+        assert!(state.skip_power() * 3 > total);
+        assert!((state.skip_power() - 1) * 3 <= total);
     }
 
     #[test]

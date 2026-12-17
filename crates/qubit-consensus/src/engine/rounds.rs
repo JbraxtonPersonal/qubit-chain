@@ -150,9 +150,11 @@ impl ConsensusEngine {
     }
 
     /// Remember that `validator` is at `round`, which is ahead of us. Returns
-    /// the round to move to once [`skip_threshold`] distinct validators are
-    /// ahead: the highest round that many of them have reached, so at least one
-    /// honest validator is already there.
+    /// the round to move to once validators holding more than a third of the
+    /// voting power are ahead: the highest round that much weight has reached,
+    /// so some honest validator is already there. Weight, not head count,
+    /// because a few heavy validators matter more than many light ones, and a
+    /// validator with no voting power never moves anyone.
     pub(crate) fn note_validator_ahead(
         &mut self,
         validator: ValidatorId,
@@ -160,18 +162,23 @@ impl ConsensusEngine {
     ) -> Option<u32> {
         let seen = self.ahead.entry(validator).or_insert(round);
         *seen = (*seen).max(round);
-        let mut rounds: Vec<u32> = self
+        let mut ahead: Vec<(u32, Amount)> = self
             .ahead
-            .values()
-            .copied()
-            .filter(|r| *r > self.round)
+            .iter()
+            .filter(|(_, r)| **r > self.round)
+            .map(|(v, r)| (*r, self.state.voting_power(*v)))
             .collect();
-        let threshold = skip_threshold(self.state.validator_count());
-        if rounds.len() < threshold {
-            return None;
+        // Walk from the highest round down, adding weight until it is enough.
+        ahead.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        let needed = self.state.skip_power();
+        let mut weight: Amount = 0;
+        for (round, power) in ahead {
+            weight = weight.saturating_add(power);
+            if weight >= needed {
+                return Some(round);
+            }
         }
-        rounds.sort_unstable_by(|a, b| b.cmp(a));
-        Some(rounds[threshold - 1])
+        None
     }
 
     /// Remember an authenticated proposal for a round we have not reached.

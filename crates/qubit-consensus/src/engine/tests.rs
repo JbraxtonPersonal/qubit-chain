@@ -2220,3 +2220,39 @@ fn a_proposal_for_a_round_we_have_not_reached_is_handled_when_we_get_there() {
         "the early proposal should have been replayed into a block prevote"
     );
 }
+
+#[test]
+fn skipping_ahead_follows_voting_power_not_head_count() {
+    let (mut state, _) = dev_genesis();
+    let unit = qubit_core::DEV_TESTNET_MIN_ACTIVE_STAKE;
+    // Validator 0 holds 7 of 10 shares; the other three hold one each.
+    state.set_validator_bonded_stake(0, 7 * unit).unwrap();
+    for id in 1..4 {
+        state.set_validator_bonded_stake(id, unit).unwrap();
+    }
+    let genesis = qubit_core::genesis_block(&state);
+    let mut engine = ConsensusEngine::with_dev_genesis(1, state, &genesis);
+    engine.start_height(1);
+
+    // Two light validators are two thirds of the head count but a fifth of the weight.
+    assert_eq!(engine.note_validator_ahead(2, 5), None);
+    assert_eq!(engine.note_validator_ahead(3, 5), None);
+    // The heavy validator alone is more than a third of the weight.
+    assert_eq!(engine.note_validator_ahead(0, 4), Some(4));
+}
+
+#[test]
+fn a_validator_with_no_voting_power_cannot_move_anyone() {
+    let (mut state, _) = dev_genesis();
+    let unit = qubit_core::DEV_TESTNET_MIN_ACTIVE_STAKE;
+    state.set_validator_bonded_stake(0, 0).unwrap();
+    for id in 1..4 {
+        state.set_validator_bonded_stake(id, unit).unwrap();
+    }
+    let genesis = qubit_core::genesis_block(&state);
+    let mut engine = ConsensusEngine::with_dev_genesis(1, state, &genesis);
+    engine.start_height(1);
+    assert_eq!(engine.note_validator_ahead(0, 9), None);
+    assert_eq!(engine.note_validator_ahead(2, 9), None);
+    assert_eq!(engine.note_validator_ahead(3, 9), Some(9));
+}

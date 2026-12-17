@@ -7,13 +7,6 @@
 
 pub use qubit_core::validator::{ValidatorId, VALIDATOR_COUNT};
 
-/// Distinct validators that must be ahead of us before we skip to their round:
-/// more than one third of the `validator_count` validators, so at least one of
-/// them is honest. A single validator's word is never enough to move a node.
-pub fn skip_threshold(validator_count: usize) -> usize {
-    validator_count / 3 + 1
-}
-
 #[derive(Clone, Debug)]
 pub struct ValidatorSet;
 
@@ -49,14 +42,6 @@ mod tests {
         }
         // Moving to the next round hands the turn to the next validator.
         assert_eq!(ValidatorSet::proposer_among(7, 3, 5), 1);
-    }
-
-    #[test]
-    fn the_skip_threshold_is_more_than_a_third() {
-        for (n, want) in [(4usize, 2usize), (7, 3), (10, 4), (100, 34)] {
-            assert_eq!(skip_threshold(n), want);
-            assert!(skip_threshold(n) * 3 > n);
-        }
     }
 
     #[test]

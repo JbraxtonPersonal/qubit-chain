@@ -11,4 +11,4 @@ pub use signing::{sign_proposal, sign_vote, verify_proposal, verify_vote};
 // signing keys here so existing `qubit_consensus::validator_keypair` paths hold.
 pub use message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
 pub use qubit_core::validator_keys::{validator_keypair, validator_public_key};
-pub use validator::{skip_threshold, ValidatorId, ValidatorSet, VALIDATOR_COUNT};
+pub use validator::{ValidatorId, ValidatorSet, VALIDATOR_COUNT};
