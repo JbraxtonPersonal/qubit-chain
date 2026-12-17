@@ -2086,7 +2086,7 @@ fn an_engine_halts_at_a_protocol_version_it_does_not_implement() {
     );
 }
 
-fn transfer_of(value: u64, nonce: u64) -> SignedTransaction {
+fn transfer_of(value: u128, nonce: u64) -> SignedTransaction {
     let sender = dev_keypair(0);
     let body = Transaction {
         sender: sender.public.0,

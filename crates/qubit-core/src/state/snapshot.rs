@@ -6,7 +6,7 @@
 //! Field ordering in the encoding is fixed; changing it is a breaking on-disk
 //! format change and must be gated behind the storage schema version.
 
-use crate::account::{Account, Address};
+use crate::account::{Account, Address, Amount};
 use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
 use crate::protocol::ProtocolSchedule;
@@ -21,7 +21,7 @@ pub struct StateSnapshot {
     /// swap in a different schedule than the one the chain has been following.
     pub protocol: ProtocolSchedule,
     pub accounts: Vec<(Address, Account)>,
-    pub validator_bonds: [u64; VALIDATOR_COUNT],
+    pub validator_bonds: [Amount; VALIDATOR_COUNT],
     pub applied_evidence_hashes: Vec<[u8; 32]>,
     pub consecutive_absent_blocks: [u32; VALIDATOR_COUNT],
 }
@@ -80,16 +80,16 @@ impl Decode for StateSnapshot {
         for _ in 0..account_len {
             let (addr_bytes, n) = <[u8; 32]>::decode(&buf[off..])?;
             off += n;
-            let (balance, n) = u64::decode(&buf[off..])?;
+            let (balance, n) = Amount::decode(&buf[off..])?;
             off += n;
             let (nonce, n) = u64::decode(&buf[off..])?;
             off += n;
             accounts.push((Address(addr_bytes), Account { balance, nonce }));
         }
 
-        let mut validator_bonds = [0u64; VALIDATOR_COUNT];
+        let mut validator_bonds = [0; VALIDATOR_COUNT];
         for bond in validator_bonds.iter_mut() {
-            let (v, n) = u64::decode(&buf[off..])?;
+            let (v, n) = Amount::decode(&buf[off..])?;
             off += n;
             *bond = v;
         }

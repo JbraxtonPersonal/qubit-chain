@@ -10,6 +10,7 @@ mod config;
 mod keys;
 mod wallet;
 
+use qubit_core::Amount;
 use std::env;
 use std::net::SocketAddr;
 use std::sync::mpsc;
@@ -114,7 +115,7 @@ fn run_node() {
 
     // Seed observability with the bonds already in effect so the slash watcher's
     // baseline is genesis/resumed state, not a spurious set of "slashes".
-    let mut initial_bonds = [0u64; VALIDATOR_COUNT];
+    let mut initial_bonds = [0; VALIDATOR_COUNT];
     for (id, bond) in initial_bonds.iter_mut().enumerate() {
         *bond = engine.state().validator_bonded_stake(id as u8).unwrap_or(0);
     }

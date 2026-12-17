@@ -4,6 +4,11 @@ use qubit_crypto::{hash256, DSA_PUBKEY_LEN};
 
 pub const ADDRESS_LEN: usize = 32;
 
+/// A quantity of the native coin, in its smallest unit. 128 bits so that a
+/// supply of a billion coins with 18 decimals still fits with room to spare;
+/// all arithmetic on it is checked.
+pub type Amount = u128;
+
 /// Account address derived from the owner's ML-DSA public key (SHA3-256).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct Address(pub [u8; ADDRESS_LEN]);
@@ -41,12 +46,12 @@ impl fmt::Debug for Address {
 /// On-chain account state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Account {
-    pub balance: u64,
+    pub balance: Amount,
     pub nonce: u64,
 }
 
 impl Account {
-    pub fn new(balance: u64) -> Self {
+    pub fn new(balance: Amount) -> Self {
         Self { balance, nonce: 0 }
     }
 }

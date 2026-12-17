@@ -153,7 +153,7 @@ fn addr_for(seed: u8) -> Address {
     Address::from_public_key(&dev_keypair(seed).public.0)
 }
 
-fn submit_transfer(from_seed: u8, to_seed: u8, value: u64, via_rpc: SocketAddr) {
+fn submit_transfer(from_seed: u8, to_seed: u8, value: u128, via_rpc: SocketAddr) {
     let sender = dev_keypair(from_seed);
     let sender_addr = Address::from_public_key(&sender.public.0);
     let recipient = Address::from_public_key(&dev_keypair(to_seed).public.0);
@@ -196,7 +196,7 @@ fn crash(child: &mut Child) {
 /// Read a node's durable state DIRECTLY from its DB file while its process is
 /// dead. This is the unambiguous "from local disk, no peer involvement" probe.
 /// Returns (finalized_height, recomputed_state_root, bal0, bal1).
-fn read_disk(base: &Path, id: u8) -> Option<(u64, [u8; 32], u64, u64)> {
+fn read_disk(base: &Path, id: u8) -> Option<(u64, [u8; 32], u128, u128)> {
     let path = db_path(base, id);
     if !path.exists() {
         return None;
@@ -214,7 +214,7 @@ fn read_disk(base: &Path, id: u8) -> Option<(u64, [u8; 32], u64, u64)> {
     Some((snapshot.finalized_height, root, bal0, bal1))
 }
 
-fn balance_from_snapshot(snapshot: &ChainSnapshot, addr: Address) -> u64 {
+fn balance_from_snapshot(snapshot: &ChainSnapshot, addr: Address) -> u128 {
     snapshot
         .state
         .accounts
@@ -253,7 +253,7 @@ fn print_disk_snapshot(label: &str, base: &Path, id: u8) {
 
 /// Boot 4 validators, finalize to height >= target, submit a transfer, return
 /// (children, before_height, before_root, expected_bal0, expected_bal1).
-fn boot_and_advance(base: &Path, target_height: u64) -> (Vec<Child>, u64, [u8; 32], u64, u64) {
+fn boot_and_advance(base: &Path, target_height: u64) -> (Vec<Child>, u64, [u8; 32], u128, u128) {
     let nodes: Vec<Child> = (0..4u8)
         .map(|id| spawn_node(id, base, &peers_except(id)))
         .collect();

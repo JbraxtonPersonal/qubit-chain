@@ -84,6 +84,23 @@ impl Encode for u64 {
     }
 }
 
+impl Encode for u128 {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl Decode for u128 {
+    fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        let arr: [u8; 16] = buf
+            .get(..16)
+            .ok_or(CoreError::BufferTooShort)?
+            .try_into()
+            .unwrap();
+        Ok((u128::from_le_bytes(arr), 16))
+    }
+}
+
 impl Decode for u64 {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
         let arr: [u8; 8] = buf

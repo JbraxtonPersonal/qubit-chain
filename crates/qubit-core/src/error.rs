@@ -10,8 +10,8 @@ pub enum CoreError {
         got: u64,
     },
     InsufficientBalance {
-        have: u64,
-        need: u64,
+        have: crate::account::Amount,
+        need: crate::account::Amount,
     },
     BufferTooShort,
     /// An amount or counter would pass its maximum. Release builds wrap on

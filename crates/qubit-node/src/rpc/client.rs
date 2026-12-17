@@ -4,6 +4,7 @@
 //! runtime, and integration tests. They translate domain values to/from the
 //! wire [`RpcRequest`]/response frames.
 
+use qubit_core::Amount;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::thread;
@@ -19,7 +20,7 @@ use crate::observe::NodeHealth;
 use super::protocol::RpcRequest;
 use super::wire::{decode_error, read_frame, rpc_call, tcp_connect};
 
-pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(u64, u64), String> {
+pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(Amount, u64), String> {
     let mut stream = tcp_connect(rpc)?;
     let req = RpcRequest::GetAccount(addr);
     let mut payload = Vec::new();
@@ -35,7 +36,7 @@ pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(u64, u64), Str
     match resp_payload.first() {
         Some(3) => {
             let (balance, off) =
-                u64::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
+                Amount::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let (nonce, _) =
                 u64::decode(&resp_payload[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok((balance, nonce))
@@ -51,7 +52,7 @@ pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(u64, u64), Str
     }
 }
 
-pub fn rpc_get_balance(rpc: SocketAddr, addr: Address) -> Result<u64, String> {
+pub fn rpc_get_balance(rpc: SocketAddr, addr: Address) -> Result<Amount, String> {
     let mut stream = tcp_connect(rpc)?;
     let req = RpcRequest::GetBalance(addr);
     let mut payload = Vec::new();
@@ -66,7 +67,8 @@ pub fn rpc_get_balance(rpc: SocketAddr, addr: Address) -> Result<u64, String> {
     let resp_payload = read_frame(&mut stream).map_err(|e| format!("read: {e}"))?;
     match resp_payload.first() {
         Some(0) => {
-            let (bal, _) = u64::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (bal, _) =
+                Amount::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok(bal)
         }
         Some(2) => {
@@ -182,11 +184,11 @@ pub fn rpc_get_status(rpc: SocketAddr) -> Result<(u64, [u8; 32]), String> {
     }
 }
 
-pub fn rpc_get_validator_bond(rpc: SocketAddr, id: u8) -> Result<(u64, bool), String> {
+pub fn rpc_get_validator_bond(rpc: SocketAddr, id: u8) -> Result<(Amount, bool), String> {
     let resp = rpc_call(rpc, &RpcRequest::GetValidatorBond(id))?;
     match resp.first() {
         Some(8) => {
-            let (bonded, off) = u64::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (bonded, off) = Amount::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let (active, _) = u8::decode(&resp[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok((bonded, active != 0))
         }

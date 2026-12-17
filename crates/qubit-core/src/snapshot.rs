@@ -15,7 +15,7 @@ use crate::transaction::SignedTransaction;
 
 /// On-disk format version. Bump on any breaking change to [`ChainSnapshot`]'s
 /// encoding and add a migration path in [`ChainSnapshot::decode`].
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Full durable snapshot of a node's chain state at a finalized height.
 ///

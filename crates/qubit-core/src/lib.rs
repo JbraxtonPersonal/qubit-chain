@@ -17,7 +17,7 @@ pub mod validator;
 pub mod validator_keys;
 pub mod validator_set;
 
-pub use account::{Account, AccountId, Address, ADDRESS_LEN};
+pub use account::{Account, AccountId, Address, Amount, ADDRESS_LEN};
 pub use block::{Block, BlockHeader, GenesisConfig};
 pub use codec::{Decode, Encode};
 pub use consensus_signing::{verify_signed_vote, vote_signing_bytes};

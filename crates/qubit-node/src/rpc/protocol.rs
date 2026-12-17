@@ -8,6 +8,7 @@ use qubit_core::account::Address;
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
 use qubit_core::transaction::SignedTransaction;
+use qubit_core::Amount;
 use qubit_core::CoreError;
 
 use crate::observe::NodeHealth;
@@ -135,10 +136,10 @@ impl Decode for RpcRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RpcResponse {
-    Balance(u64),
+    Balance(Amount),
     SubmitOk,
     Account {
-        balance: u64,
+        balance: Amount,
         nonce: u64,
     },
     Status {
@@ -151,7 +152,7 @@ pub(crate) enum RpcResponse {
     /// requested if the server holds fewer, including empty).
     Blocks(Vec<Block>),
     ValidatorBond {
-        bonded: u64,
+        bonded: Amount,
         active: bool,
     },
     /// Aggregate always-on health snapshot (observability).
@@ -285,5 +286,21 @@ impl Encode for RpcResponse {
                 expected_proposer.encode(out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod amount_tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_balance_and_nonce_survive_the_account_response() {
+        let balance: Amount = 7 * 10u128.pow(30);
+        let mut buf = Vec::new();
+        RpcResponse::Account { balance, nonce: 9 }.encode(&mut buf);
+        assert_eq!(buf[0], 3);
+        let (b, n) = Amount::decode(&buf[1..]).unwrap();
+        let (nonce, _) = u64::decode(&buf[1 + n..]).unwrap();
+        assert_eq!((b, nonce), (balance, 9));
     }
 }

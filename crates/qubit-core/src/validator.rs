@@ -4,13 +4,15 @@
 //! "slash" and something to decide whether a validator is still active.
 //! Real staking economics are out of scope until Phase 4 tokenomics.
 
+use crate::account::Amount;
+
 pub const VALIDATOR_COUNT: usize = 4;
 pub type ValidatorId = u8;
 
 /// Dev/testnet placeholder bond amount.
 ///
 /// IMPORTANT: test-only placeholder. Do not treat as tokenomics input.
-pub const DEV_TESTNET_BOND_AMOUNT: u64 = 100_000;
+pub const DEV_TESTNET_BOND_AMOUNT: Amount = 100_000;
 
 /// Placeholder minimum active stake threshold.
 ///
@@ -21,7 +23,7 @@ pub const DEV_TESTNET_BOND_AMOUNT: u64 = 100_000;
 ///   below a concrete threshold.
 ///
 /// IMPORTANT: test-only placeholder pending real tokenomics review.
-pub const DEV_TESTNET_MIN_ACTIVE_STAKE: u64 = DEV_TESTNET_BOND_AMOUNT / 2;
+pub const DEV_TESTNET_MIN_ACTIVE_STAKE: Amount = DEV_TESTNET_BOND_AMOUNT / 2;
 
 /// Placeholder slashing severity for equivocation.
 ///

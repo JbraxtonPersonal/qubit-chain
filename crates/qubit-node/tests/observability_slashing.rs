@@ -82,8 +82,8 @@ fn empty_block_with_cert(sm: &StateMachine, prev: &Block, present: &[ValidatorId
     block
 }
 
-fn bonds(sm: &StateMachine) -> [u64; VALIDATOR_COUNT] {
-    let mut out = [0u64; VALIDATOR_COUNT];
+fn bonds(sm: &StateMachine) -> [u128; VALIDATOR_COUNT] {
+    let mut out = [0u128; VALIDATOR_COUNT];
     for (id, b) in out.iter_mut().enumerate() {
         *b = sm.validator_bonded_stake(id as ValidatorId).unwrap();
     }
@@ -96,8 +96,8 @@ fn bonds(sm: &StateMachine) -> [u64; VALIDATOR_COUNT] {
 struct Finalized {
     height: u64,
     evidence_validators: Vec<u8>,
-    prev_bonds: [u64; VALIDATOR_COUNT],
-    post_bonds: [u64; VALIDATOR_COUNT],
+    prev_bonds: [u128; VALIDATOR_COUNT],
+    post_bonds: [u128; VALIDATOR_COUNT],
 }
 
 #[test]
@@ -225,8 +225,8 @@ fn assert_cross_check(
         .flat_map(|f| {
             (0..VALIDATOR_COUNT).filter_map(move |v| {
                 if f.post_bonds[v] < f.prev_bonds[v] {
-                    let drop_bps = (f.prev_bonds[v] - f.post_bonds[v]).saturating_mul(10_000)
-                        / f.prev_bonds[v];
+                    let drop_bps =
+                        ((f.prev_bonds[v] - f.post_bonds[v]) * 10_000 / f.prev_bonds[v]) as u64;
                     Some((f.height, v as u8, drop_bps))
                 } else {
                     None

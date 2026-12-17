@@ -8,6 +8,7 @@
 //! what makes the logs and the endpoint agree by construction rather than each
 //! recomputing peer/sync/slash state independently.
 
+use qubit_core::Amount;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -49,7 +50,7 @@ struct SlashState {
 impl HealthRegistry {
     /// Create a registry seeded with the bonds already in effect so the slash
     /// watcher does not report the genesis/resume baseline as slashes.
-    pub fn new(initial_bonds: [u64; VALIDATOR_COUNT]) -> Self {
+    pub fn new(initial_bonds: [Amount; VALIDATOR_COUNT]) -> Self {
         Self {
             connected_peers: AtomicUsize::new(0),
             known_peers: AtomicUsize::new(0),
@@ -96,7 +97,7 @@ impl HealthRegistry {
         &self,
         height: u64,
         evidence_validators: &[u8],
-        new_bonds: &[u64; VALIDATOR_COUNT],
+        new_bonds: &[Amount; VALIDATOR_COUNT],
     ) -> Vec<SlashEvent> {
         let mut state = self.slash.lock().unwrap_or_else(|p| p.into_inner());
         if height <= state.last_height {

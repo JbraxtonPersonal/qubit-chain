@@ -238,7 +238,7 @@ fn snapshot_survivors(label: &str, addr0: Address, addr1: Address) {
     }
 }
 
-fn submit_transfer(from_seed: u8, to_seed: u8, value: u64, via_rpc: SocketAddr) {
+fn submit_transfer(from_seed: u8, to_seed: u8, value: u128, via_rpc: SocketAddr) {
     let sender = dev_keypair(from_seed);
     let sender_addr = Address::from_public_key(&sender.public.0);
     let recipient = Address::from_public_key(&dev_keypair(to_seed).public.0);

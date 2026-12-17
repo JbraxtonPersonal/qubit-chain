@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use qubit_crypto::hash256;
 
-use crate::account::{Account, Address};
+use crate::account::{Account, Address, Amount};
 use crate::block::Block;
 use crate::codec::Encode;
 use crate::consensus_signing::verify_signed_vote;
@@ -20,6 +20,14 @@ use crate::validator_set::ValidatorSetKeys;
 
 mod snapshot;
 pub use snapshot::StateSnapshot;
+
+/// `bps` basis points (hundredths of a percent) of `amount`, rounded down.
+/// Split into whole and remainder parts so it cannot overflow, whatever the
+/// amount.
+fn basis_points_of(amount: Amount, bps: u64) -> Amount {
+    let bps = Amount::from(bps);
+    (amount / 10_000) * bps + (amount % 10_000) * bps / 10_000
+}
 
 /// Network name of the built-in development network.
 pub const DEV_NETWORK: &str = "qubit-devnet";
@@ -51,7 +59,7 @@ pub struct StateMachine {
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
     accounts: BTreeMap<Address, Account>,
-    validator_bonds: [u64; VALIDATOR_COUNT],
+    validator_bonds: [Amount; VALIDATOR_COUNT],
     applied_evidence_hashes: HashSet<[u8; 32]>,
     /// Consecutive finalized blocks without a commit participation bit per validator.
     consecutive_absent_blocks: [u32; VALIDATOR_COUNT],
@@ -73,7 +81,7 @@ impl StateMachine {
             protocol: ProtocolSchedule::default(),
             validator_set,
             accounts: BTreeMap::new(),
-            validator_bonds: [0u64; VALIDATOR_COUNT],
+            validator_bonds: [0; VALIDATOR_COUNT],
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: [0u32; VALIDATOR_COUNT],
         }
@@ -526,7 +534,7 @@ impl StateMachine {
         hash256(&buf)
     }
 
-    pub fn validator_bonded_stake(&self, id: ValidatorId) -> Result<u64, CoreError> {
+    pub fn validator_bonded_stake(&self, id: ValidatorId) -> Result<Amount, CoreError> {
         if !is_valid_validator(id) {
             return Err(CoreError::InvalidValidator { id });
         }
@@ -541,7 +549,7 @@ impl StateMachine {
     pub fn set_validator_bonded_stake(
         &mut self,
         id: ValidatorId,
-        bonded: u64,
+        bonded: Amount,
     ) -> Result<(), CoreError> {
         if !is_valid_validator(id) {
             return Err(CoreError::InvalidValidator { id });
@@ -556,7 +564,7 @@ impl StateMachine {
         }
         let bonded = self.validator_bonds[id as usize];
         let slash_bps = DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS;
-        let slash_amount = bonded.saturating_mul(slash_bps) / 10_000;
+        let slash_amount = basis_points_of(bonded, slash_bps);
         self.validator_bonds[id as usize] = bonded.saturating_sub(slash_amount);
         Ok(())
     }
@@ -567,7 +575,7 @@ impl StateMachine {
         }
         let bonded = self.validator_bonds[id as usize];
         let slash_bps = DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS;
-        let slash_amount = bonded.saturating_mul(slash_bps) / 10_000;
+        let slash_amount = basis_points_of(bonded, slash_bps);
         self.validator_bonds[id as usize] = bonded.saturating_sub(slash_amount);
         Ok(())
     }
@@ -632,6 +640,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn basis_points_never_overflow_and_round_down() {
+        assert_eq!(basis_points_of(100_000, 500), 5_000);
+        assert_eq!(basis_points_of(9_999, 1), 0);
+        // Far beyond 64 bits, and at the very top of the range.
+        let big: Amount = 1_000_000_000 * 10u128.pow(18);
+        assert_eq!(basis_points_of(big, 500), big / 20);
+        assert!(basis_points_of(Amount::MAX, 10_000) <= Amount::MAX);
+        assert_eq!(basis_points_of(Amount::MAX, 10_000), Amount::MAX);
+    }
+
+    #[test]
+    fn balances_beyond_64_bits_survive_a_snapshot_round_trip() {
+        let keys = ValidatorSetKeys::dev_derived();
+        let mut sm = StateMachine::new(keys.clone());
+        let who = Address([3u8; 32]);
+        let huge: Amount = 5_000_000_000 * 10u128.pow(18);
+        assert!(huge > u128::from(u64::MAX));
+        sm.insert_account(who, Account::new(huge));
+        let restored = StateMachine::from_snapshot(keys, sm.export_snapshot());
+        assert_eq!(restored.account(&who).unwrap().balance, huge);
+        assert_eq!(restored.state_root(), sm.state_root());
+    }
+
+    #[test]
     fn a_restored_state_keeps_the_protocol_schedule_it_was_saved_with() {
         use crate::protocol::ProtocolSchedule;
         let keys = ValidatorSetKeys::dev_derived();
@@ -688,7 +720,7 @@ mod tests {
     fn signed_transfer(
         kp: &DsaKeypair,
         recipient: Address,
-        value: u64,
+        value: Amount,
         nonce: u64,
     ) -> SignedTransaction {
         let tx = Transaction {
@@ -827,7 +859,7 @@ mod tests {
         let (mut sm, _) = dev_genesis();
         let sender = dev_keypair(0);
         let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-        sm.insert_account(recipient, Account::new(u64::MAX));
+        sm.insert_account(recipient, Account::new(Amount::MAX));
         let tx = signed_transfer(&sender, recipient, 1, 0);
         assert_eq!(sm.validate_transaction(&tx), Err(CoreError::Overflow));
         let before = sm.state_root();

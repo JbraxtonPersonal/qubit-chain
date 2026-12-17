@@ -1,4 +1,5 @@
 use crate::account::Address;
+use crate::account::Amount;
 use crate::codec::{Decode, Encode};
 use crate::CoreError;
 
@@ -10,7 +11,7 @@ const TX_SIGNING_DOMAIN: &[u8] = b"qubit-tx/v1";
 pub struct Transaction {
     pub sender: [u8; qubit_crypto::DSA_PUBKEY_LEN],
     pub recipient: Address,
-    pub value: u64,
+    pub value: Amount,
     pub nonce: u64,
 }
 
@@ -44,7 +45,7 @@ impl Decode for Transaction {
         let (sender, mut off) = <[u8; qubit_crypto::DSA_PUBKEY_LEN]>::decode(buf)?;
         let (recipient, n) = <[u8; 32]>::decode(&buf[off..])?;
         off += n;
-        let (value, n) = u64::decode(&buf[off..])?;
+        let (value, n) = Amount::decode(&buf[off..])?;
         off += n;
         let (nonce, n) = u64::decode(&buf[off..])?;
         off += n;

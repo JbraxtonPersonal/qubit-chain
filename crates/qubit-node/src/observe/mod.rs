@@ -18,6 +18,7 @@ pub mod metrics;
 pub mod registry;
 pub mod slashing;
 
+use qubit_core::Amount;
 use std::sync::Mutex;
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusStep, DebugView};
@@ -53,7 +54,7 @@ pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -
 /// Per-validator bond/active status in a health snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValidatorStatus {
-    pub bonded: u64,
+    pub bonded: Amount,
     pub active: bool,
 }
 
@@ -277,7 +278,7 @@ impl Decode for NodeHealth {
             active: false,
         }; VALIDATOR_COUNT];
         for v in validators.iter_mut() {
-            v.bonded = take!(u64);
+            v.bonded = take!(Amount);
             v.active = take!(u8) != 0;
         }
         let connected_peers = take!(u32);

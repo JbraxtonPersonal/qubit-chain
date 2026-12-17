@@ -19,6 +19,7 @@
 //! means either the slashing rules changed without this layer being updated, or
 //! the diff logic is wrong — both worth a loud warning, not a quiet guess).
 
+use qubit_core::Amount;
 use qubit_core::{
     ValidatorId, DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
     VALIDATOR_COUNT,
@@ -56,8 +57,8 @@ impl SlashReason {
 pub struct SlashEvent {
     pub height: u64,
     pub validator: ValidatorId,
-    pub prev_bond: u64,
-    pub new_bond: u64,
+    pub prev_bond: Amount,
+    pub new_bond: Amount,
     /// Observed drop as basis points of the prior bond.
     pub drop_bps: u64,
     /// Reason from the evidence-presence signal alone.
@@ -80,14 +81,14 @@ pub struct SlashSummary {
 /// Diffs validator bonds across finalized blocks to infer slash events.
 #[derive(Clone, Debug)]
 pub struct SlashWatcher {
-    last_bonds: [u64; VALIDATOR_COUNT],
+    last_bonds: [Amount; VALIDATOR_COUNT],
 }
 
 impl SlashWatcher {
     /// Seed the baseline with the bonds already in effect (e.g. genesis or a
     /// resumed snapshot) so the first observation does not report spurious
     /// slashes for stake that was never actually reduced.
-    pub fn new(initial_bonds: [u64; VALIDATOR_COUNT]) -> Self {
+    pub fn new(initial_bonds: [Amount; VALIDATOR_COUNT]) -> Self {
         Self {
             last_bonds: initial_bonds,
         }
@@ -100,7 +101,7 @@ impl SlashWatcher {
         &mut self,
         height: u64,
         evidence_validators: &[ValidatorId],
-        new_bonds: &[u64; VALIDATOR_COUNT],
+        new_bonds: &[Amount; VALIDATOR_COUNT],
     ) -> Vec<SlashEvent> {
         let mut events = Vec::new();
         for (vid, (&prev, &now)) in self.last_bonds.iter().zip(new_bonds.iter()).enumerate() {
@@ -109,7 +110,7 @@ impl SlashWatcher {
                 continue;
             }
             let drop = prev - now;
-            let drop_bps = drop.saturating_mul(10_000) / prev;
+            let drop_bps = ratio_in_bps(drop, prev);
             let vid = vid as ValidatorId;
             let has_evidence = evidence_validators.contains(&vid);
             events.push(classify(height, vid, prev, now, drop_bps, has_evidence));
@@ -119,11 +120,22 @@ impl SlashWatcher {
     }
 }
 
+/// `part / whole` in basis points, rounded down, for `part <= whole`. Scales
+/// both down first in the (unrealistic) case that multiplying would overflow,
+/// so an enormous bond gives a slightly coarse answer, never a wrong one.
+fn ratio_in_bps(part: Amount, whole: Amount) -> u64 {
+    let bps = match part.checked_mul(10_000) {
+        Some(scaled) => scaled / whole,
+        None => part / (whole / 10_000).max(1),
+    };
+    u64::try_from(bps).unwrap_or(u64::MAX)
+}
+
 fn classify(
     height: u64,
     validator: ValidatorId,
-    prev_bond: u64,
-    new_bond: u64,
+    prev_bond: Amount,
+    new_bond: Amount,
     drop_bps: u64,
     has_evidence: bool,
 ) -> SlashEvent {
@@ -172,7 +184,7 @@ mod tests {
     use super::*;
     use qubit_core::DEV_TESTNET_BOND_AMOUNT as BOND;
 
-    fn bonds(v: [u64; 4]) -> [u64; VALIDATOR_COUNT] {
+    fn bonds(v: [Amount; 4]) -> [Amount; VALIDATOR_COUNT] {
         v
     }
 

@@ -1,13 +1,13 @@
 use qubit_crypto::DsaKeypair;
 
-use crate::account::{Account, Address};
+use crate::account::{Account, Address, Amount};
 use crate::block::{Block, BlockHeader};
 use crate::state::StateMachine;
 use crate::validator::{ValidatorId, DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
 use crate::validator_set::ValidatorSetKeys;
 
 pub const DEV_ACCOUNT_COUNT: usize = 8;
-pub const DEV_GENESIS_BALANCE: u64 = 1_000_000;
+pub const DEV_GENESIS_BALANCE: Amount = 1_000_000;
 
 /// Deterministic dev keypair: seed is `[index; 32]`.
 pub fn dev_keypair(index: u8) -> DsaKeypair {
@@ -29,7 +29,7 @@ pub fn dev_genesis() -> (StateMachine, Block) {
 /// accounts funded. Their secret keys are derived from `[index; 32]`, so anyone
 /// can spend them: only ever use this for dev/CI networks.
 pub fn genesis(validator_set: &ValidatorSetKeys) -> (StateMachine, Block) {
-    let dev_accounts: Vec<(Address, u64)> = (0..DEV_ACCOUNT_COUNT as u8)
+    let dev_accounts: Vec<(Address, Amount)> = (0..DEV_ACCOUNT_COUNT as u8)
         .map(|i| {
             let kp = dev_keypair(i);
             (Address::from_public_key(&kp.public.0), DEV_GENESIS_BALANCE)
@@ -44,7 +44,7 @@ pub fn genesis(validator_set: &ValidatorSetKeys) -> (StateMachine, Block) {
 /// dev accounts, because their keys are public.
 pub fn genesis_with_accounts(
     validator_set: &ValidatorSetKeys,
-    accounts: &[(Address, u64)],
+    accounts: &[(Address, Amount)],
 ) -> (StateMachine, Block) {
     let mut state = StateMachine::new(validator_set.clone());
 
