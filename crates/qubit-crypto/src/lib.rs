@@ -10,7 +10,7 @@ pub mod hash;
 pub mod kem;
 pub mod rng;
 
-pub use aead::{AeadError, SessionCipher, KEY_ROTATE_INTERVAL, SESSION_NONCE_LEN};
+pub use aead::{AeadError, Role, SessionCipher, FRAME_COUNTER_LEN, MAX_MESSAGES_PER_SESSION};
 
 pub use dsa::{
     DsaKeypair, DsaPublicKey, DsaSecretKey, DsaSignature, DSA_PUBKEY_LEN, DSA_SEED_LEN, DSA_SIG_LEN,

@@ -584,7 +584,9 @@ mod tests {
 
         let mut stream = TcpStream::connect(addr).unwrap();
         let mut session = dial(&mut stream, alice.node(), &bob_id).unwrap();
-        let wire = session.encrypt_frame(&encode_frame(&NetworkMessage::Ping));
+        let wire = session
+            .encrypt_frame(&encode_frame(&NetworkMessage::Ping))
+            .unwrap();
         stream.write_all(&wire).unwrap();
         stream.flush().unwrap();
         server.join().unwrap();

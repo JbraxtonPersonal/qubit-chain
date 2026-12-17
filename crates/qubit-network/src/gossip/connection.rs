@@ -102,7 +102,9 @@ pub(crate) fn write_encrypted_frame(
     msg: &NetworkMessage,
 ) -> io::Result<()> {
     let plain = encode_frame(msg);
-    let wire = session.encrypt_frame(&plain);
+    let wire = session
+        .encrypt_frame(&plain)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("{e:?}")))?;
     stream.write_all(&wire)?;
     stream.flush()
 }

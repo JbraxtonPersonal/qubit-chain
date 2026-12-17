@@ -22,14 +22,19 @@ const MAX_HANDSHAKE_FRAME_LEN: usize = 64 * 1024;
 
 /// Wire framing for an encrypted message. Shared by every handshake version so
 /// all produce byte-identical frames and a plaintext frame is refused the same way.
-pub(crate) fn encrypt_frame_with(cipher: &mut SessionCipher, plaintext: &[u8]) -> Vec<u8> {
-    let body = cipher.encrypt(plaintext);
+pub(crate) fn encrypt_frame_with(
+    cipher: &mut SessionCipher,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, TransportError> {
+    let body = cipher
+        .encrypt(plaintext)
+        .map_err(|e| TransportError::Crypto(format!("{e:?}")))?;
     let mut frame = Vec::with_capacity(4 + 1 + body.len());
     let len = (1 + body.len()) as u32;
     frame.extend_from_slice(&len.to_le_bytes());
     frame.push(WIRE_ENCRYPTED);
     frame.extend_from_slice(&body);
-    frame
+    Ok(frame)
 }
 
 pub(crate) fn decrypt_payload_with(

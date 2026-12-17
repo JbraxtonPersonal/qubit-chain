@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use qubit_crypto::{
     hash256, random_bytes, DsaPublicKey, DsaSignature, Hash256, KemCiphertext, KemKeypair,
-    KemPublicKey, SessionCipher, DSA_PUBKEY_LEN, DSA_SIG_LEN, KEM_CT_LEN, KEM_PUBKEY_LEN,
+    KemPublicKey, Role, SessionCipher, DSA_PUBKEY_LEN, DSA_SIG_LEN, KEM_CT_LEN, KEM_PUBKEY_LEN,
 };
 
 use crate::node_identity::{NodeId, NodeIdentity};
@@ -75,7 +75,7 @@ impl NodeSession {
         &self.peer_key
     }
 
-    pub fn encrypt_frame(&mut self, plaintext: &[u8]) -> Vec<u8> {
+    pub fn encrypt_frame(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, TransportError> {
         encrypt_frame_with(&mut self.cipher, plaintext)
     }
 
@@ -235,7 +235,7 @@ fn listener_ack(
     ack.extend_from_slice(&ack_sig.0);
 
     let session = NodeSession {
-        cipher: SessionCipher::new(derive_master(&shared, &after_init)),
+        cipher: SessionCipher::new(derive_master(&shared, &after_init), Role::Listener),
         peer: NodeId::from_public_key(&state.dialer_key),
         peer_key: state.dialer_key,
     };
@@ -254,7 +254,10 @@ fn dialer_finish(state: DialerAfterInit, ack: &[u8]) -> Result<NodeSession, Tran
         return Err(err("ack signature invalid"));
     }
     Ok(NodeSession {
-        cipher: SessionCipher::new(derive_master(&state.shared, &state.transcript_after_init)),
+        cipher: SessionCipher::new(
+            derive_master(&state.shared, &state.transcript_after_init),
+            Role::Dialer,
+        ),
         peer: NodeId::from_public_key(&state.listener_key),
         peer_key: state.listener_key,
     })
@@ -444,11 +447,11 @@ mod tests {
         let mut server = server.join().unwrap();
 
         let plain = encode_frame(&NetworkMessage::Ping);
-        let wire = client.encrypt_frame(&plain);
+        let wire = client.encrypt_frame(&plain).unwrap();
         let got = server.decrypt_payload(&wire[4..]).unwrap();
         assert_eq!(decode_frame(&got).unwrap().0, NetworkMessage::Ping);
 
-        let wire = server.encrypt_frame(&plain);
+        let wire = server.encrypt_frame(&plain).unwrap();
         let got = client.decrypt_payload(&wire[4..]).unwrap();
         assert_eq!(decode_frame(&got).unwrap().0, NetworkMessage::Ping);
     }
@@ -613,7 +616,7 @@ mod tests {
             let server = thread::spawn(move || accept(&mut s, &bob).unwrap());
             let mut client = dial(&mut c, &alice, &bob_id).unwrap();
             server.join().unwrap();
-            wires.push(client.encrypt_frame(b"same plaintext"));
+            wires.push(client.encrypt_frame(b"same plaintext").unwrap());
         }
         assert_ne!(wires[0], wires[1]);
     }
