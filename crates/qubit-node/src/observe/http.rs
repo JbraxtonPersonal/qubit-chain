@@ -83,7 +83,12 @@ fn handle(
     match path.as_str() {
         "/metrics" => {
             let body = metrics::render(&snapshot(consensus, registry));
-            write_response(&mut stream, 200, "text/plain; version=0.0.4", body.as_bytes())
+            write_response(
+                &mut stream,
+                200,
+                "text/plain; version=0.0.4",
+                body.as_bytes(),
+            )
         }
         "/healthz" => {
             let health = snapshot(consensus, registry);

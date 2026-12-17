@@ -23,10 +23,7 @@ impl Decode for ByteBuf {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
         let (len, mut off) = u32::decode(buf)?;
         let end = off + len as usize;
-        let data = buf
-            .get(off..end)
-            .ok_or(CoreError::BufferTooShort)?
-            .to_vec();
+        let data = buf.get(off..end).ok_or(CoreError::BufferTooShort)?.to_vec();
         off = end;
         Ok((ByteBuf(data), off))
     }

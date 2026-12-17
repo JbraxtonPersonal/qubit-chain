@@ -122,7 +122,11 @@ impl PeerBook {
     pub fn entries_for_share(&self) -> Vec<PeerInfo> {
         let mut entries = Vec::with_capacity(self.known.len() + 1);
         entries.push(PeerInfo::new(self.self_id, self.self_addr));
-        entries.extend(self.known.iter().map(|(id, addr)| PeerInfo::new(*id, *addr)));
+        entries.extend(
+            self.known
+                .iter()
+                .map(|(id, addr)| PeerInfo::new(*id, *addr)),
+        );
         entries
     }
 
@@ -156,14 +160,22 @@ mod tests {
     }
 
     fn book() -> PeerBook {
-        PeerBook::new(PeerId::from_validator(0), addr(9000), DEFAULT_MAX_CONNECTIONS, &[])
+        PeerBook::new(
+            PeerId::from_validator(0),
+            addr(9000),
+            DEFAULT_MAX_CONNECTIONS,
+            &[],
+        )
     }
 
     #[test]
     fn rejects_self_invalid_id_and_bad_addr() {
         let mut b = book();
         assert!(!b.insert(peer(0, 9001)), "must reject self id");
-        assert!(!b.insert(peer(9, 9001)), "must reject id outside validator set");
+        assert!(
+            !b.insert(peer(9, 9001)),
+            "must reject id outside validator set"
+        );
         assert!(
             !b.insert(PeerInfo::new(PeerId::from_validator(1), addr(0))),
             "must reject port 0"
@@ -220,7 +232,10 @@ mod tests {
         let mut b = book();
         b.insert(peer(1, 9001));
         let shared = b.entries_for_share();
-        assert!(shared.iter().any(|p| p.id == PeerId::from_validator(0)), "must advertise self");
+        assert!(
+            shared.iter().any(|p| p.id == PeerId::from_validator(0)),
+            "must advertise self"
+        );
         assert!(shared.iter().any(|p| p.id == PeerId::from_validator(1)));
     }
 }

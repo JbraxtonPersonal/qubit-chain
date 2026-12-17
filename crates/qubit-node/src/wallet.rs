@@ -100,9 +100,8 @@ fn wallet_send(args: &[String]) -> Result<(), String> {
             "--rpc" => {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --rpc value")?;
-                rpc_addr = Some(
-                    SocketAddr::from_str(raw).map_err(|e| format!("invalid --rpc: {e}"))?,
-                );
+                rpc_addr =
+                    Some(SocketAddr::from_str(raw).map_err(|e| format!("invalid --rpc: {e}"))?);
             }
             other => return Err(format!("unknown argument: {other}")),
         }

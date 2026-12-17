@@ -113,7 +113,11 @@ fn run_node() {
         Arc::clone(&registry),
         outbound_tx,
     );
-    observe::http::spawn(config.metrics, Arc::clone(&consensus), Arc::clone(&registry));
+    observe::http::spawn(
+        config.metrics,
+        Arc::clone(&consensus),
+        Arc::clone(&registry),
+    );
 
     if !gossip.wait_for_peers(1, Duration::from_secs(8)) {
         tracing::warn!(

@@ -103,7 +103,9 @@ impl HealthRegistry {
             return Vec::new();
         }
         state.last_height = height;
-        let events = state.watcher.observe(height, evidence_validators, new_bonds);
+        let events = state
+            .watcher
+            .observe(height, evidence_validators, new_bonds);
         for ev in &events {
             state.summary.count += 1;
             state.summary.most_recent = Some(*ev);
@@ -112,10 +114,7 @@ impl HealthRegistry {
     }
 
     pub fn slash_summary(&self) -> SlashSummary {
-        self.slash
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .summary
+        self.slash.lock().unwrap_or_else(|p| p.into_inner()).summary
     }
 
     /// Record the latest locally finalized height and advance the liveness clock

@@ -179,7 +179,9 @@ mod tests {
     #[test]
     fn no_event_without_a_drop() {
         let mut w = SlashWatcher::new(bonds([BOND, BOND, BOND, BOND]));
-        assert!(w.observe(1, &[], &bonds([BOND, BOND, BOND, BOND])).is_empty());
+        assert!(w
+            .observe(1, &[], &bonds([BOND, BOND, BOND, BOND]))
+            .is_empty());
     }
 
     #[test]

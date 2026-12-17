@@ -97,8 +97,20 @@ mod tests {
     fn snapshot_round_trips_through_codec() {
         let snap = StateSnapshot {
             accounts: vec![
-                (Address([1u8; 32]), Account { balance: 100, nonce: 3 }),
-                (Address([9u8; 32]), Account { balance: 0, nonce: 0 }),
+                (
+                    Address([1u8; 32]),
+                    Account {
+                        balance: 100,
+                        nonce: 3,
+                    },
+                ),
+                (
+                    Address([9u8; 32]),
+                    Account {
+                        balance: 0,
+                        nonce: 0,
+                    },
+                ),
             ],
             validator_bonds: [10, 20, 30, 40],
             applied_evidence_hashes: vec![[7u8; 32], [8u8; 32]],

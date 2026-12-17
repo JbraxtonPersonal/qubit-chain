@@ -70,8 +70,8 @@ fn wipe_validator_store(id: u8) {
 fn spawn_node(id: u8) -> Child {
     let bin = env!("CARGO_BIN_EXE_qubit-node");
     let _ = std::fs::create_dir_all(data_dir());
-    let log = std::fs::File::create(data_dir().join(format!("node-{id}.log")))
-        .expect("create node log");
+    let log =
+        std::fs::File::create(data_dir().join(format!("node-{id}.log"))).expect("create node log");
     Command::new(bin)
         .args([
             "--id",
@@ -169,7 +169,10 @@ fn build_chain_to(target: u64) {
         }
 
         if h >= target {
-            eprintln!("build complete: height {h} reached in {:.0}s", start.elapsed().as_secs_f64());
+            eprintln!(
+                "build complete: height {h} reached in {:.0}s",
+                start.elapsed().as_secs_f64()
+            );
             return;
         }
         if start.elapsed() > timeout {
@@ -249,7 +252,10 @@ fn fresh_node_syncs_long_chain_and_survives_restart() {
     wait_rpc_ready(rpc(3), Duration::from_secs(60));
     let (v3h_start, _) = rpc_get_status(rpc(3)).unwrap_or((0, [0u8; 32]));
     eprintln!("v3 restarted at finalized_height={v3h_start} (expected 0 = genesis before sync)");
-    assert_eq!(v3h_start, 0, "wiped node must boot from genesis, not stale data");
+    assert_eq!(
+        v3h_start, 0,
+        "wiped node must boot from genesis, not stale data"
+    );
 
     // Phase 3: v3 must catch up to the (moving) head with an EXACT root match.
     wait_head_match(3, 0, SYNC_TARGET_HEIGHT, Duration::from_secs(300));

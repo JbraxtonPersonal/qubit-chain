@@ -20,7 +20,10 @@ pub(crate) enum RpcRequest {
     GetStatus,
     GetBlock(u64),
     /// Batched catch-up: request finalized blocks `[start, start+count)`.
-    GetBlockRange { start: u64, count: u16 },
+    GetBlockRange {
+        start: u64,
+        count: u16,
+    },
     GetValidatorBond(u8),
     GetHaltStatus,
     /// Aggregate always-on health snapshot (observability).
@@ -134,14 +137,23 @@ impl Decode for RpcRequest {
 pub(crate) enum RpcResponse {
     Balance(u64),
     SubmitOk,
-    Account { balance: u64, nonce: u64 },
-    Status { finalized_height: u64, state_root: [u8; 32] },
+    Account {
+        balance: u64,
+        nonce: u64,
+    },
+    Status {
+        finalized_height: u64,
+        state_root: [u8; 32],
+    },
     Block(Block),
     BlockNotFound,
     /// Contiguous finalized blocks for batched catch-up (may be shorter than
     /// requested if the server holds fewer, including empty).
     Blocks(Vec<Block>),
-    ValidatorBond { bonded: u64, active: bool },
+    ValidatorBond {
+        bonded: u64,
+        active: bool,
+    },
     /// Aggregate always-on health snapshot (observability).
     NodeHealthResp(NodeHealth),
     HaltStatus {

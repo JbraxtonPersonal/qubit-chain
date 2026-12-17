@@ -38,7 +38,10 @@ pub fn bootstrap_engine(
     let material = keys::resolve_material(key_mode, validator_id)?;
     let external = keys::load_external_set(key_mode)?;
 
-    match store.load_snapshot().map_err(|e| format!("load snapshot: {e}"))? {
+    match store
+        .load_snapshot()
+        .map_err(|e| format!("load snapshot: {e}"))?
+    {
         Some(snapshot) => {
             let persisted = store
                 .load_validator_set()
@@ -150,15 +153,11 @@ fn reconcile_validator_set(
             Ok(p)
         }
         (Some(p), None) => {
-            tracing::warn!(
-                "no local validator-set file; using set embedded in durable genesis"
-            );
+            tracing::warn!("no local validator-set file; using set embedded in durable genesis");
             Ok(p)
         }
         (None, Some(e)) => {
-            tracing::warn!(
-                "durable store predates validator-set embedding; using local file"
-            );
+            tracing::warn!("durable store predates validator-set embedding; using local file");
             Ok(e)
         }
         (None, None) => Err("no validator-set available: none embedded in durable \
@@ -172,8 +171,7 @@ mod tests {
     use super::*;
 
     fn tmp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("qubit-boot-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("qubit-boot-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

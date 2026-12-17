@@ -1,6 +1,6 @@
+pub use crate::codec::NetworkMessage;
 pub use crate::codec::{decode_frame, encode_frame};
 pub use crate::gossip::GossipNode;
-pub use crate::codec::NetworkMessage;
 
 use std::io;
 use std::net::SocketAddr;

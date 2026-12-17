@@ -23,10 +23,7 @@ pub enum KeyMode {
 /// absent; thereafter it is loaded. Cross-checking the resulting public key
 /// against the authoritative validator set is deferred to bootstrap, which knows
 /// whether the authoritative set is the durably-embedded one or a local file.
-pub fn resolve_material(
-    mode: &KeyMode,
-    validator_id: u8,
-) -> Result<ValidatorKeyMaterial, String> {
+pub fn resolve_material(mode: &KeyMode, validator_id: u8) -> Result<ValidatorKeyMaterial, String> {
     match mode {
         KeyMode::Dev => Ok(ValidatorKeyMaterial::dev_derived(validator_id)),
         KeyMode::File { key_file, .. } => ValidatorKeyMaterial::load_or_generate(key_file)
@@ -57,7 +54,9 @@ pub fn load_external_set(mode: &KeyMode) -> Result<Option<ValidatorSetKeys>, Str
 pub fn run_key_subcommand() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
-        return Err("usage: qubit-node key <export-pubkey|generate> --key-file <path> [--id <0-3>]".into());
+        return Err(
+            "usage: qubit-node key <export-pubkey|generate> --key-file <path> [--id <0-3>]".into(),
+        );
     }
 
     match args[2].as_str() {
@@ -75,7 +74,9 @@ fn key_export_pubkey(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--key-file" => {
                 i += 1;
-                key_file = Some(PathBuf::from(args.get(i).ok_or("missing --key-file value")?));
+                key_file = Some(PathBuf::from(
+                    args.get(i).ok_or("missing --key-file value")?,
+                ));
             }
             "--id" => {
                 i += 1;
@@ -94,8 +95,8 @@ fn key_export_pubkey(args: &[String]) -> Result<(), String> {
         i += 1;
     }
     let path = key_file.ok_or("missing --key-file")?;
-    let material = ValidatorKeyMaterial::load(&path)
-        .map_err(|e| format!("load {}: {e:?}", path.display()))?;
+    let material =
+        ValidatorKeyMaterial::load(&path).map_err(|e| format!("load {}: {e:?}", path.display()))?;
     println!("{}", material.export_pubkey_line(validator_id));
     Ok(())
 }
@@ -107,7 +108,9 @@ fn key_generate(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--key-file" => {
                 i += 1;
-                key_file = Some(PathBuf::from(args.get(i).ok_or("missing --key-file value")?));
+                key_file = Some(PathBuf::from(
+                    args.get(i).ok_or("missing --key-file value")?,
+                ));
             }
             "--help" | "-h" => {
                 print_key_help();
@@ -133,7 +136,10 @@ fn key_generate(args: &[String]) -> Result<(), String> {
         path.display()
     );
     eprintln!("export public keys for the genesis ceremony with:");
-    eprintln!("  qubit-node key export-pubkey --key-file {}", path.display());
+    eprintln!(
+        "  qubit-node key export-pubkey --key-file {}",
+        path.display()
+    );
     Ok(())
 }
 

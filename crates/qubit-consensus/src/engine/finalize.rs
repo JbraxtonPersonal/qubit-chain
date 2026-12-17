@@ -147,7 +147,8 @@ impl ConsensusEngine {
         }
         self.state.apply_block(block)?;
         let applied_hashes: HashSet<_> = block.transactions.iter().map(|tx| tx.hash()).collect();
-        self.mempool.retain(|tx| !applied_hashes.contains(&tx.hash()));
+        self.mempool
+            .retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
         Ok(self.chain_snapshot())
@@ -197,7 +198,8 @@ impl ConsensusEngine {
             return Vec::new();
         }
         let applied_hashes: HashSet<_> = block.transactions.iter().map(|tx| tx.hash()).collect();
-        self.mempool.retain(|tx| !applied_hashes.contains(&tx.hash()));
+        self.mempool
+            .retain(|tx| !applied_hashes.contains(&tx.hash()));
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
         self.step = ConsensusStep::Commit;
@@ -219,5 +221,8 @@ impl ConsensusEngine {
 }
 
 fn hex4(bytes: &[u8; 32]) -> String {
-    format!("{:02x}{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2], bytes[3])
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3]
+    )
 }

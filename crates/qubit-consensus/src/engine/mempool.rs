@@ -23,7 +23,10 @@ impl ConsensusEngine {
     }
 
     /// Accept a signed transaction into the mempool after validation.
-    pub fn submit_transaction(&mut self, tx: SignedTransaction) -> Result<(), qubit_core::CoreError> {
+    pub fn submit_transaction(
+        &mut self,
+        tx: SignedTransaction,
+    ) -> Result<(), qubit_core::CoreError> {
         self.ingest_transaction(tx).map(|_| ())
     }
 

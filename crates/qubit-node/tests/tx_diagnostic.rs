@@ -10,7 +10,9 @@ use qubit_core::account::Address;
 use qubit_core::dev_keypair;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
 use qubit_core::transaction::{SignedTransaction, Transaction};
-use qubit_node::rpc::{rpc_get_account, rpc_get_balance, rpc_get_block, rpc_get_status, rpc_submit_tx};
+use qubit_node::rpc::{
+    rpc_get_account, rpc_get_balance, rpc_get_block, rpc_get_status, rpc_submit_tx,
+};
 
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const PORT_BASE: u16 = 25000;
@@ -87,7 +89,10 @@ fn diagnose_transfer_finalization() {
         if (0..4u8).all(|id| rpc_get_status(rpc(id)).is_ok()) {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "nodes failed to start");
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "nodes failed to start"
+        );
         thread::sleep(Duration::from_millis(200));
     }
 
@@ -147,7 +152,10 @@ fn diagnose_transfer_finalization() {
         let any = (0..4u8).any(|id| rpc_get_balance(rpc(id), addr1).ok() == Some(expected1));
         let all = (0..4u8).all(|id| rpc_get_balance(rpc(id), addr1).ok() == Some(expected1));
         if all {
-            eprintln!("\nRESULT: all validators finalized tx in {:.1}s", poll_start.elapsed().as_secs_f64());
+            eprintln!(
+                "\nRESULT: all validators finalized tx in {:.1}s",
+                poll_start.elapsed().as_secs_f64()
+            );
             break;
         }
         if any {
@@ -162,7 +170,10 @@ fn diagnose_transfer_finalization() {
         let h0a = rpc_get_status(rpc(0)).map(|(h, _)| h).unwrap_or(0);
         thread::sleep(Duration::from_secs(5));
         let h0b = rpc_get_status(rpc(0)).map(|(h, _)| h).unwrap_or(0);
-        eprintln!("height advance in 5s on v0: {h0a} -> {h0b} (stuck={})", h0b == h0a);
+        eprintln!(
+            "height advance in 5s on v0: {h0a} -> {h0b} (stuck={})",
+            h0b == h0a
+        );
     }
 
     for mut c in nodes {

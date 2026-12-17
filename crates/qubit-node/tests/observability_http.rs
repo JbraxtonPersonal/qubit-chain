@@ -44,23 +44,44 @@ fn start_server() -> std::net::SocketAddr {
 fn metrics_endpoint_serves_prometheus_text() {
     let addr = start_server();
     let resp = http_get(addr, "/metrics");
-    assert!(resp.starts_with("HTTP/1.1 200"), "metrics should be 200: {resp:.60}");
-    assert!(resp.contains("qubit_finalized_height"), "missing a core gauge");
-    assert!(resp.contains("qubit_connected_peers 3"), "peer count must come from registry");
-    assert!(resp.contains("# TYPE"), "must be Prometheus exposition format");
+    assert!(
+        resp.starts_with("HTTP/1.1 200"),
+        "metrics should be 200: {resp:.60}"
+    );
+    assert!(
+        resp.contains("qubit_finalized_height"),
+        "missing a core gauge"
+    );
+    assert!(
+        resp.contains("qubit_connected_peers 3"),
+        "peer count must come from registry"
+    );
+    assert!(
+        resp.contains("# TYPE"),
+        "must be Prometheus exposition format"
+    );
 }
 
 #[test]
 fn healthz_endpoint_reports_ok() {
     let addr = start_server();
     let resp = http_get(addr, "/healthz");
-    assert!(resp.starts_with("HTTP/1.1 200"), "healthz should be 200: {resp:.60}");
-    assert!(resp.to_lowercase().contains("ok"), "healthz body should say ok");
+    assert!(
+        resp.starts_with("HTTP/1.1 200"),
+        "healthz should be 200: {resp:.60}"
+    );
+    assert!(
+        resp.to_lowercase().contains("ok"),
+        "healthz body should say ok"
+    );
 }
 
 #[test]
 fn unknown_path_is_404() {
     let addr = start_server();
     let resp = http_get(addr, "/nope");
-    assert!(resp.starts_with("HTTP/1.1 404"), "unknown path must 404: {resp:.60}");
+    assert!(
+        resp.starts_with("HTTP/1.1 404"),
+        "unknown path must 404: {resp:.60}"
+    );
 }

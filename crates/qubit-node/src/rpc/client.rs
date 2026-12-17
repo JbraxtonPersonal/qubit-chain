@@ -41,7 +41,8 @@ pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(u64, u64), Str
             Ok((balance, nonce))
         }
         Some(2) => {
-            let (len, off) = u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (len, off) =
+                u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let msg = String::from_utf8_lossy(&resp_payload[1 + off..1 + off + len as usize])
                 .into_owned();
             Err(msg)
@@ -69,7 +70,8 @@ pub fn rpc_get_balance(rpc: SocketAddr, addr: Address) -> Result<u64, String> {
             Ok(bal)
         }
         Some(2) => {
-            let (len, off) = u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (len, off) =
+                u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let msg = String::from_utf8_lossy(&resp_payload[1 + off..1 + off + len as usize])
                 .into_owned();
             Err(msg)
@@ -156,7 +158,8 @@ pub fn rpc_submit_tx(rpc: SocketAddr, tx: &SignedTransaction) -> Result<(), Stri
     match resp_payload.first() {
         Some(1) => Ok(()),
         Some(2) => {
-            let (len, off) = u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (len, off) =
+                u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let msg = String::from_utf8_lossy(&resp_payload[1 + off..1 + off + len as usize])
                 .into_owned();
             Err(msg)
@@ -210,16 +213,11 @@ pub fn rpc_get_block(rpc: SocketAddr, height: u64) -> Result<Option<Block>, Stri
 /// The server caps the batch and returns only the contiguous prefix it holds,
 /// so the result may be shorter than `count` (including empty). The caller
 /// verifies each block independently before applying it.
-pub fn rpc_get_block_range(
-    rpc: SocketAddr,
-    start: u64,
-    count: u16,
-) -> Result<Vec<Block>, String> {
+pub fn rpc_get_block_range(rpc: SocketAddr, start: u64, count: u16) -> Result<Vec<Block>, String> {
     let resp = rpc_call(rpc, &RpcRequest::GetBlockRange { start, count })?;
     match resp.first() {
         Some(10) => {
-            let (len, mut off) =
-                u32::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (len, mut off) = u32::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
             off += 1; // account for tag byte
             let mut blocks = Vec::with_capacity(len as usize);
             for _ in 0..len {
@@ -270,7 +268,8 @@ pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, St
     match resp.first() {
         Some(7) => {
             let mut off = 1;
-            let (live_height, n) = u64::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (live_height, n) =
+                u64::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (round, n) = u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
@@ -282,7 +281,8 @@ pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, St
             let (finalized_height, n) =
                 u64::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
-            let (has_proposal, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (has_proposal, n) =
+                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (proposal_txs, n) =
                 u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
@@ -305,9 +305,11 @@ pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, St
             let (nil_precommits, n) =
                 u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
-            let (absent_count, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (absent_count, n) =
+                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
-            let (active_count, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (active_count, n) =
+                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (min_active_floor, n) =
                 u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
@@ -353,8 +355,8 @@ pub fn rpc_get_halt_status(rpc: SocketAddr) -> Result<HaltStatusView, String> {
             let (halted, off) = u8::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let (active_count, off2) =
                 u8::decode(&resp[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
-            let (min_active_floor, _) = u8::decode(&resp[1 + off + off2..])
-                .map_err(|e| format!("decode: {e:?}"))?;
+            let (min_active_floor, _) =
+                u8::decode(&resp[1 + off + off2..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok(HaltStatusView {
                 halted_insufficient_validators: halted != 0,
                 active_count,

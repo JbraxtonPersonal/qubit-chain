@@ -23,19 +23,19 @@ pub use consensus_signing::{verify_signed_vote, vote_signing_bytes};
 pub use consensus_vote::{SignedVote, Vote, VoteType};
 pub use error::CoreError;
 pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
-pub use genesis::{dev_genesis, genesis, dev_keypair, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE};
+pub use genesis::{dev_genesis, dev_keypair, genesis, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE};
 pub use keyfile::ValidatorKeyMaterial;
 pub use snapshot::{ChainSnapshot, SCHEMA_VERSION};
 pub use state::{StateMachine, StateSnapshot};
 pub use transaction::{SignedTransaction, Transaction};
+pub use validator::min_active_validator_floor;
 pub use validator::{ValidatorId, VALIDATOR_COUNT};
 pub use validator::{
     DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_BOND_AMOUNT, DEV_TESTNET_MIN_ACTIVE_STAKE,
     DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
 };
-pub use validator::min_active_validator_floor;
 pub use validator_keys::{
-    dev_validator_kem_keypair, dev_validator_keypair, validator_kem_keypair, validator_keypair,
-    validator_kem_public_key, validator_public_key, verify_validator_signature,
+    dev_validator_kem_keypair, dev_validator_keypair, validator_kem_keypair,
+    validator_kem_public_key, validator_keypair, validator_public_key, verify_validator_signature,
 };
 pub use validator_set::ValidatorSetKeys;

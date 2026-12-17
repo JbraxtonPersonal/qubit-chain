@@ -432,7 +432,11 @@ mod tests {
             signature: sig.0,
         };
 
-        eprintln!("broadcasting tx hash={:02x}{:02x}...", signed.hash()[0], signed.hash()[1]);
+        eprintln!(
+            "broadcasting tx hash={:02x}{:02x}...",
+            signed.hash()[0],
+            signed.hash()[1]
+        );
         node_a.broadcast_transaction(&signed);
 
         let got = wait_for_message(

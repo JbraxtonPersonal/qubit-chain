@@ -61,5 +61,8 @@ pub fn log_health_snapshot(h: &NodeHealth) {
 }
 
 fn hex4(bytes: &[u8; 32]) -> String {
-    format!("{:02x}{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2], bytes[3])
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3]
+    )
 }

@@ -190,8 +190,7 @@ impl ChainStore {
             .map_err(db_err!("get validator set"))?
         {
             Some(v) => {
-                let (set, _) =
-                    ValidatorSetKeys::decode(v.value()).map_err(StorageError::Decode)?;
+                let (set, _) = ValidatorSetKeys::decode(v.value()).map_err(StorageError::Decode)?;
                 Ok(Some(set))
             }
             None => Ok(None),

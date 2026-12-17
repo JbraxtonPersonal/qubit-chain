@@ -108,7 +108,8 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --metrics-addr value")?;
                 metrics = Some(
-                    SocketAddr::from_str(raw).map_err(|e| format!("invalid --metrics-addr: {e}"))?,
+                    SocketAddr::from_str(raw)
+                        .map_err(|e| format!("invalid --metrics-addr: {e}"))?,
                 );
             }
             "--dev-keys" => {

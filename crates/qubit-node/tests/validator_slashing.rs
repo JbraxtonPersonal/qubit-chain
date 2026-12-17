@@ -94,7 +94,10 @@ where
             return;
         }
         if last_log.elapsed() >= Duration::from_secs(5) {
-            eprintln!("  still waiting: {desc} ({:.0}s)", start.elapsed().as_secs_f64());
+            eprintln!(
+                "  still waiting: {desc} ({:.0}s)",
+                start.elapsed().as_secs_f64()
+            );
             last_log = Instant::now();
         }
         thread::sleep(Duration::from_millis(500));
@@ -212,4 +215,3 @@ fn slashing_equivocation_is_detected_and_agreed() {
     }
     cleanup_old_nodes();
 }
-

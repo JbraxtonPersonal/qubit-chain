@@ -3,8 +3,8 @@ use qubit_crypto::hash256;
 use crate::codec::{Decode, Encode};
 use crate::consensus_vote::SignedVote;
 use crate::evidence::EquivocationEvidence;
-use crate::CoreError;
 use crate::transaction::SignedTransaction;
+use crate::CoreError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockHeader {

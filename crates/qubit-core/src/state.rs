@@ -9,12 +9,12 @@ use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::VoteType;
 use crate::error::CoreError;
 use crate::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
-use crate::validator::{
-    is_valid_validator, min_active_validator_floor, ValidatorId, VALIDATOR_COUNT,
-    DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_MIN_ACTIVE_STAKE,
-    DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
-};
 use crate::transaction::SignedTransaction;
+use crate::validator::{
+    is_valid_validator, min_active_validator_floor, ValidatorId, DEV_DOWNTIME_WINDOW_BLOCKS,
+    DEV_TESTNET_MIN_ACTIVE_STAKE, DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS,
+    DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS, VALIDATOR_COUNT,
+};
 use crate::validator_set::ValidatorSetKeys;
 
 mod snapshot;
@@ -196,7 +196,10 @@ impl StateMachine {
         Ok(())
     }
 
-    fn apply_equivocation_evidence(&mut self, evidence: &EquivocationEvidence) -> Result<(), CoreError> {
+    fn apply_equivocation_evidence(
+        &mut self,
+        evidence: &EquivocationEvidence,
+    ) -> Result<(), CoreError> {
         evidence.verify(&self.validator_set)?;
         let hash = evidence.evidence_hash();
         if !self.applied_evidence_hashes.insert(hash) {
@@ -375,8 +378,11 @@ impl StateMachine {
     /// for downtime accounting). Persisting them directly lets a restarted node
     /// resume without re-applying its entire local history.
     pub fn export_snapshot(&self) -> StateSnapshot {
-        let mut accounts: Vec<(Address, Account)> =
-            self.accounts.iter().map(|(a, acc)| (*a, acc.clone())).collect();
+        let mut accounts: Vec<(Address, Account)> = self
+            .accounts
+            .iter()
+            .map(|(a, acc)| (*a, acc.clone()))
+            .collect();
         accounts.sort_by_key(|(a, _)| a.0);
         let mut applied_evidence_hashes: Vec<[u8; 32]> =
             self.applied_evidence_hashes.iter().copied().collect();
@@ -413,7 +419,7 @@ mod tests {
     use crate::evidence::EquivocationEvidence;
     use crate::genesis::{dev_genesis, dev_keypair, DEV_GENESIS_BALANCE};
     use crate::transaction::Transaction;
-    use crate::validator::{DEV_TESTNET_BOND_AMOUNT, DEV_DOWNTIME_WINDOW_BLOCKS};
+    use crate::validator::{DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_BOND_AMOUNT};
     use crate::validator_keys::validator_keypair;
     use qubit_crypto::DsaKeypair;
 
@@ -466,11 +472,7 @@ mod tests {
     }
 
     /// A minimal non-genesis block on top of `prev` with a valid certificate.
-    fn block_with_cert(
-        sm: &StateMachine,
-        prev: &Block,
-        present: &[ValidatorId],
-    ) -> Block {
+    fn block_with_cert(sm: &StateMachine, prev: &Block, present: &[ValidatorId]) -> Block {
         let mut block = Block {
             header: crate::block::BlockHeader {
                 height: prev.header.height + 1,
@@ -502,7 +504,10 @@ mod tests {
         let tx = signed_transfer(&sender_kp, recipient, 500, 0);
         sm.apply_transaction(&tx).unwrap();
 
-        assert_eq!(sm.account(&sender).unwrap().balance, DEV_GENESIS_BALANCE - 500);
+        assert_eq!(
+            sm.account(&sender).unwrap().balance,
+            DEV_GENESIS_BALANCE - 500
+        );
         assert_eq!(sm.account(&sender).unwrap().nonce, 1);
         assert_eq!(
             sm.account(&recipient).unwrap().balance,
@@ -588,7 +593,10 @@ mod tests {
             bonded < DEV_TESTNET_BOND_AMOUNT,
             "validator 0 should be downtime-slashed after sustained absence"
         );
-        assert_eq!(sm.validator_bonded_stake(1).unwrap(), DEV_TESTNET_BOND_AMOUNT);
+        assert_eq!(
+            sm.validator_bonded_stake(1).unwrap(),
+            DEV_TESTNET_BOND_AMOUNT
+        );
     }
 
     // ---- commit-certificate verification (byzantine proposer) ----
@@ -610,7 +618,10 @@ mod tests {
         block.commit_participants |= 1 << 0;
 
         let err = sm.apply_block(&block).unwrap_err();
-        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+        assert!(
+            matches!(err, CoreError::InvalidCommitCertificate(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -624,7 +635,10 @@ mod tests {
         block.commit_participants &= !(1 << 0);
 
         let err = sm.apply_block(&block).unwrap_err();
-        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+        assert!(
+            matches!(err, CoreError::InvalidCommitCertificate(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -637,7 +651,10 @@ mod tests {
         block.commit_precommits[0].signature[0] ^= 0xFF;
 
         let err = sm.apply_block(&block).unwrap_err();
-        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+        assert!(
+            matches!(err, CoreError::InvalidCommitCertificate(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -649,7 +666,10 @@ mod tests {
         let block = block_with_cert(&sm, &genesis, &[1, 2]);
 
         let err = sm.apply_block(&block).unwrap_err();
-        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+        assert!(
+            matches!(err, CoreError::InvalidCommitCertificate(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -669,7 +689,10 @@ mod tests {
         block.commit_precommits[3] = signed_vote(bad);
 
         let err = sm.apply_block(&block).unwrap_err();
-        assert!(matches!(err, CoreError::InvalidCommitCertificate(_)), "got {err:?}");
+        assert!(
+            matches!(err, CoreError::InvalidCommitCertificate(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]

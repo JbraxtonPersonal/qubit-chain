@@ -4,9 +4,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
 use qubit_core::validator_set::ValidatorSetKeys;
-use qubit_crypto::{
-    DsaSignature, KemCiphertext, SessionCipher, DSA_SIG_LEN, KEM_CT_LEN,
-};
+use qubit_crypto::{DsaSignature, KemCiphertext, SessionCipher, DSA_SIG_LEN, KEM_CT_LEN};
 
 use crate::identity::GossipIdentity;
 use crate::transport::TransportError;
@@ -213,7 +211,9 @@ fn read_handshake_frame(stream: &mut TcpStream) -> Result<Vec<u8>, TransportErro
     read_exact(stream, &mut len_buf)?;
     let len = u32::from_le_bytes(len_buf) as usize;
     if len < 2 || len > 64 * 1024 {
-        return Err(TransportError::Handshake("handshake frame bad length".into()));
+        return Err(TransportError::Handshake(
+            "handshake frame bad length".into(),
+        ));
     }
     let mut body = vec![0u8; len];
     read_exact(stream, &mut body)?;
@@ -362,7 +362,10 @@ mod tests {
         // (This isn't a cryptographic proof, but it's an effective regression check for
         // accidental plaintext send paths.)
         let body = &wire[5..]; // skip u32 length + marker byte
-        assert!(!contains_subslice(body, &plain), "ciphertext contains plaintext frame bytes");
+        assert!(
+            !contains_subslice(body, &plain),
+            "ciphertext contains plaintext frame bytes"
+        );
         assert!(
             !contains_subslice(body, &plain[4..]),
             "ciphertext contains plaintext payload bytes"

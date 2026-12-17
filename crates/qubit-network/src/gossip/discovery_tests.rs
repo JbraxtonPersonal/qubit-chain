@@ -1,8 +1,8 @@
 //! Discovery integration tests: transitive peer learning, handshake rejection
 //! for mis-announced peers, and connection-limit enforcement.
 
-use std::sync::Arc;
 use std::net::{SocketAddr, TcpListener};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -87,56 +87,53 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
         GossipIdentity::from_validator(2),
         addr_c,
         vec![peer(1, addr_b)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
     let node_d = GossipNode::bind(
         GossipIdentity::from_validator(3),
         addr_d,
         vec![peer(1, addr_b)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
     let node_b = GossipNode::bind(
         GossipIdentity::from_validator(1),
         addr_b,
         vec![peer(2, addr_c), peer(3, addr_d)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
 
     snapshot(
         "stage-0: B,C,D up; A not started",
-        &[
-            ("B", &node_b),
-            ("C", &node_c),
-            ("D", &node_d),
-        ],
+        &[("B", &node_b), ("C", &node_c), ("D", &node_d)],
     );
 
     let node_a = GossipNode::bind(
         GossipIdentity::from_validator(0),
         addr_a,
         vec![peer(1, addr_b)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
 
     snapshot("stage-1: A started (bootstrap B only)", &[("A", &node_a)]);
 
     assert!(
-        wait_until(
-            "A connects to bootstrap B",
-            Duration::from_secs(15),
-            || node_a.connected_peer_ids().contains(&1)
-        ),
+        wait_until("A connects to bootstrap B", Duration::from_secs(15), || {
+            node_a.connected_peer_ids().contains(&1)
+        }),
         "A never connected to B"
     );
-    snapshot("stage-2: A connected to B", &[("A", &node_a), ("B", &node_b)]);
+    snapshot(
+        "stage-2: A connected to B",
+        &[("A", &node_a), ("B", &node_b)],
+    );
 
     assert!(
         wait_until(
@@ -167,7 +164,12 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
     );
     snapshot(
         "stage-4: A fully connected",
-        &[("A", &node_a), ("B", &node_b), ("C", &node_c), ("D", &node_d)],
+        &[
+            ("A", &node_a),
+            ("B", &node_b),
+            ("C", &node_c),
+            ("D", &node_d),
+        ],
     );
 
     assert_eq!(node_a.connected_peer_count(), 3);
@@ -189,17 +191,17 @@ fn discovered_peer_bad_handshake_is_rejected() {
         GossipIdentity::from_validator(2),
         addr_real_c,
         vec![peer(1, addr_b)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
     let node_b = GossipNode::bind(
         GossipIdentity::from_validator(1),
         addr_b,
         vec![peer(2, addr_real_c)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
 
     // A bootstraps only to B.
@@ -207,9 +209,9 @@ fn discovered_peer_bad_handshake_is_rejected() {
         GossipIdentity::from_validator(0),
         addr_a,
         vec![peer(1, addr_b)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
 
     assert!(
@@ -264,25 +266,25 @@ fn max_connections_limits_outbound_dials() {
         GossipIdentity::from_validator(2),
         addr_c,
         vec![peer(1, addr_b)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
     let _node_d = GossipNode::bind(
         GossipIdentity::from_validator(3),
         addr_d,
         vec![peer(1, addr_b)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
     let _node_b = GossipNode::bind(
         GossipIdentity::from_validator(1),
         addr_b,
         vec![peer(2, addr_c), peer(3, addr_d)],
-            DEFAULT_MAX_CONNECTIONS,
-            dev_validator_set(),
-        )
+        DEFAULT_MAX_CONNECTIONS,
+        dev_validator_set(),
+    )
     .unwrap();
 
     // A knows B,C,D from bootstrap but may only hold one connection.

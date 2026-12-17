@@ -108,7 +108,10 @@ where
             return;
         }
         if last_log.elapsed() >= Duration::from_secs(5) {
-            eprintln!("  still waiting: {desc} ({:.0}s)", start.elapsed().as_secs_f64());
+            eprintln!(
+                "  still waiting: {desc} ({:.0}s)",
+                start.elapsed().as_secs_f64()
+            );
             on_poll(start.elapsed().as_secs_f64());
             last_log = Instant::now();
         }
@@ -202,7 +205,10 @@ fn snapshot_survivors(label: &str, addr0: Address, addr1: Address) {
                 d.precommit_count,
                 d.nil_precommits,
             );
-            eprintln!("        bal0={b0} bal1={b1} nonce={nonce} root={:02x}{:02x}{:02x}{:02x}", root[0], root[1], root[2], root[3]);
+            eprintln!(
+                "        bal0={b0} bal1={b1} nonce={nonce} root={:02x}{:02x}{:02x}{:02x}",
+                root[0], root[1], root[2], root[3]
+            );
             eprintln!("        >> {}", diagnose_phase2(&d, id));
         } else {
             eprintln!("  v{id}: RPC debug unavailable");
@@ -222,7 +228,11 @@ fn snapshot_survivors(label: &str, addr0: Address, addr1: Address) {
             eprintln!("  ** ROUND DESYNC: {rounds:?}");
         }
         if steps[0] != steps[1] || steps[1] != steps[2] {
-            eprintln!("  ** STEP DESYNC: {:?} (names: {:?})", steps, steps.iter().map(|s| step_name(*s)).collect::<Vec<_>>());
+            eprintln!(
+                "  ** STEP DESYNC: {:?} (names: {:?})",
+                steps,
+                steps.iter().map(|s| step_name(*s)).collect::<Vec<_>>()
+            );
         }
     }
 }

@@ -98,9 +98,9 @@ impl Decode for ConsensusMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qubit_core::dev_genesis;
     use crate::sign_proposal;
     use crate::validator_keypair;
+    use qubit_core::dev_genesis;
 
     #[test]
     fn signed_message_roundtrip() {

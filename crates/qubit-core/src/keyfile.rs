@@ -16,9 +16,7 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use qubit_crypto::{
-    DsaKeypair, KemKeypair, DSA_SEED_LEN, KEM_SEED_LEN,
-};
+use qubit_crypto::{DsaKeypair, KemKeypair, DSA_SEED_LEN, KEM_SEED_LEN};
 
 use crate::error::CoreError;
 use crate::validator_set::hex_encode;
@@ -273,8 +271,7 @@ mod tests {
     fn load_rejects_loose_file_permissions() {
         use std::os::unix::fs::PermissionsExt;
 
-        let path = std::env::temp_dir()
-            .join(format!("qubit-loose-{}.bin", std::process::id()));
+        let path = std::env::temp_dir().join(format!("qubit-loose-{}.bin", std::process::id()));
         let _ = fs::remove_file(&path);
 
         let material = ValidatorKeyMaterial::generate();

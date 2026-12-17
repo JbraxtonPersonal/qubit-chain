@@ -36,16 +36,20 @@ impl ConsensusEngine {
             )));
         }
         if let Some(vote) = self.prevotes.get(&self.validator) {
-            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(SignedVote {
-                vote: vote.clone(),
-                signature: signing::sign_vote(vote, &self.signing_key),
-            })));
+            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(
+                SignedVote {
+                    vote: vote.clone(),
+                    signature: signing::sign_vote(vote, &self.signing_key),
+                },
+            )));
         }
         if let Some(vote) = self.precommits.get(&self.validator) {
-            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(SignedVote {
-                vote: vote.clone(),
-                signature: signing::sign_vote(vote, &self.signing_key),
-            })));
+            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(
+                SignedVote {
+                    vote: vote.clone(),
+                    signature: signing::sign_vote(vote, &self.signing_key),
+                },
+            )));
         }
         events
     }

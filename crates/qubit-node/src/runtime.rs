@@ -1,7 +1,7 @@
 //! Node event loop: wires gossip, consensus, RPC tx intake, and periodic maintenance.
 
-use std::net::SocketAddr;
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -117,7 +117,13 @@ impl NodeRuntime {
 
     /// Dispatch helper binding the runtime's shared context.
     fn dispatch(&self, events: Vec<ConsensusEvent>) {
-        dispatch_events(&self.gossip, &self.peer_rpcs, &self.store, &self.registry, events);
+        dispatch_events(
+            &self.gossip,
+            &self.peer_rpcs,
+            &self.store,
+            &self.registry,
+            events,
+        );
     }
 
     fn drain_gossip(&self) {
@@ -321,7 +327,11 @@ pub fn dispatch_events(
                 gossip.broadcast_consensus(&msg);
                 crate::rpc::relay_consensus_to_peers(peer_rpcs, &msg);
             }
-            ConsensusEvent::Finalized { height, block, snapshot } => {
+            ConsensusEvent::Finalized {
+                height,
+                block,
+                snapshot,
+            } => {
                 // Persist before broadcasting: durability of our own finalized
                 // head should not depend on peers receiving the gossip.
                 persist_finalized(store, &block, &snapshot);
@@ -351,7 +361,11 @@ fn record_slashing(
     snapshot: &qubit_core::snapshot::ChainSnapshot,
 ) {
     let evidence_validators: Vec<u8> = block.evidence.iter().map(|e| e.validator()).collect();
-    let events = registry.record_finalized(height, &evidence_validators, &snapshot.state.validator_bonds);
+    let events = registry.record_finalized(
+        height,
+        &evidence_validators,
+        &snapshot.state.validator_bonds,
+    );
     for e in events {
         if e.consistent {
             tracing::warn!(
@@ -377,5 +391,8 @@ fn record_slashing(
 
 /// First 4 bytes of a 32-byte hash/root as hex, for compact log fields.
 fn hex4(bytes: &[u8; 32]) -> String {
-    format!("{:02x}{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2], bytes[3])
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3]
+    )
 }

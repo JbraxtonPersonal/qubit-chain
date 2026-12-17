@@ -56,4 +56,3 @@ pub fn is_valid_validator(id: ValidatorId) -> bool {
 pub fn min_active_validator_floor(total_validators: usize) -> usize {
     (2 * total_validators).div_ceil(3)
 }
-

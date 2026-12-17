@@ -26,8 +26,8 @@ use qubit_core::account::Address;
 use qubit_core::dev_keypair;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
 use qubit_core::state::StateMachine;
-use qubit_core::ValidatorSetKeys;
 use qubit_core::transaction::{SignedTransaction, Transaction};
+use qubit_core::ValidatorSetKeys;
 use qubit_node::rpc::{
     rpc_get_balance, rpc_get_node_health, rpc_get_status, rpc_get_validator_bond, rpc_submit_tx,
 };
@@ -169,7 +169,8 @@ fn read_disk(base: &Path, id: u8) -> Option<(u64, [u8; 32], u64, u64)> {
     // Recompute the state_root from the persisted snapshot and cross-check it
     // against the persisted block's committed root — proves block + state were
     // stored atomically as a matching pair.
-    let state = StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.state.clone());
+    let state =
+        StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.state.clone());
     let root = state.state_root();
     let bal0 = balance_from_snapshot(&snapshot, addr_for(0));
     let bal1 = balance_from_snapshot(&snapshot, addr_for(1));
@@ -259,7 +260,13 @@ fn boot_and_advance(base: &Path, target_height: u64) -> (Vec<Child>, u64, [u8; 3
         .filter_map(|id| rpc_get_status(rpc(id)).ok().map(|(h, _)| h))
         .min()
         .expect("at least one validator reachable for height floor");
-    (nodes, before_height, before_root, expected_bal0, expected_bal1)
+    (
+        nodes,
+        before_height,
+        before_root,
+        expected_bal0,
+        expected_bal1,
+    )
 }
 
 #[test]
@@ -285,18 +292,29 @@ fn scenario_a_single_crash_resumes_from_disk() {
 
     // Height may have advanced by empty blocks between the RPC snapshot and the
     // kill; those keep the same state_root, so root/balances remain exact.
-    assert!(disk_h >= before_height, "disk height must be >= pre-crash height");
-    assert_eq!(disk_root, before_root, "disk state_root must equal pre-crash root");
+    assert!(
+        disk_h >= before_height,
+        "disk height must be >= pre-crash height"
+    );
+    assert_eq!(
+        disk_root, before_root,
+        "disk state_root must equal pre-crash root"
+    );
     assert_eq!(disk_bal0, exp0);
     assert_eq!(disk_bal1, exp1);
-    eprintln!("PROVEN: node 0's exact pre-crash state ({disk_h}) is on its own disk, no peers involved.");
+    eprintln!(
+        "PROVEN: node 0's exact pre-crash state ({disk_h}) is on its own disk, no peers involved."
+    );
 
     nodes[0] = spawn_node(0, &base, &peers_except(0));
     wait_rpc_ready(rpc(0), Duration::from_secs(30));
     eprintln!("\n--- AFTER restart ---");
     print_rpc_snapshot("after-restart", 0);
     let (h, _) = rpc_get_status(rpc(0)).unwrap();
-    assert!(h >= before_height, "restarted node must resume at >= its persisted height, not genesis");
+    assert!(
+        h >= before_height,
+        "restarted node must resume at >= its persisted height, not genesis"
+    );
 
     for mut child in nodes {
         crash(&mut child);
@@ -312,7 +330,9 @@ fn scenario_b_full_cluster_crash_resumes_from_disk() {
     let base = data_dir();
     let _ = std::fs::remove_dir_all(&base);
     cleanup_old_nodes();
-    eprintln!("\n########## SCENARIO B: full-cluster crash, no peers reachable (THE BAR) ##########");
+    eprintln!(
+        "\n########## SCENARIO B: full-cluster crash, no peers reachable (THE BAR) ##########"
+    );
 
     let (mut nodes, before_height, before_root, exp0, exp1) = boot_and_advance(&base, 3);
     eprintln!("\n--- BEFORE crash (all nodes) ---");
@@ -333,9 +353,15 @@ fn scenario_b_full_cluster_crash_resumes_from_disk() {
             read_disk(&base, id).unwrap_or_else(|| panic!("node {id} missing durable state"));
         // Nodes may sit one empty block apart at crash time (height lag); those
         // blocks don't change state, so root and balances stay exact.
-        assert!(h >= before_height, "node {id} disk height {h} must be >= pre-crash {before_height}");
+        assert!(
+            h >= before_height,
+            "node {id} disk height {h} must be >= pre-crash {before_height}"
+        );
         assert_ne!(h, 0, "node {id} disk height is genesis — durability FAILED");
-        assert_eq!(root, before_root, "node {id} disk root must equal pre-crash root");
+        assert_eq!(
+            root, before_root,
+            "node {id} disk root must equal pre-crash root"
+        );
         assert_eq!(b0, exp0, "node {id} disk bal0");
         assert_eq!(b1, exp1, "node {id} disk bal1");
     }
@@ -399,9 +425,15 @@ fn scenario_c_isolated_restart_resumes_from_disk() {
     let (h, root) = rpc_get_status(rpc(0)).unwrap();
     // Isolated: no quorum to finalize new blocks, so it holds its persisted
     // height. May be >= before_height if it had persisted an extra empty block.
-    assert!(h >= before_height, "isolated node must resume at >= persisted height from disk");
+    assert!(
+        h >= before_height,
+        "isolated node must resume at >= persisted height from disk"
+    );
     assert_ne!(h, 0, "isolated node reset to genesis — durability FAILED");
-    assert_eq!(root, before_root, "isolated node state_root must match persisted root");
+    assert_eq!(
+        root, before_root,
+        "isolated node state_root must match persisted root"
+    );
     assert_eq!(rpc_get_balance(rpc(0), addr_for(0)).unwrap(), exp0);
     assert_eq!(rpc_get_balance(rpc(0), addr_for(1)).unwrap(), exp1);
     eprintln!("PROVEN: isolated node resumed at height {h} from disk alone, zero peer sync.");
@@ -660,7 +692,10 @@ fn atomicity_crash_during_commits_never_tears() {
         assert!(resumed >= h, "restart regressed below persisted height");
     }
 
-    eprintln!("\nPROVEN: across {} random-offset crashes, on-disk block and state never tore.", offsets_ms.len());
+    eprintln!(
+        "\nPROVEN: across {} random-offset crashes, on-disk block and state never tore.",
+        offsets_ms.len()
+    );
     for mut child in nodes {
         crash(&mut child);
     }

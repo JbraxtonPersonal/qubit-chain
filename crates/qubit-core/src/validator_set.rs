@@ -21,10 +21,7 @@ pub struct ValidatorSetKeys {
 }
 
 impl ValidatorSetKeys {
-    pub fn new(
-        dsa: [DsaPublicKey; VALIDATOR_COUNT],
-        kem: [KemPublicKey; VALIDATOR_COUNT],
-    ) -> Self {
+    pub fn new(dsa: [DsaPublicKey; VALIDATOR_COUNT], kem: [KemPublicKey; VALIDATOR_COUNT]) -> Self {
         Self { dsa, kem }
     }
 
@@ -105,7 +102,9 @@ impl ValidatorSetKeys {
                 continue;
             }
             let mut parts = line.split_whitespace();
-            let id_str = parts.next().ok_or_else(|| format!("line {}: missing id", lineno + 1))?;
+            let id_str = parts
+                .next()
+                .ok_or_else(|| format!("line {}: missing id", lineno + 1))?;
             let id: ValidatorId = id_str
                 .parse()
                 .map_err(|_| format!("line {}: invalid id `{id_str}`", lineno + 1))?;
@@ -116,9 +115,9 @@ impl ValidatorSetKeys {
             let mut dsa_hex = None;
             let mut kem_hex = None;
             for token in parts {
-                let (key, val) = token
-                    .split_once('=')
-                    .ok_or_else(|| format!("line {}: expected key=value, got `{token}`", lineno + 1))?;
+                let (key, val) = token.split_once('=').ok_or_else(|| {
+                    format!("line {}: expected key=value, got `{token}`", lineno + 1)
+                })?;
                 match key {
                     "dsa" => dsa_hex = Some(val),
                     "kem" => kem_hex = Some(val),
@@ -128,10 +127,10 @@ impl ValidatorSetKeys {
             let dsa_hex = dsa_hex.ok_or_else(|| format!("line {}: missing dsa=", lineno + 1))?;
             let kem_hex = kem_hex.ok_or_else(|| format!("line {}: missing kem=", lineno + 1))?;
 
-            let dsa_bytes = hex_decode(dsa_hex)
-                .map_err(|e| format!("line {}: dsa pubkey: {e}", lineno + 1))?;
-            let kem_bytes = hex_decode(kem_hex)
-                .map_err(|e| format!("line {}: kem pubkey: {e}", lineno + 1))?;
+            let dsa_bytes =
+                hex_decode(dsa_hex).map_err(|e| format!("line {}: dsa pubkey: {e}", lineno + 1))?;
+            let kem_bytes =
+                hex_decode(kem_hex).map_err(|e| format!("line {}: kem pubkey: {e}", lineno + 1))?;
             if dsa_bytes.len() != DSA_PUBKEY_LEN {
                 return Err(format!(
                     "line {}: dsa pubkey must be {} bytes, got {}",

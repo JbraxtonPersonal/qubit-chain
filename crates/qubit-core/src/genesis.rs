@@ -62,10 +62,7 @@ mod tests {
         for i in 0..DEV_ACCOUNT_COUNT as u8 {
             let kp = dev_keypair(i);
             let addr = Address::from_public_key(&kp.public.0);
-            assert_eq!(
-                state.account(&addr).unwrap().balance,
-                DEV_GENESIS_BALANCE
-            );
+            assert_eq!(state.account(&addr).unwrap().balance, DEV_GENESIS_BALANCE);
         }
     }
 }

@@ -31,7 +31,10 @@ fn signed_vote(vote: Vote) -> SignedVote {
     let sig = validator_keypair(vote.validator)
         .sign(&vote_signing_bytes(&vote))
         .0;
-    SignedVote { vote, signature: sig }
+    SignedVote {
+        vote,
+        signature: sig,
+    }
 }
 
 fn commit_cert(block: &Block, present: &[ValidatorId]) -> (u8, Vec<SignedVote>) {
@@ -212,8 +215,8 @@ fn assert_cross_check(
         .flat_map(|f| {
             (0..VALIDATOR_COUNT).filter_map(move |v| {
                 if f.post_bonds[v] < f.prev_bonds[v] {
-                    let drop_bps =
-                        (f.prev_bonds[v] - f.post_bonds[v]).saturating_mul(10_000) / f.prev_bonds[v];
+                    let drop_bps = (f.prev_bonds[v] - f.post_bonds[v]).saturating_mul(10_000)
+                        / f.prev_bonds[v];
                     Some((f.height, v as u8, drop_bps))
                 } else {
                     None
@@ -230,11 +233,20 @@ fn assert_cross_check(
     );
     for (ev, (height, validator, drop_bps)) in inferred.iter().zip(truth.iter()) {
         assert_eq!(ev.height, *height, "slash height must match engine");
-        assert_eq!(ev.validator, *validator, "slashed validator must match engine");
-        assert_eq!(ev.drop_bps, *drop_bps, "inferred magnitude must match engine");
+        assert_eq!(
+            ev.validator, *validator,
+            "slashed validator must match engine"
+        );
+        assert_eq!(
+            ev.drop_bps, *drop_bps,
+            "inferred magnitude must match engine"
+        );
         assert_eq!(ev.validator, expected_validator);
         // Reason agreement AND the magnitude second-signal both hold.
-        assert_eq!(ev.reason, expected_reason, "inferred reason must match scenario");
+        assert_eq!(
+            ev.reason, expected_reason,
+            "inferred reason must match scenario"
+        );
         assert_eq!(ev.evidence_reason, expected_reason);
         assert_eq!(ev.magnitude_reason, expected_reason);
         assert!(

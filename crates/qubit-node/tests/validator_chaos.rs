@@ -109,7 +109,10 @@ where
             return;
         }
         if last_log.elapsed() >= Duration::from_secs(5) {
-            eprintln!("  still waiting: {desc} ({:.0}s)", start.elapsed().as_secs_f64());
+            eprintln!(
+                "  still waiting: {desc} ({:.0}s)",
+                start.elapsed().as_secs_f64()
+            );
             last_log = Instant::now();
         }
         thread::sleep(Duration::from_millis(500));
@@ -185,7 +188,9 @@ fn assert_all_roots_match(label: &str, node_ids: &[u8]) {
     assert!(
         snap.windows(2).all(|w| w[0].2 == w[1].2),
         "state roots diverged at {label}: {:?}",
-        snap.iter().map(|(id, h, r)| (id, h, &r[..4])).collect::<Vec<_>>()
+        snap.iter()
+            .map(|(id, h, r)| (id, h, &r[..4]))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -268,7 +273,9 @@ fn wait_until_slashed(target: u8, node_ids: &[u8], timeout: Duration) {
         thread::sleep(Duration::from_millis(500));
     }
     snapshot_validator_bond("wait_until_slashed timeout", target, node_ids);
-    panic!("validator {target} not slashed on nodes {node_ids:?} via block propagation within timeout");
+    panic!(
+        "validator {target} not slashed on nodes {node_ids:?} via block propagation within timeout"
+    );
 }
 
 #[test]
@@ -344,7 +351,10 @@ fn chaos_slashed_then_second_outage_halts_cleanly() {
 
     // Desired behavior for this chaos scenario: halt cleanly (no new finalized blocks),
     // no divergence across survivors.
-    assert!(same_heights, "expected clean halt, but finalized heights advanced");
+    assert!(
+        same_heights,
+        "expected clean halt, but finalized heights advanced"
+    );
     assert!(same_roots, "state roots diverged between surviving nodes");
 
     for child in nodes {
@@ -635,4 +645,3 @@ fn chaos_staggered_equivocation_converges_roots() {
     }
     cleanup_old_nodes();
 }
-

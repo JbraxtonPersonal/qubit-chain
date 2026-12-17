@@ -37,7 +37,10 @@ pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -
     let validator_id = engine.validator_id();
     let view = engine.debug_view();
     let (_, state_root) = engine.status();
-    let mut validators = [ValidatorStatus { bonded: 0, active: false }; VALIDATOR_COUNT];
+    let mut validators = [ValidatorStatus {
+        bonded: 0,
+        active: false,
+    }; VALIDATOR_COUNT];
     for (id, v) in validators.iter_mut().enumerate() {
         let vid = id as ValidatorId;
         v.bonded = engine.state().validator_bonded_stake(vid).unwrap_or(0);
@@ -269,7 +272,10 @@ impl Decode for NodeHealth {
         let min_active_floor = take!(u8);
         let quorum = take!(u8);
         let absent_validators = take!(u8);
-        let mut validators = [ValidatorStatus { bonded: 0, active: false }; VALIDATOR_COUNT];
+        let mut validators = [ValidatorStatus {
+            bonded: 0,
+            active: false,
+        }; VALIDATOR_COUNT];
         for v in validators.iter_mut() {
             v.bonded = take!(u64);
             v.active = take!(u8) != 0;
@@ -356,10 +362,22 @@ mod tests {
             quorum: 3,
             absent_validators: 0,
             validators: [
-                ValidatorStatus { bonded: 100_000, active: true },
-                ValidatorStatus { bonded: 75_000, active: true },
-                ValidatorStatus { bonded: 0, active: false },
-                ValidatorStatus { bonded: 100_000, active: true },
+                ValidatorStatus {
+                    bonded: 100_000,
+                    active: true,
+                },
+                ValidatorStatus {
+                    bonded: 75_000,
+                    active: true,
+                },
+                ValidatorStatus {
+                    bonded: 0,
+                    active: false,
+                },
+                ValidatorStatus {
+                    bonded: 100_000,
+                    active: true,
+                },
             ],
             connected_peers: 3,
             known_peers: 3,

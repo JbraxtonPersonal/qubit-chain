@@ -77,9 +77,8 @@ fn handle_client(
     outbound: Sender<OutboundMsg>,
 ) -> std::io::Result<()> {
     let payload = read_frame(&mut stream)?;
-    let (req, _) = RpcRequest::decode(&payload).map_err(|e| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}"))
-    })?;
+    let (req, _) = RpcRequest::decode(&payload)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))?;
 
     let resp = match req {
         RpcRequest::GetBalance(addr) => {
@@ -164,10 +163,7 @@ fn handle_client(
         }
         RpcRequest::GetValidatorBond(id) => {
             let engine = consensus.lock().unwrap();
-            let bonded = engine
-                .state()
-                .validator_bonded_stake(id)
-                .unwrap_or(0);
+            let bonded = engine.state().validator_bonded_stake(id).unwrap_or(0);
             let active = engine.state().validator_active(id).unwrap_or(false);
             RpcResponse::ValidatorBond { bonded, active }
         }

@@ -28,7 +28,10 @@ pub fn persist_finalized(store: &ChainStore, block: &Block, snapshot: &ChainSnap
 /// Persist every [`ConsensusEvent::Finalized`] found in `events`.
 pub fn persist_finalized_events(store: &ChainStore, events: &[ConsensusEvent]) {
     for event in events {
-        if let ConsensusEvent::Finalized { block, snapshot, .. } = event {
+        if let ConsensusEvent::Finalized {
+            block, snapshot, ..
+        } = event
+        {
             persist_finalized(store, block, snapshot);
         }
     }

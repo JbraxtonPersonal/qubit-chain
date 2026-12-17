@@ -199,12 +199,7 @@ fn drive_past_split_precommit(engines: &mut [ConsensusEngine], height: u64, roun
                 .count();
             let nil_pc = engines
                 .iter()
-                .filter(|e| {
-                    e.precommits
-                        .get(&e.validator_id())
-                        .map(|v| v.block_hash)
-                        == Some(nil)
-                })
+                .filter(|e| e.precommits.get(&e.validator_id()).map(|v| v.block_hash) == Some(nil))
                 .count();
             if block_pc == 2 && nil_pc == 2 {
                 saw_split = true;
@@ -212,15 +207,14 @@ fn drive_past_split_precommit(engines: &mut [ConsensusEngine], height: u64, roun
             }
         }
     }
-    assert!(saw_split, "expected a 2+2 precommit split at height {height} round {round}");
+    assert!(
+        saw_split,
+        "expected a 2+2 precommit split at height {height} round {round}"
+    );
     advance_past_irreconcilable_split(engines, height, round);
 }
 
-fn advance_past_irreconcilable_split(
-    engines: &mut [ConsensusEngine],
-    height: u64,
-    round: u32,
-) {
+fn advance_past_irreconcilable_split(engines: &mut [ConsensusEngine], height: u64, round: u32) {
     gossip_all_precommits(engines);
     let next_recipients = partial_proposal_recipients(height, round + 1);
     for _ in 0..60 {
@@ -241,9 +235,7 @@ fn advance_past_irreconcilable_split(
 
 fn missed_proposal_validators(height: u64, round: u32) -> Vec<u8> {
     let recipients = partial_proposal_recipients(height, round);
-    (0..4u8)
-        .filter(|id| !recipients.contains(id))
-        .collect()
+    (0..4u8).filter(|id| !recipients.contains(id)).collect()
 }
 
 /// Deterministic setup for round 0 at `height`: proposer plus validator 0 see
@@ -265,15 +257,12 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
 
     let prevote_msgs: Vec<_> = (0..4u8)
         .filter_map(|id| {
-            engines[id as usize]
-                .prevotes
-                .get(&id)
-                .map(|vote| {
-                    ConsensusMessage::Vote(SignedVote {
-                        vote: vote.clone(),
-                        signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
-                    })
+            engines[id as usize].prevotes.get(&id).map(|vote| {
+                ConsensusMessage::Vote(SignedVote {
+                    vote: vote.clone(),
+                    signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
                 })
+            })
         })
         .collect();
     for msg in prevote_msgs {
@@ -293,15 +282,12 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
     // Ensure every node sees the full precommit set (as on a connected testnet).
     let precommit_msgs: Vec<_> = (0..4u8)
         .flat_map(|id| {
-            engines[id as usize]
-                .precommits
-                .get(&id)
-                .map(|vote| {
-                    ConsensusMessage::Vote(SignedVote {
-                        vote: vote.clone(),
-                        signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
-                    })
+            engines[id as usize].precommits.get(&id).map(|vote| {
+                ConsensusMessage::Vote(SignedVote {
+                    vote: vote.clone(),
+                    signature: signing::sign_vote(vote, &keys::validator_keypair(id)),
                 })
+            })
         })
         .collect();
     for msg in precommit_msgs {
@@ -321,12 +307,7 @@ fn setup_round0_split_prevotes(engines: &mut [ConsensusEngine], height: u64) {
         .count();
     let nil_pc = engines
         .iter()
-        .filter(|e| {
-            e.precommits
-                .get(&e.validator_id())
-                .map(|v| v.block_hash)
-                == Some(nil)
-        })
+        .filter(|e| e.precommits.get(&e.validator_id()).map(|v| v.block_hash) == Some(nil))
         .count();
     assert_eq!(
         (block_pc, nil_pc),
@@ -391,10 +372,7 @@ impl TestRng {
     }
 
     fn next_delay_steps(&mut self, max: u32) -> u32 {
-        self.state = self
-            .state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1);
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1);
         if max == 0 {
             return 0;
         }
@@ -664,7 +642,11 @@ fn validator_catches_up_to_higher_round() {
         .expect("ahead should broadcast prevote");
 
     lagging.handle_message(ConsensusMessage::Vote(vote));
-    assert_eq!(lagging.round(), 3, "lagging validator should jump to peer round");
+    assert_eq!(
+        lagging.round(),
+        3,
+        "lagging validator should jump to peer round"
+    );
 }
 
 #[test]
@@ -723,12 +705,16 @@ fn four_validators_finalize_after_one_marked_absent() {
 
     continue_consensus_until(&mut engines, |engines| {
         let recipient = Address::from_public_key(&dev_keypair(1).public.0);
-        engines.iter().filter(|e| {
-            e.state()
-                .account(&recipient)
-                .map(|a| a.balance == DEV_GENESIS_BALANCE + 50)
-                .unwrap_or(false)
-        }).count() >= 3
+        engines
+            .iter()
+            .filter(|e| {
+                e.state()
+                    .account(&recipient)
+                    .map(|a| a.balance == DEV_GENESIS_BALANCE + 50)
+                    .unwrap_or(false)
+            })
+            .count()
+            >= 3
     });
 
     let recipient = Address::from_public_key(&dev_keypair(1).public.0);
@@ -931,7 +917,9 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
         "local observation must not slash bonds"
     );
 
-    let mut block = engine.build_proposal_block().expect("proposal with evidence");
+    let mut block = engine
+        .build_proposal_block()
+        .expect("proposal with evidence");
     assert_eq!(block.evidence.len(), 1);
     // Attach a valid commit certificate (all four validators precommit for
     // this proposal). `equiv` is still active at cert-verification time.
@@ -1041,7 +1029,10 @@ fn follower_rejects_byzantine_forged_commit_participants() {
     let mut follower2 = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     follower2.start_height(1);
     let events = follower2.apply_external_finalized_block(inflated);
-    assert!(events.is_empty(), "unbacked participation claim must be rejected");
+    assert!(
+        events.is_empty(),
+        "unbacked participation claim must be rejected"
+    );
     assert_eq!(follower2.finalized_height(), 0);
 }
 
@@ -1112,7 +1103,11 @@ fn catch_up_accepts_honest_block_and_advances() {
     let mut node = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     let events = node.catch_up_block(block);
 
-    assert_eq!(node.finalized_height(), 1, "honest catch-up block must apply");
+    assert_eq!(
+        node.finalized_height(),
+        1,
+        "honest catch-up block must apply"
+    );
     assert!(
         events
             .iter()
@@ -1484,12 +1479,16 @@ fn split_precommit_round_advance_allows_new_round_votes_without_equivocation() {
     // New-round votes must exist; old round maps were cleared on enter_round.
     for e in &engines {
         assert!(
-            e.signed_prevotes.values().all(|v| v.vote.round >= round_after),
+            e.signed_prevotes
+                .values()
+                .all(|v| v.vote.round >= round_after),
             "validator {} must not retain signed prevotes from deadlocked rounds",
             e.validator_id()
         );
         assert!(
-            e.signed_precommits.values().all(|v| v.vote.round >= round_after),
+            e.signed_precommits
+                .values()
+                .all(|v| v.vote.round >= round_after),
             "validator {} must not retain signed precommits from deadlocked rounds",
             e.validator_id()
         );

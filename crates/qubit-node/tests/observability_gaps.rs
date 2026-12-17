@@ -10,8 +10,8 @@ use qubit_consensus::engine::ConsensusEngine;
 use qubit_consensus::message::{SignedVote, Vote, VoteType};
 use qubit_consensus::signing;
 use qubit_consensus::validator::ValidatorSet;
-use qubit_core::validator_keys as keys;
 use qubit_core::block::{Block, BlockHeader};
+use qubit_core::validator_keys as keys;
 use qubit_core::{dev_genesis, StateMachine, DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
 use qubit_node::observe::logging::log_health_snapshot;
 use qubit_node::observe::registry::HealthRegistry;
@@ -153,7 +153,10 @@ fn health_log_carries_quorum_floor_and_absent_through_degradation() {
     );
     // When halted, debug_view reports quorum=0 (not participating); the log must
     // still carry it so operators see the floor was breached, not silent shrink.
-    assert!(logs.contains("quorum=0"), "halted step must log quorum field");
+    assert!(
+        logs.contains("quorum=0"),
+        "halted step must log quorum field"
+    );
 }
 
 /// Sync via catch_up_block: valid linkage + state root, forged commit_participants.
@@ -184,5 +187,9 @@ fn sync_commit_participants_forgery_logs_specific_reason() {
         !logs.contains("unverifiable/forking block"),
         "must not use the old generic sync peer-switch message"
     );
-    assert_eq!(node.finalized_height(), 0, "forged block must not be adopted");
+    assert_eq!(
+        node.finalized_height(),
+        0,
+        "forged block must not be adopted"
+    );
 }

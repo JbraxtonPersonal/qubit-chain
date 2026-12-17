@@ -158,7 +158,10 @@ impl ConsensusEngine {
     /// `proposal_hash`, plus the matching participation bitmask. Iterates in
     /// validator-id order for deterministic byte output. Only the round proposer
     /// calls this (it alone assembles and broadcasts the canonical block).
-    pub(crate) fn build_commit_certificate(&self, proposal_hash: [u8; 32]) -> (u8, Vec<SignedVote>) {
+    pub(crate) fn build_commit_certificate(
+        &self,
+        proposal_hash: [u8; 32],
+    ) -> (u8, Vec<SignedVote>) {
         let mut mask = 0u8;
         let mut certificate = Vec::new();
         for vid in 0..VALIDATOR_COUNT as u8 {

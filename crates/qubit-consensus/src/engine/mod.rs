@@ -92,7 +92,10 @@ pub enum ConsensusEvent {
         block: Block,
         snapshot: ChainSnapshot,
     },
-    EnterRound { height: u64, round: u32 },
+    EnterRound {
+        height: u64,
+        round: u32,
+    },
 }
 
 /// Simplified Tendermint-style BFT state machine for Milestone 1.
@@ -210,8 +213,11 @@ impl ConsensusEngine {
         engine.last_finalized_hash = snapshot.last_finalized_hash;
         engine.mempool = snapshot.mempool;
         engine.seen_tx_hashes = engine.mempool.iter().map(|tx| tx.hash()).collect();
-        engine.pending_evidence_hashes =
-            snapshot.pending_evidence.iter().map(|e| e.evidence_hash()).collect();
+        engine.pending_evidence_hashes = snapshot
+            .pending_evidence
+            .iter()
+            .map(|e| e.evidence_hash())
+            .collect();
         engine.pending_evidence = snapshot.pending_evidence;
         engine
     }
@@ -325,7 +331,11 @@ impl ConsensusEngine {
             mempool_len: self.mempool.len() as u32,
             finalized_height: self.finalized_height,
             has_proposal: self.proposal.is_some(),
-            proposal_txs: self.proposal.as_ref().map(|b| b.transactions.len()).unwrap_or(0) as u32,
+            proposal_txs: self
+                .proposal
+                .as_ref()
+                .map(|b| b.transactions.len())
+                .unwrap_or(0) as u32,
             prevote_count: self.prevotes.len() as u32,
             precommit_count: self.precommits.len() as u32,
             block_prevotes: block_prevotes as u32,

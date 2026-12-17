@@ -1,5 +1,5 @@
 use ml_dsa::{
-    Generate, KeyExport, Keypair, MlDsa65, Signer, Signature, SignatureEncoding, SigningKey,
+    Generate, KeyExport, Keypair, MlDsa65, Signature, SignatureEncoding, Signer, SigningKey,
     Verifier, VerifyingKey,
 };
 
