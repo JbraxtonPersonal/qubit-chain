@@ -15,6 +15,9 @@ impl ConsensusEngine {
             self.valid_block_hash = None;
         }
         self.height = height;
+        if self.locked_block_hash.is_none() {
+            self.restore_lock_from_journal(height);
+        }
         self.ahead.clear();
         self.enter_round(0)
     }

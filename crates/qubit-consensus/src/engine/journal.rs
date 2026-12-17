@@ -36,9 +36,17 @@ impl ConsensusEngine {
                 self.vote_slots.insert(record.slot, record.block_hash);
             }
         }
-        // The lock is whatever block we last precommitted at the height we are
-        // about to run. Without this a restart would forget it.
-        let height = self.finalized_height + 1;
+        self.restore_lock_from_journal(self.finalized_height + 1);
+    }
+
+    /// Rebuild the lock for `height` from the signing decisions we hold.
+    ///
+    /// The lock is whatever block we last precommitted at that height. It is
+    /// called both on restart and every time a new height starts, because a
+    /// node can be killed after voting at H+1 while the block at H was still
+    /// unsaved: it then restarts, re-syncs H, and only afterwards reaches H+1.
+    /// Without this the precommit it signed there would no longer bind it.
+    pub(crate) fn restore_lock_from_journal(&mut self, height: u64) {
         let lock = self
             .vote_slots
             .iter()

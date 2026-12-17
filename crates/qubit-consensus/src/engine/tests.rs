@@ -1919,3 +1919,70 @@ fn locks_do_not_carry_into_the_next_height() {
     e.start_height(2);
     assert!(e.locked_block_hash.is_none() && e.locked_block.is_none());
 }
+
+// A node can be killed after it voted at height H+1 but before the block at H
+// reached disk. On restart disk says "finalized H-1", the node re-syncs H, and
+// only then enters H+1. The precommit it signed at H+1 must still lock it there.
+#[test]
+fn a_lock_from_the_journal_survives_re_syncing_the_block_below_it() {
+    use qubit_core::{VoteRecord, VoteSlot};
+    let (state, genesis) = dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    e.restore_vote_records([VoteRecord {
+        slot: VoteSlot {
+            height: 2,
+            round: 1,
+            vote_type: VoteType::Precommit,
+        },
+        block_hash: [0xCC; 32],
+    }]);
+    e.start_height(1);
+    assert!(
+        e.locked_block_hash.is_none(),
+        "no precommit was signed at height 1"
+    );
+
+    e.start_height(2);
+
+    assert_eq!(e.locked_block_hash, Some([0xCC; 32]));
+    assert_eq!(e.locked_round, Some(1));
+}
+
+#[test]
+fn a_nil_precommit_in_the_journal_does_not_lock_the_next_height() {
+    use qubit_core::{VoteRecord, VoteSlot};
+    let (state, genesis) = dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    e.restore_vote_records([VoteRecord {
+        slot: VoteSlot {
+            height: 2,
+            round: 0,
+            vote_type: VoteType::Precommit,
+        },
+        block_hash: [0u8; 32],
+    }]);
+    e.start_height(2);
+    assert!(e.locked_block_hash.is_none());
+}
+
+// A vote journaled before the crash is the answer for that slot after it, even
+// when the engine only reaches that height after re-syncing.
+#[test]
+fn a_journaled_vote_is_reused_after_re_syncing_to_its_height() {
+    use qubit_core::{VoteRecord, VoteSlot};
+    let (state, genesis) = dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    e.restore_vote_records([VoteRecord {
+        slot: VoteSlot {
+            height: 2,
+            round: 0,
+            vote_type: VoteType::Prevote,
+        },
+        block_hash: [0xDD; 32],
+    }]);
+    e.start_height(2);
+    assert_eq!(
+        e.commit_to_vote(VoteType::Prevote, [0xEE; 32]),
+        Some([0xDD; 32])
+    );
+}

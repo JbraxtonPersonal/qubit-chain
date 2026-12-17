@@ -157,22 +157,19 @@ impl NodeRuntime {
                     self.dispatch(events);
                 }
                 NetworkMessage::Transaction(tx) => {
-                    let mut events = Vec::new();
-                    let mut accepted = false;
-                    {
+                    // Only a transaction that is new to us is passed on. The
+                    // engine answers a known transaction with `Ok`, so treating
+                    // `Ok` as "new" made every node re-broadcast every
+                    // transaction forever, and the signature checks for that
+                    // traffic kept this loop too busy to persist blocks.
+                    let accepted = {
                         let mut engine = self.consensus.lock().unwrap();
-                        match engine.ingest_transaction(tx.clone()) {
-                            Ok(mut ev) => {
-                                accepted = true;
-                                events.append(&mut ev);
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                    if accepted {
+                        ingest_new_transaction(&mut engine, tx.clone())
+                    };
+                    if let Some(events) = accepted {
                         self.gossip.broadcast_transaction(&tx);
+                        self.dispatch(events);
                     }
-                    self.dispatch(events);
                 }
                 NetworkMessage::Finalized(block) => {
                     let mut engine = self.consensus.lock().unwrap();
@@ -309,6 +306,32 @@ impl NodeRuntime {
     }
 }
 
+/// Add a gossiped transaction to the mempool. Returns its follow-up events only
+/// when the transaction was new and valid, so the caller knows whether to relay
+/// it. A transaction we already hold is skipped before its signature is checked.
+fn ingest_new_transaction(
+    engine: &mut ConsensusEngine,
+    tx: qubit_core::transaction::SignedTransaction,
+) -> Option<Vec<ConsensusEvent>> {
+    if engine.has_tx(&tx.hash()) {
+        return None;
+    }
+    engine.ingest_transaction(tx).ok()
+}
+
+/// Put every finalized block ahead of the messages produced with it.
+///
+/// Finalizing a block also starts the next height, so the engine returns the
+/// next height's votes before the finalized event. Handled in that order, the
+/// node would tell peers how it voted at H+1 while block H was still unsaved,
+/// and a crash in that gap leaves disk behind what peers have seen from us.
+fn finalized_first(events: Vec<ConsensusEvent>) -> Vec<ConsensusEvent> {
+    let (finalized, rest): (Vec<_>, Vec<_>) = events
+        .into_iter()
+        .partition(|event| matches!(event, ConsensusEvent::Finalized { .. }));
+    finalized.into_iter().chain(rest).collect()
+}
+
 pub fn dispatch_events(
     gossip: &GossipNode,
     peer_rpcs: &[SocketAddr],
@@ -316,7 +339,7 @@ pub fn dispatch_events(
     registry: &HealthRegistry,
     events: Vec<ConsensusEvent>,
 ) {
-    for event in events {
+    for event in finalized_first(events) {
         match event {
             ConsensusEvent::Broadcast(msg) => {
                 match &msg {
@@ -405,4 +428,102 @@ fn hex4(bytes: &[u8; 32]) -> String {
         "{:02x}{:02x}{:02x}{:02x}",
         bytes[0], bytes[1], bytes[2], bytes[3]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qubit_consensus::engine::ConsensusEngine;
+    use qubit_core::dev_genesis;
+
+    fn finalized_event() -> ConsensusEvent {
+        let (state, genesis) = dev_genesis();
+        let engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+        ConsensusEvent::Finalized {
+            height: 1,
+            block: genesis,
+            snapshot: engine.chain_snapshot(),
+        }
+    }
+
+    fn transfer(nonce: u64) -> qubit_core::transaction::SignedTransaction {
+        use qubit_core::account::Address;
+        use qubit_core::transaction::{SignedTransaction, Transaction};
+        let sender = qubit_core::dev_keypair(0);
+        let body = Transaction {
+            sender: sender.public.0,
+            recipient: Address::from_public_key(&qubit_core::dev_keypair(1).public.0),
+            value: 1,
+            nonce,
+        };
+        let signature = sender.sign(&body.signing_bytes(&qubit_core::dev_chain_id()));
+        SignedTransaction {
+            tx: body,
+            signature: signature.0,
+        }
+    }
+
+    fn engine() -> ConsensusEngine {
+        let (state, genesis) = dev_genesis();
+        ConsensusEngine::with_dev_genesis(0, state, &genesis)
+    }
+
+    #[test]
+    fn a_new_transaction_is_accepted_once_and_a_repeat_is_not_relayed() {
+        let mut engine = engine();
+        let tx = transfer(0);
+        assert!(ingest_new_transaction(&mut engine, tx.clone()).is_some());
+        assert!(
+            ingest_new_transaction(&mut engine, tx).is_none(),
+            "a known transaction must not be relayed again"
+        );
+    }
+
+    #[test]
+    fn an_invalid_transaction_is_not_relayed() {
+        let mut engine = engine();
+        assert!(ingest_new_transaction(&mut engine, transfer(99)).is_none());
+    }
+
+    fn label(event: &ConsensusEvent) -> &'static str {
+        match event {
+            ConsensusEvent::Finalized { .. } => "finalized",
+            ConsensusEvent::EnterRound { .. } => "round",
+            ConsensusEvent::Broadcast(_) => "broadcast",
+        }
+    }
+
+    #[test]
+    fn finalized_blocks_are_handled_before_the_next_height_messages() {
+        // The engine returns the next height's events first, finalized last.
+        let events = vec![
+            ConsensusEvent::EnterRound {
+                height: 2,
+                round: 0,
+            },
+            finalized_event(),
+        ];
+        let order: Vec<_> = finalized_first(events).iter().map(label).collect();
+        assert_eq!(order, vec!["finalized", "round"]);
+    }
+
+    #[test]
+    fn events_without_a_finalized_block_keep_their_order() {
+        let events = vec![
+            ConsensusEvent::EnterRound {
+                height: 2,
+                round: 0,
+            },
+            ConsensusEvent::EnterRound {
+                height: 2,
+                round: 1,
+            },
+        ];
+        let kept = finalized_first(events);
+        assert_eq!(kept.len(), 2);
+        assert!(matches!(
+            kept[1],
+            ConsensusEvent::EnterRound { round: 1, .. }
+        ));
+    }
 }

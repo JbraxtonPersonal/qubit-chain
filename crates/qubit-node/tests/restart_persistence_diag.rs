@@ -83,13 +83,37 @@ fn spawn_node(id: u8, base: &Path, peers: &str) -> Child {
     if !peers.is_empty() {
         cmd.args(["--peers", peers]);
     }
-    cmd.stdout(Stdio::null())
-        .stderr(Stdio::null())
+    // Node logs are the first thing needed when one of these fails, so they go
+    // to a file next to the database when QUBIT_DIAG_LOGS is set. The node
+    // logs to stdout, so both streams are captured.
+    let (stdout, stderr) = if std::env::var_os("QUBIT_DIAG_LOGS").is_some() {
+        let _ = std::fs::create_dir_all(base);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(base.join(format!("node-{id}.log")))
+            .expect("open node log");
+        let twin = file.try_clone().expect("clone node log handle");
+        (Stdio::from(file), Stdio::from(twin))
+    } else {
+        (Stdio::null(), Stdio::null())
+    };
+    cmd.stdout(stdout)
+        .stderr(stderr)
         .spawn()
         .unwrap_or_else(|e| panic!("failed to spawn validator {id}: {e}"))
 }
 
+/// Kills every node still running from an earlier (possibly failed) run.
+///
+/// Leaked nodes matter: ports derive from the test's pid, so a stray node from
+/// a previous run can sit on a port this run expects to own and answer for it,
+/// which makes results look intermittent when they are not.
 fn cleanup_old_nodes() {
+    #[cfg(unix)]
+    let _ = Command::new("pkill")
+        .args(["-9", "-x", "qubit-node"])
+        .status();
     let _ = Command::new("taskkill")
         .args(["/F", "/IM", "qubit-node.exe", "/T"])
         .stdout(Stdio::null())
@@ -149,6 +173,19 @@ fn submit_transfer(from_seed: u8, to_seed: u8, value: u64, via_rpc: SocketAddr) 
         },
     )
     .expect("submit tx");
+}
+
+/// Kills its nodes when the test ends, including by panic, so a failed
+/// assertion does not leave processes behind to disturb the next run.
+struct KillOnDrop(Vec<Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for child in self.0.iter_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 fn crash(child: &mut Child) {
@@ -706,4 +743,81 @@ fn atomicity_crash_during_commits_never_tears() {
     cleanup_old_nodes();
     let _ = std::fs::remove_dir_all(&base);
     eprintln!("ATOMICITY: PASS");
+}
+
+/// Blocks a node finalizes live, after it caught up by syncing, must reach its
+/// own disk too. A node that only persisted the blocks it synced would look fine
+/// right after catching up and then lose everything it finalized since.
+#[test]
+#[ignore = "diagnostic; run with --ignored --nocapture"]
+fn blocks_finalized_live_after_a_sync_are_persisted() {
+    // Disk may trail the in-memory head by the block being written when the
+    // process dies.
+    const MAX_UNPERSISTED_TAIL: u64 = 2;
+    const LIVE_BLOCKS_AFTER_SYNC: u64 = 8;
+
+    let base = data_dir();
+    let _ = std::fs::remove_dir_all(&base);
+    cleanup_old_nodes();
+    eprintln!("\n########## post-sync live blocks are persisted ##########");
+
+    let (nodes, _, _, _, _) = boot_and_advance(&base, 10);
+    let mut nodes = KillOnDrop(nodes);
+    let nodes = &mut nodes.0;
+
+    // Turn validator 3 into a fresh node: no disk, must sync from genesis.
+    crash(&mut nodes[3]);
+    let _ = std::fs::remove_file(db_path(&base, 3));
+    let cluster_height = (0..3u8)
+        .filter_map(|id| rpc_get_status(rpc(id)).ok().map(|(h, _)| h))
+        .min()
+        .expect("validators 0-2 must be reachable");
+    nodes[3] = spawn_node(3, &base, &peers_except(3));
+    wait_rpc_ready(rpc(3), Duration::from_secs(30));
+
+    assert!(
+        wait_until(
+            "validator 3 has synced to the cluster",
+            || rpc_get_status(rpc(3))
+                .map(|(h, _)| h >= cluster_height)
+                .unwrap_or(false),
+            Duration::from_secs(120),
+        ),
+        "validator 3 never caught up"
+    );
+    let synced_height = rpc_get_status(rpc(3)).unwrap().0;
+
+    // Let the cluster produce more blocks that validator 3 takes part in live.
+    assert!(
+        wait_until(
+            "validator 3 finalizes more blocks after syncing",
+            || rpc_get_status(rpc(3))
+                .map(|(h, _)| h >= synced_height + LIVE_BLOCKS_AFTER_SYNC)
+                .unwrap_or(false),
+            Duration::from_secs(120),
+        ),
+        "no live blocks after the sync"
+    );
+    let head_before_kill = rpc_get_status(rpc(3)).unwrap().0;
+
+    crash(&mut nodes[3]);
+    thread::sleep(Duration::from_secs(1));
+    let (disk_height, _, _, _) = read_disk(&base, 3).expect("validator 3 must have a database");
+    eprintln!("synced at {synced_height}, head at kill {head_before_kill}, disk {disk_height}");
+
+    assert!(
+        disk_height + MAX_UNPERSISTED_TAIL >= head_before_kill,
+        "disk ({disk_height}) is more than {MAX_UNPERSISTED_TAIL} blocks behind the head ({head_before_kill})"
+    );
+    assert!(
+        disk_height >= synced_height + LIVE_BLOCKS_AFTER_SYNC - MAX_UNPERSISTED_TAIL,
+        "blocks finalized after the sync never reached disk"
+    );
+
+    for mut child in nodes {
+        crash(&mut child);
+    }
+    cleanup_old_nodes();
+    let _ = std::fs::remove_dir_all(&base);
+    eprintln!("post-sync persistence: PASS");
 }
