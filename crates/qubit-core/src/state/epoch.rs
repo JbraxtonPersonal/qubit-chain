@@ -34,9 +34,40 @@ impl StateMachine {
         height > 0 && height % self.staking.epoch_blocks == 0
     }
 
+    /// End the downtime window: every member of the set that just finished
+    /// that missed more than half the blocks is slashed and jailed for one
+    /// epoch, and everyone starts the next window at zero. Runs before the next
+    /// set is chosen, so a jailed validator is already out of it.
+    fn punish_downtime(&mut self, height: u64) -> Result<(), CoreError> {
+        let limit = u32::try_from(self.staking.epoch_blocks / 2).unwrap_or(u32::MAX);
+        let until = height
+            .checked_add(self.staking.epoch_blocks)
+            .ok_or(CoreError::Overflow)?;
+        let offenders: Vec<_> = self
+            .active_sets
+            .last()
+            .map(|set| set.members.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .filter(|m| {
+                self.registry
+                    .get(&m.key)
+                    .is_some_and(|e| e.missed_blocks > limit)
+            })
+            .map(|m| m.key)
+            .collect();
+        for key in offenders {
+            self.registry.slash(&key, self.staking.downtime_slash_bps)?;
+            self.registry.jail(&key, until)?;
+        }
+        self.registry.reset_missed();
+        Ok(())
+    }
+
     /// Compute the set for the next epoch from the registry and the set in
     /// force, remember it, and record each validator's status.
     pub(super) fn run_epoch_boundary(&mut self, height: u64) -> Result<(), CoreError> {
+        self.punish_downtime(height)?;
         let previous = self
             .active_sets
             .last()

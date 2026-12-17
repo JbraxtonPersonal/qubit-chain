@@ -29,6 +29,8 @@ pub use snapshot::StateSnapshot;
 #[cfg(test)]
 mod epoch_tests;
 #[cfg(test)]
+mod slashing_tests;
+#[cfg(test)]
 mod staking_tests;
 #[cfg(test)]
 mod view_tests;
@@ -149,6 +151,22 @@ impl StateMachine {
         TxContext {
             height,
             protocol_version: self.protocol.version_at(height),
+        }
+    }
+
+    /// Whether `evidence` is well formed for a block at `height`, by the rules
+    /// of the protocol version in force there. It does not say whether
+    /// anything will be punished; that depends on the registry when the block
+    /// is applied.
+    pub fn check_evidence(
+        &self,
+        evidence: &EquivocationEvidence,
+        height: u64,
+    ) -> Result<(), CoreError> {
+        if self.protocol.version_at(height) >= STAKING_VERSION {
+            evidence.verify_signer(&self.chain_id)
+        } else {
+            evidence.verify(&self.chain_id, &self.validator_set)
         }
     }
 
@@ -299,49 +317,100 @@ impl StateMachine {
         for tx in &block.transactions {
             self.apply_transaction(tx, ctx)?;
         }
-        self.settle_staking(height, expected)?;
 
         // Height 1's parent is genesis, which has no commit, so there is nothing
-        // to fold in yet.
+        // to fold in yet. This runs before the epoch boundary so the last
+        // commit of an epoch is counted in that epoch's window, not the next.
         if block.header.height >= 2 {
-            self.account_downtime(&last_commit_mask, expected)?;
+            self.account_downtime(&last_commit_mask, height, expected)?;
         }
+        self.settle_staking(height, expected)?;
         Ok(())
     }
 
-    /// Slash for equivocation. Under staking the evidence has to be matched to
-    /// a registry key and punished there, which is not built yet, so a block
-    /// carrying any is refused rather than punished against the wrong
-    /// validator.
+    /// Slash for equivocation. Before staking the evidence names a seat of the
+    /// fixed validator set. Under staking it names a key, and the punishment
+    /// lands on that key's registry entry whether or not it is in the active
+    /// set any more.
     fn apply_evidence(
         &mut self,
         evidence: &[EquivocationEvidence],
         protocol_version: u32,
     ) -> Result<(), CoreError> {
-        if protocol_version >= STAKING_VERSION && !evidence.is_empty() {
-            return Err(CoreError::InvalidEvidence(
-                "equivocation evidence is not supported under this protocol version yet".into(),
-            ));
-        }
         for item in evidence {
-            self.apply_equivocation_evidence(item)?;
+            if protocol_version >= STAKING_VERSION {
+                self.apply_staking_evidence(item)?;
+            } else {
+                self.apply_equivocation_evidence(item)?;
+            }
         }
         Ok(())
     }
 
-    /// Count absences toward downtime slashing. The counters are indexed by the
-    /// genesis validator numbers, which stop meaning anything once the set
-    /// changes, so under staking they are left alone until accounting moves to
-    /// registry keys.
+    /// Punish a key that signed two conflicting votes: burn a share of
+    /// everything it has locked (unbonding stake included, so leaving does not
+    /// help) and ban it for good. Evidence against a key that is unknown, or
+    /// already banned, is recorded as used and changes nothing else, so a
+    /// second copy of the same offence cannot be punished twice and a proposer
+    /// that includes it does not make its block invalid.
+    fn apply_staking_evidence(&mut self, evidence: &EquivocationEvidence) -> Result<(), CoreError> {
+        evidence.verify_signer(&self.chain_id)?;
+        if !self
+            .applied_evidence_hashes
+            .insert(evidence.evidence_hash())
+        {
+            return Err(CoreError::EvidenceReplay {
+                hash: evidence.evidence_hash(),
+            });
+        }
+        match self.registry.get(&evidence.signer) {
+            Some(entry) if !entry.banned => {
+                self.registry
+                    .slash(&evidence.signer, self.staking.equivocation_slash_bps)?;
+                self.registry.ban(&evidence.signer)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Count absences toward downtime slashing.
+    ///
+    /// Before staking this works on the fixed validator numbers. Under staking
+    /// the counters live on registry entries, and a block's commit is read
+    /// against the active set that signed it. A commit is only counted when
+    /// that set is also the one in force for this block: the one commit that
+    /// straddles an epoch boundary belongs to two windows, and is left out of
+    /// both rather than counted against the wrong validators.
     fn account_downtime(
         &mut self,
         commit_participants: &ValidatorBitmap,
+        height: u64,
         protocol_version: u32,
     ) -> Result<(), CoreError> {
-        if protocol_version >= STAKING_VERSION {
+        if protocol_version < STAKING_VERSION {
+            return self.apply_downtime_for_block(commit_participants);
+        }
+        let Some(signed_by) = self.active_set_at(height - 1) else {
+            return Ok(());
+        };
+        let Some(current) = self.active_set_at(height) else {
+            return Ok(());
+        };
+        if signed_by.start_height != current.start_height {
             return Ok(());
         }
-        self.apply_downtime_for_block(commit_participants)
+        let absent: Vec<_> = signed_by
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(seat, _)| !commit_participants.contains(*seat))
+            .map(|(_, m)| m.key)
+            .collect();
+        for key in absent {
+            self.registry.note_missed(&key);
+        }
+        Ok(())
     }
 
     /// Verify the previous block's commit carried in `block` and return the
@@ -1638,6 +1707,7 @@ mod tests {
             ..vote_a
         };
         let evidence = EquivocationEvidence {
+            signer: crate::validator_keys::validator_public_key(2).0,
             vote_a: signed_vote(vote_a),
             vote_b: signed_vote(vote_b),
         };

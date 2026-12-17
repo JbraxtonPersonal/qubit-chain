@@ -121,6 +121,7 @@ fn inferred_equivocation_matches_engine_ground_truth() {
         ..vote_a.clone()
     };
     let evidence = EquivocationEvidence {
+        signer: validator_keypair(2).public.0,
         vote_a: signed_vote(vote_a),
         vote_b: signed_vote(vote_b),
     };

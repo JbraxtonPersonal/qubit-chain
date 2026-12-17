@@ -45,6 +45,12 @@ pub struct StakingParams {
     pub cap_min_validators: usize,
     /// The cap, in basis points of total voting power.
     pub cap_bps: u64,
+    /// Share of a validator's locked stake burned for double-signing, in
+    /// basis points. The key is banned as well.
+    pub equivocation_slash_bps: u64,
+    /// Share burned for downtime, in basis points. The validator is jailed
+    /// for one epoch as well.
+    pub downtime_slash_bps: u64,
 }
 
 impl StakingParams {
@@ -58,6 +64,8 @@ impl StakingParams {
         max_active: 100,
         cap_min_validators: 10,
         cap_bps: 2_000,
+        equivocation_slash_bps: 500,
+        downtime_slash_bps: 10,
     };
 
     /// The smallest stake a new validator may register with. Never below 1, so
@@ -134,6 +142,9 @@ pub struct RegistryEntry {
     /// Meaningful only while jailed: the first height it may ask to rejoin.
     pub jailed_until: u64,
     pub banned: bool,
+    /// Blocks in the current epoch whose commit this validator, as a member of
+    /// the active set, did not sign. Zero for everyone else.
+    pub missed_blocks: u32,
     /// Kept in order of release height, at most one entry per height.
     pub unbonding: Vec<UnbondingEntry>,
 }
@@ -248,6 +259,7 @@ impl Registry {
                         status: ValidatorStatus::Pending,
                         jailed_until: 0,
                         banned: false,
+                        missed_blocks: 0,
                         unbonding: Vec::new(),
                     },
                 );
@@ -374,6 +386,38 @@ impl Registry {
         Ok(())
     }
 
+    /// Burn `bps` basis points (hundredths of a percent) of everything this
+    /// key has locked, bonded and unbonding alike, so leaving does not escape
+    /// the penalty. Returns how much was burned. Rounds down per piece.
+    pub fn slash(&mut self, key: &ValidatorKey, bps: u64) -> Result<Amount, CoreError> {
+        let entry = self
+            .entries
+            .get_mut(key)
+            .ok_or(StakingError::UnknownValidator)?;
+        let mut burned = take_bps(&mut entry.bonded, bps);
+        for u in entry.unbonding.iter_mut() {
+            burned += take_bps(&mut u.amount, bps);
+        }
+        // An entry with nothing in it could never be released, and the
+        // encoding refuses it.
+        entry.unbonding.retain(|u| u.amount > 0);
+        Ok(burned)
+    }
+
+    /// Count one block this active member did not sign.
+    pub fn note_missed(&mut self, key: &ValidatorKey) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.missed_blocks = entry.missed_blocks.saturating_add(1);
+        }
+    }
+
+    /// Start a new counting window for everyone.
+    pub fn reset_missed(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.missed_blocks = 0;
+        }
+    }
+
     /// Record who is in the active set: members become Active, everyone else
     /// who is not jailed goes back to Pending. A jailed validator stays jailed.
     pub fn refresh_statuses(&mut self, is_active: impl Fn(&ValidatorKey) -> bool) {
@@ -413,6 +457,14 @@ impl Registry {
     }
 }
 
+/// Remove `bps` basis points of `amount` and return what was removed.
+fn take_bps(amount: &mut Amount, bps: u64) -> Amount {
+    let bps = Amount::from(bps.min(10_000));
+    let cut = (*amount / 10_000) * bps + (*amount % 10_000) * bps / 10_000;
+    *amount -= cut;
+    cut
+}
+
 impl From<StakingError> for CoreError {
     fn from(e: StakingError) -> Self {
         CoreError::Staking(e)
@@ -450,6 +502,7 @@ impl Encode for RegistryEntry {
         self.status.encode(out);
         self.jailed_until.encode(out);
         u8::from(self.banned).encode(out);
+        self.missed_blocks.encode(out);
         (self.unbonding.len() as u32).encode(out);
         for u in &self.unbonding {
             u.amount.encode(out);
@@ -472,6 +525,8 @@ impl Decode for RegistryEntry {
         if banned > 1 {
             return Err(CoreError::InvalidEncoding);
         }
+        let (missed_blocks, n) = u32::decode(&buf[off..])?;
+        off += n;
         let (count, n) = u32::decode(&buf[off..])?;
         off += n;
         if count as usize > MAX_UNBONDING_ENTRIES {
@@ -503,6 +558,7 @@ impl Decode for RegistryEntry {
             status,
             jailed_until,
             banned: banned == 1,
+            missed_blocks,
             unbonding,
         };
         // The coins a validator holds have to be a number that fits.

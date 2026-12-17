@@ -50,7 +50,11 @@ impl ConsensusEngine {
             return Vec::new();
         }
         for evidence in &proposal.block.evidence {
-            if evidence.verify(self.state.chain_id(), &self.view).is_err() {
+            if self
+                .state
+                .check_evidence(evidence, proposal.block.header.height)
+                .is_err()
+            {
                 return Vec::new();
             }
         }

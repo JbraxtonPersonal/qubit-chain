@@ -1,11 +1,12 @@
 //! Slashing evidence carried in blocks and applied deterministically at block processing time.
 
-use qubit_crypto::hash256;
+use qubit_crypto::{hash256, DsaPublicKey};
 
 use crate::codec::{Decode, Encode};
 use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::{SignedVote, VoteType};
 use crate::error::CoreError;
+use crate::registry::ValidatorKey;
 use crate::validator::ValidatorId;
 use crate::SigningKeys;
 
@@ -18,8 +19,24 @@ pub const MAX_EVIDENCE_PER_BLOCK: usize = 4;
 /// Two conflicting signed votes from the same validator at the same height/round.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EquivocationEvidence {
+    /// The public key that signed both votes. A vote only names a seat number,
+    /// and seat numbers stop meaning anything once the set changes, so the key
+    /// travels with the evidence: that is what lets a validator be punished
+    /// after it has left the active set, for as long as its stake is locked.
+    pub signer: ValidatorKey,
     pub vote_a: SignedVote,
     pub vote_b: SignedVote,
+}
+
+/// A "set" of one: every seat number maps to the evidence's own signer key.
+/// Used so the same checks run whether the signer is found by seat (before
+/// staking) or by key (under staking).
+struct SignerOnly(DsaPublicKey);
+
+impl SigningKeys for SignerOnly {
+    fn signing_key(&self, _id: ValidatorId) -> Option<&DsaPublicKey> {
+        Some(&self.0)
+    }
 }
 
 impl EquivocationEvidence {
@@ -30,8 +47,39 @@ impl EquivocationEvidence {
         hash256(&buf)
     }
 
-    /// Independent verification: both signatures valid and votes truly conflict.
+    /// Verification before staking: the key that signed has to be the one the
+    /// fixed validator set assigns to the voted seat.
     pub fn verify(&self, chain_id: &[u8; 32], set: &impl SigningKeys) -> Result<(), CoreError> {
+        match set.signing_key(self.vote_a.vote.validator) {
+            Some(key) if key.0 == self.signer => {}
+            Some(_) => {
+                return Err(CoreError::InvalidEvidence(
+                    "evidence signer is not the key of that validator".into(),
+                ))
+            }
+            None => {
+                return Err(CoreError::InvalidValidator {
+                    id: self.vote_a.vote.validator,
+                })
+            }
+        }
+        self.verify_conflict(chain_id, set)
+    }
+
+    /// Verification under staking: only the signatures and the conflict are
+    /// checked. Whether the key has stake to punish is the registry's question.
+    /// A key that signs conflicting votes has incriminated itself whatever seat
+    /// it claimed, so no history of old validator sets is needed.
+    pub fn verify_signer(&self, chain_id: &[u8; 32]) -> Result<(), CoreError> {
+        self.verify_conflict(chain_id, &SignerOnly(DsaPublicKey(self.signer)))
+    }
+
+    /// Both signatures valid and the votes truly conflict.
+    fn verify_conflict(
+        &self,
+        chain_id: &[u8; 32],
+        set: &impl SigningKeys,
+    ) -> Result<(), CoreError> {
         if !verify_signed_vote(chain_id, set, &self.vote_a.vote, &self.vote_a.signature) {
             return Err(CoreError::InvalidEvidence(
                 "equivocation vote_a signature invalid".into(),
@@ -83,6 +131,7 @@ impl EquivocationEvidence {
 
 impl Encode for EquivocationEvidence {
     fn encode(&self, out: &mut Vec<u8>) {
+        self.signer.encode(out);
         self.vote_a.encode(out);
         self.vote_b.encode(out);
     }
@@ -90,10 +139,19 @@ impl Encode for EquivocationEvidence {
 
 impl Decode for EquivocationEvidence {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
-        let (vote_a, mut off) = SignedVote::decode(buf)?;
+        let (signer, mut off) = <ValidatorKey>::decode(buf)?;
+        let (vote_a, n) = SignedVote::decode(&buf[off..])?;
+        off += n;
         let (vote_b, n) = SignedVote::decode(&buf[off..])?;
         off += n;
-        Ok((EquivocationEvidence { vote_a, vote_b }, off))
+        Ok((
+            EquivocationEvidence {
+                signer,
+                vote_a,
+                vote_b,
+            },
+            off,
+        ))
     }
 }
 
@@ -129,6 +187,7 @@ mod tests {
             ..vote_a
         };
         let ev = EquivocationEvidence {
+            signer: crate::validator_keys::validator_public_key(2).0,
             vote_a: signed(vote_a),
             vote_b: signed(vote_b),
         };
@@ -158,6 +217,7 @@ mod tests {
             ..vote_a
         };
         let ev = EquivocationEvidence {
+            signer: crate::validator_keys::validator_public_key(2).0,
             vote_a: signed(vote_a),
             vote_b: signed(vote_b),
         };

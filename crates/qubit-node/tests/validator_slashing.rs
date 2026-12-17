@@ -150,66 +150,50 @@ fn slashing_equivocation_is_detected_and_agreed() {
     let target = 2u8;
     let node_ids = [0u8, 1u8, 2u8, 3u8];
 
-    // Determine a height/round that the network is currently on.
-    let (height, round) = loop {
-        let d = rpc_get_consensus_debug(rpc(0)).unwrap();
-        if d.live_height >= 1 {
-            break (d.live_height, d.round);
-        }
-        thread::sleep(Duration::from_millis(500));
-    };
-    eprintln!("equivocation at height={height} round={round}");
-
     snapshot_bond("before equivocation", target, &node_ids);
 
-    // Craft equivocation evidence: same validator signs prevotes for two
-    // different block hashes at the same height/round.
-    let h_a = [1u8; 32];
-    let h_b = [2u8; 32];
-
-    let vote_a = Vote {
-        vote_type: VoteType::Prevote,
-        height,
-        round,
-        block_hash: h_a,
-        validator: target,
-    };
-    let sig_a = sign_vote(
-        &qubit_core::dev_chain_id(),
-        &vote_a,
-        &validator_keypair(target),
-    );
-
-    let vote_b = Vote {
-        vote_type: VoteType::Prevote,
-        height,
-        round,
-        block_hash: h_b,
-        validator: target,
-    };
-    let sig_b = sign_vote(
-        &qubit_core::dev_chain_id(),
-        &vote_b,
-        &validator_keypair(target),
-    );
-
-    let msg_a = ConsensusMessage::Vote(SignedVote {
-        vote: vote_a,
-        signature: sig_a,
-    });
-    let msg_b = ConsensusMessage::Vote(SignedVote {
-        vote: vote_b,
-        signature: sig_b,
-    });
-
+    // The votes only count as equivocation if they are for the height and round
+    // the network is on when they arrive. The chain can move on between reading
+    // that and the votes landing, so read it fresh and send again until the
+    // slash is seen, instead of betting on one send.
     let all_rpcs: Vec<SocketAddr> = node_ids.iter().map(|&i| rpc(i)).collect();
+    let send_equivocation = || {
+        let (height, round) = loop {
+            let d = rpc_get_consensus_debug(rpc(0)).unwrap();
+            if d.live_height >= 1 {
+                break (d.live_height, d.round);
+            }
+            thread::sleep(Duration::from_millis(500));
+        };
+        eprintln!("equivocation at height={height} round={round}");
+        let sign = |block_hash: [u8; 32]| {
+            let vote = Vote {
+                vote_type: VoteType::Prevote,
+                height,
+                round,
+                block_hash,
+                validator: target,
+            };
+            let signature = sign_vote(
+                &qubit_core::dev_chain_id(),
+                &vote,
+                &validator_keypair(target),
+            );
+            ConsensusMessage::Vote(SignedVote { vote, signature })
+        };
+        relay_consensus_to_peers(&all_rpcs, &sign([1u8; 32]));
+        relay_consensus_to_peers(&all_rpcs, &sign([2u8; 32]));
+    };
 
-    relay_consensus_to_peers(&all_rpcs, &msg_a);
-    relay_consensus_to_peers(&all_rpcs, &msg_b);
+    let mut last_sent: Option<Instant> = None;
 
     wait_until(
         "equivocating validator bond slashed to 0 across all nodes",
         || {
+            if last_sent.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+                send_equivocation();
+                last_sent = Some(Instant::now());
+            }
             node_ids.iter().all(|&nid| {
                 let (bonded, active) = rpc_get_validator_bond(rpc(nid), target).unwrap();
                 bonded == 0 && !active

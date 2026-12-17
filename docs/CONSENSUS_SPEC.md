@@ -143,7 +143,7 @@ Operational note: a validator key running on two machines at once will equivocat
 
 - **Equivocation:** two signed votes of the same type from one validator for the same height and round with different values. Already implemented; it must be kept.
 - **Amnesia** (precommitting a block, then prevoting a conflicting block in a later round without a justifying prevote quorum) cannot be proven from signed messages alone in Tendermint. It is not slashable under this spec; the signing journal exists to prevent it by honest nodes.
-- Evidence includes the chain id and is verified against the validator set at that height.
+- Evidence names the signing key. Its signatures are bound to the chain id, and before staking the key must be the one the validator set assigns to the voted seat. Under staking see "Punishment under staking" below.
 
 ## 12. Invariants to check
 
@@ -313,9 +313,48 @@ its own seat in the view by public key at the start of every height; a node
 that is not in the epoch's set follows the chain but does not vote or propose,
 and a late precommit for the previous block is read against the previous
 block's set. Presence information recorded against one epoch's numbers is
-dropped when the set changes. Equivocation
-evidence and downtime counting still work by genesis validator number and are
-refused or left alone under staking until step 4 moves them to registry keys.
+dropped when the set changes.
+
+### Punishment under staking
+
+**Double-signing.** Equivocation evidence carries the public key that signed
+the two conflicting votes, next to the votes themselves. A vote only names a
+seat number, and seat numbers stop meaning anything once the set changes, so
+the key is what makes the evidence usable after the validator has left the
+active set. Under staking the evidence is checked for two valid signatures by
+that key on different blocks at the same height, round and vote type. The
+signature domain covers the chain id, so evidence from another network does not
+verify. A key that signs conflicting votes has incriminated itself whatever seat
+it claimed, so no history of old validator sets is needed, and evidence stays
+usable for as long as the stake is locked, which includes the whole unbonding
+period.
+
+The punishment lands on the key's registry entry: 5% of the stake it has bonded
+and of every withdrawal still unbonding is burned, rounded down piece by piece,
+and the key is banned for good. A banned key cannot bond again but can still
+withdraw what is left. The validator keeps its seat until the next epoch
+boundary, because powers are fixed per epoch; the boundary then leaves it out.
+Evidence against a key with no stake, or one already banned, is recorded as
+used and changes nothing else, so one offence cannot be punished twice and a
+block that carries a duplicate is still valid. Before staking the evidence also
+names the signer, which must be the key the fixed validator set assigns to that
+seat, and the punishment is the old one.
+
+**Downtime.** Each registry entry counts the blocks of the current epoch whose
+commit it did not sign while a member of the active set. A block's commit is
+read against the set that signed it, and it is counted only if that is also the
+set in force for the block carrying it; the single commit that straddles an
+epoch boundary belongs to two windows and is counted in neither. At the epoch
+boundary, before the next set is chosen, every member of the finished epoch that
+missed more than half of the epoch's blocks has 0.1% of its stake burned
+(bonded and unbonding, like double-signing) and is jailed until one epoch
+later, so it is already out of the next set. Then every counter goes back to
+zero. The window is one fixed epoch, not a rolling one, because that is exact
+and cheap to check on every node. A validator that is down for half of two
+adjacent epochs is not caught. This is a known gap, accepted for version 2.
+
+Burned coins leave the supply for good, which is why the minimum bond, a
+fraction of supply, follows it down.
 
 Who proposes at a given height and round is drawn by voting power under
 staking. Hash the domain `qubit/proposer/v1`, the chain id, the height and the

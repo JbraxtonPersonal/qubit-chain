@@ -1,6 +1,7 @@
 //! Vote intake, equivocation-evidence queuing, and quorum accounting.
 
 use super::*;
+use qubit_core::SigningKeys;
 
 impl ConsensusEngine {
     /// A precommit for the block we just finalized that arrived after we already
@@ -135,8 +136,16 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn queue_equivocation_evidence(&mut self, vote_a: SignedVote, vote_b: SignedVote) {
-        let evidence = EquivocationEvidence { vote_a, vote_b };
-        if evidence.verify(self.state.chain_id(), &self.view).is_err() {
+        // The seat is only a number; the key is what the evidence is about.
+        let Some(signer) = self.view.signing_key(vote_a.vote.validator) else {
+            return;
+        };
+        let evidence = EquivocationEvidence {
+            signer: signer.0,
+            vote_a,
+            vote_b,
+        };
+        if self.state.check_evidence(&evidence, self.height).is_err() {
             return;
         }
         tracing::warn!(

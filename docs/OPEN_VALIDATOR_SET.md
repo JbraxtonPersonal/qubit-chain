@@ -1,6 +1,6 @@
 # Open validator set: draft rules (for review, not built)
 
-Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) step 2 (the epoch boundary that computes the active set, the join limit, the 20% cap and the kept set history) and step 3 (per-height validator views so certificates and the previous block's commit are read against the set that signed them, the consensus engine reading its quorum, skip threshold and seat from those views, and a stake-weighted proposer) are built and tested but not active, because the software still refuses protocol version 2. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
+Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) step 2 (the epoch boundary that computes the active set, the join limit, the 20% cap and the kept set history) and step 3 (per-height validator views so certificates and the previous block's commit are read against the set that signed them, the consensus engine reading its quorum, skip threshold and seat from those views, and a stake-weighted proposer) and step 4 (punishment by registry key: double-signing evidence that carries the signer's key, the 5% burn and ban reaching unbonding stake too, and per-epoch downtime counting with the 0.1% burn and a one-epoch jail) are built and tested but not active, because the software still refuses protocol version 2. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
 
 ## What changes
 
@@ -43,7 +43,7 @@ At each boundary:
 
 **Equivocation (two conflicting votes at the same height and round): 5% of bonded stake slashed, key banned forever.** The remaining 95% comes back after unbonding. Slashed coins are burned.
 
-**Downtime: 0.1% slashed and jailed.** Downtime means missing more than half the blocks in a rolling window (window length to be set from the real block time). A jailed validator can ask to rejoin after one epoch.
+**Downtime: 0.1% slashed and jailed.** Downtime means missing more than half the blocks of an epoch (a fixed window, not a rolling one, so it is exact and cheap to check; the epoch length is set from the real block time). A jailed validator can ask to rejoin after one epoch.
 
 **Delegation: not in version 2.** Validators bond their own coins. Letting others delegate to a validator (and share rewards and slashing) is a separate feature with its own rules, and it is easier to design once the base set works.
 
