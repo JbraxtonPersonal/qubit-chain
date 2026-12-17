@@ -68,8 +68,12 @@ pub fn verify_proposal(
     set: &ValidatorSetKeys,
     signed: &SignedProposal,
 ) -> bool {
+    // The signer is whoever proposes this round. The block's own `proposer`
+    // field names whoever first built it, which differs when a validator
+    // re-proposes the block it is locked on, so it only has to be a real
+    // validator, not the signer.
     signed.block.header.height == signed.height
-        && signed.block.header.proposer == signed.proposer
+        && set.contains(signed.block.header.proposer)
         && verify_validator_signature(
             set,
             signed.proposer,
@@ -101,6 +105,40 @@ mod tests {
             block_hash: [7u8; 32],
             validator: 1,
         }
+    }
+
+    fn proposal_by(signer: u8, header_proposer: u8) -> SignedProposal {
+        let (_, mut block) = qubit_core::dev_genesis();
+        block.header.proposer = header_proposer;
+        let signature = sign_proposal(
+            &CHAIN_A,
+            block.header.height,
+            3,
+            signer,
+            &block.proposal_hash(),
+            &validator_keypair(signer),
+        );
+        SignedProposal {
+            height: block.header.height,
+            round: 3,
+            proposer: signer,
+            block,
+            signature,
+        }
+    }
+
+    #[test]
+    fn a_locked_block_can_be_reproposed_by_a_validator_other_than_its_builder() {
+        let set = ValidatorSetKeys::dev_derived();
+        // Validator 2 signs the proposal; validator 0 built the block originally.
+        assert!(verify_proposal(&CHAIN_A, &set, &proposal_by(2, 0)));
+        assert!(verify_proposal(&CHAIN_A, &set, &proposal_by(2, 2)));
+    }
+
+    #[test]
+    fn a_block_naming_a_builder_outside_the_set_is_rejected() {
+        let set = ValidatorSetKeys::dev_derived();
+        assert!(!verify_proposal(&CHAIN_A, &set, &proposal_by(2, 200)));
     }
 
     #[test]

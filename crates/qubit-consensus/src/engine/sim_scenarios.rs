@@ -259,25 +259,31 @@ fn seven_validators_make_progress_and_agree() {
     }
 }
 
-/// With every validator up, some seeds leave the validators spread across
-/// rounds. Three of them hold a lock on one block and the other four keep
-/// proposing and voting for another, so neither side reaches the five prevotes
-/// it needs, and the rounds keep passing. It is not specific to seven
-/// validators: how far a run gets in the same simulated time varies a lot with
-/// the seed at four validators too (22 to 59 heights). Tracked with the
-/// round-synchronization work (audit R2-02).
+/// Used to stall for some seeds: three validators locked on one block and four
+/// on another, because a locked block re-proposed by a validator other than its
+/// builder was always rejected, and a proposal for the next round arriving a
+/// moment early was dropped.
 #[test]
-#[ignore = "known liveness gap: validators drift apart in rounds (audit R2-02)"]
 fn seven_validators_never_stall_for_any_seed() {
-    let mut sim = Sim::with_validators(11, quiet(), 7);
-    sim.start();
-    let reached = sim.run_while(900_000, |s| s.min_finalized_height() >= 4);
-    sim.assert_safe();
-    assert!(
-        reached,
-        "only reached height {}",
-        sim.min_finalized_height()
-    );
+    for (n, seed) in [
+        (5usize, 2u64),
+        (6, 1),
+        (7, 11),
+        (7, 4),
+        (7, 9),
+        (8, 3),
+        (10, 5),
+    ] {
+        let mut sim = Sim::with_validators(seed, quiet(), n);
+        sim.start();
+        let reached = sim.run_while(900_000, |s| s.min_finalized_height() >= 4);
+        sim.assert_safe();
+        assert!(
+            reached,
+            "{n} validators, seed {seed}: only reached height {}",
+            sim.min_finalized_height()
+        );
+    }
 }
 
 #[test]

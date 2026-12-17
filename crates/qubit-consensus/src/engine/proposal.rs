@@ -40,6 +40,7 @@ impl ConsensusEngine {
             if !self.round_is_reachable(proposal.round) {
                 return Vec::new();
             }
+            self.buffer_future_proposal(&proposal);
             let Some(target) = self.note_validator_ahead(proposal.proposer, proposal.round) else {
                 return Vec::new();
             };

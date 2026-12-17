@@ -67,6 +67,7 @@ impl ConsensusEngine {
             if !self.round_is_reachable(signed.vote.round) {
                 return Vec::new();
             }
+            self.buffer_future_vote(&signed);
             let Some(target) = self.note_validator_ahead(signed.vote.validator, signed.vote.round)
             else {
                 return Vec::new();

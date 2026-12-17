@@ -2182,3 +2182,41 @@ fn catch_up_refuses_a_block_from_a_version_this_build_lacks() {
         "an unsupported height must not apply"
     );
 }
+
+#[test]
+fn a_proposal_for_a_round_we_have_not_reached_is_handled_when_we_get_there() {
+    let (state, genesis) = dev_genesis();
+    let mut engines: Vec<_> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+    for e in engines.iter_mut() {
+        e.start_height(1);
+    }
+    let proposer = ValidatorSet::dev_proposer(1, 1) as usize;
+    let listener = (proposer + 1) % 4;
+
+    // The proposer reaches round 1 first and proposes.
+    let (broadcasts, _) = collect_all_events(engines[proposer].reset_to_round(1));
+    let proposal = broadcasts
+        .into_iter()
+        .find(|m| matches!(m, ConsensusMessage::Proposal(_)))
+        .expect("the round 1 proposer proposes on entering the round");
+
+    // It reaches a validator still in round 0, which is not yet allowed to move.
+    assert_eq!(engines[listener].round(), 0);
+    let early = engines[listener].handle_message(proposal);
+    assert!(early.is_empty());
+    assert_eq!(engines[listener].round(), 0);
+
+    // Once that validator gets to round 1 it acts on the proposal at once.
+    let (broadcasts, _) = collect_all_events(engines[listener].reset_to_round(1));
+    assert!(
+        broadcasts.iter().any(|m| matches!(
+            m,
+            ConsensusMessage::Vote(v) if v.vote.vote_type == VoteType::Prevote
+                && v.vote.round == 1
+                && v.vote.block_hash != [0u8; 32]
+        )),
+        "the early proposal should have been replayed into a block prevote"
+    );
+}

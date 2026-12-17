@@ -1,9 +1,66 @@
 //! Round and height transitions, proposal signing, and message rebroadcast.
 
 use super::*;
+use std::collections::BTreeMap;
 
 /// See [`ConsensusEngine::round_is_reachable`].
 pub(crate) const MAX_ROUND_LOOKAHEAD: u32 = 64;
+
+/// How many rounds past our own a message may be and still be kept for later.
+/// Honest validators are at most a round or two apart; the bound keeps what a
+/// faulty one can make us hold to a few thousand signed messages.
+pub(crate) const MAX_BUFFERED_ROUNDS_AHEAD: u32 = 8;
+
+/// Messages for rounds we have not reached, by round.
+#[derive(Default)]
+pub(crate) struct FutureMessages {
+    /// At most one per round, since each round has one valid proposer.
+    proposals: BTreeMap<u32, SignedProposal>,
+    /// Per round, per validator and vote type: up to two distinct votes, so
+    /// that a validator signing two different votes still yields evidence once
+    /// both are replayed.
+    votes: BTreeMap<u32, HashMap<(ValidatorId, VoteType), Vec<SignedVote>>>,
+}
+
+impl FutureMessages {
+    pub(crate) fn clear(&mut self) {
+        self.proposals.clear();
+        self.votes.clear();
+    }
+
+    fn add_proposal(&mut self, proposal: SignedProposal) {
+        self.proposals.entry(proposal.round).or_insert(proposal);
+    }
+
+    fn add_vote(&mut self, signed: SignedVote) {
+        let slot = self
+            .votes
+            .entry(signed.vote.round)
+            .or_default()
+            .entry((signed.vote.validator, signed.vote.vote_type))
+            .or_default();
+        if slot.len() < 2
+            && !slot
+                .iter()
+                .any(|v| v.vote.block_hash == signed.vote.block_hash)
+        {
+            slot.push(signed);
+        }
+    }
+
+    /// Everything buffered for `round`, forgetting it and all earlier rounds.
+    fn take_round(&mut self, round: u32) -> (Option<SignedProposal>, Vec<SignedVote>) {
+        let proposal = self.proposals.remove(&round);
+        self.proposals.retain(|r, _| *r > round);
+        let votes = self
+            .votes
+            .remove(&round)
+            .map(|m| m.into_values().flatten().collect())
+            .unwrap_or_default();
+        self.votes.retain(|r, _| *r > round);
+        (proposal, votes)
+    }
+}
 
 impl ConsensusEngine {
     pub fn start_height(&mut self, height: u64) -> Vec<ConsensusEvent> {
@@ -19,6 +76,7 @@ impl ConsensusEngine {
             self.restore_lock_from_journal(height);
         }
         self.ahead.clear();
+        self.future.clear();
         if !self.state.supports_height(height) {
             // The chain moved to rules this build does not have. Voting under
             // the old rules would fork off, so stay silent until upgraded.
@@ -116,7 +174,37 @@ impl ConsensusEngine {
         Some(rounds[threshold - 1])
     }
 
+    /// Remember an authenticated proposal for a round we have not reached.
+    pub(crate) fn buffer_future_proposal(&mut self, proposal: &SignedProposal) {
+        if proposal.round <= self.round.saturating_add(MAX_BUFFERED_ROUNDS_AHEAD) {
+            self.future.add_proposal(proposal.clone());
+        }
+    }
+
+    /// Remember an authenticated vote for a round we have not reached.
+    pub(crate) fn buffer_future_vote(&mut self, signed: &SignedVote) {
+        if signed.vote.round <= self.round.saturating_add(MAX_BUFFERED_ROUNDS_AHEAD) {
+            self.future.add_vote(signed.clone());
+        }
+    }
+
     pub(crate) fn enter_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
+        let mut events = self.enter_round_fresh(round);
+        // Handle what peers sent for this round before we got here. The round
+        // may have moved again while handling (a skip), which is fine: the
+        // messages are replayed against the round they belong to.
+        let entered = self.round;
+        let (proposal, votes) = self.future.take_round(entered);
+        if let Some(proposal) = proposal {
+            events.extend(self.handle_proposal(proposal));
+        }
+        for vote in votes {
+            events.extend(self.handle_vote(vote));
+        }
+        events
+    }
+
+    fn enter_round_fresh(&mut self, round: u32) -> Vec<ConsensusEvent> {
         self.round = round;
         self.ahead.retain(|_, r| *r > round);
         self.step = ConsensusStep::Propose;
@@ -131,7 +219,7 @@ impl ConsensusEngine {
         if !self.is_participating(proposer) {
             let next = self.round.saturating_add(1);
             if next < self.state.validator_count() as u32 * 10 {
-                return self.enter_round(next);
+                return self.enter_round_fresh(next);
             }
         }
 

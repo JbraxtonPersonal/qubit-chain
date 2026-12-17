@@ -219,9 +219,6 @@ Limits today:
 - A single-validator chain is not supported.
 - The node layer still identifies peers by a fixed four slots; moving it to
   identify peers by validator key is the next step.
-- In simulation, some seeds leave validators spread across rounds with a lock
-  split, which stalls progress (tracked under audit R2-02; the ignored test
-  `seven_validators_never_stall_for_any_seed` reproduces it).
 
 
 ### Bounds on sizes and sums
@@ -243,3 +240,19 @@ absence counter, the applied evidence hashes (sorted) and every account, each
 section length-prefixed. Local data such as the mempool is not part of it. A
 test changes each part in turn and checks that the root moves. Snapshot schema
 is now v6; older data directories are refused.
+
+### Re-proposing a locked block, and early messages
+
+A validator locked on a block proposes that block again when its turn comes.
+The proposal is signed by the validator whose turn it is; the block's own
+`proposer` field names whoever first built it, so it only has to be a member of
+the validator set, not the signer. Requiring them to match meant a re-proposal
+by anyone but the builder was always rejected, and validators locked on
+different blocks could never converge.
+
+Authenticated proposals and votes for a round up to 8 ahead of ours are kept
+(one proposal per round, at most two distinct votes per validator and vote type
+per round) and handled when we enter that round. Everything is cleared on a new
+height. Without this, a proposer that moved on a moment before the rest had its
+proposal dropped on arrival.
+

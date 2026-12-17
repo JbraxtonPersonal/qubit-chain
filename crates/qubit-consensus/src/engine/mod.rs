@@ -26,6 +26,7 @@ mod liveness;
 mod mempool;
 mod proposal;
 mod rounds;
+use rounds::FutureMessages;
 mod voting;
 
 #[cfg(test)]
@@ -146,6 +147,12 @@ pub struct ConsensusEngine {
     /// Highest later round each validator has been seen at, this height. Only
     /// when [`skip_threshold`] distinct validators are ahead do we follow them.
     ahead: HashMap<ValidatorId, u32>,
+    /// Authenticated messages for a round we have not reached yet, kept so
+    /// they can be handled when we get there. Without this, a proposer that
+    /// moves to the next round a moment before the rest sends a proposal that
+    /// is dropped on arrival, and a validator locked on a block can never get
+    /// it re-proposed. Bounded; see [`MAX_BUFFERED_ROUNDS_AHEAD`].
+    future: FutureMessages,
     /// The commit (signed precommits) that finalized the last block. Carried
     /// into our next proposal so every node accounts participation identically.
     last_commit: Vec<SignedVote>,
@@ -197,6 +204,7 @@ impl ConsensusEngine {
             halted_insufficient_validators: false,
             vote_slots: HashMap::new(),
             ahead: HashMap::new(),
+            future: FutureMessages::default(),
             last_commit: Vec::new(),
             vote_journal: None,
         }
