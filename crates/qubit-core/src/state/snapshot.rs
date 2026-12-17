@@ -13,6 +13,9 @@ use crate::validator::VALIDATOR_COUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateSnapshot {
+    /// Network identity, fixed at genesis. Stored rather than recomputed so it
+    /// cannot change when the validator set does.
+    pub chain_id: [u8; 32],
     pub accounts: Vec<(Address, Account)>,
     pub validator_bonds: [u64; VALIDATOR_COUNT],
     pub applied_evidence_hashes: Vec<[u8; 32]>,
@@ -21,6 +24,7 @@ pub struct StateSnapshot {
 
 impl Encode for StateSnapshot {
     fn encode(&self, out: &mut Vec<u8>) {
+        self.chain_id.encode(out);
         (self.accounts.len() as u32).encode(out);
         for (addr, acct) in &self.accounts {
             addr.0.encode(out);
@@ -42,7 +46,9 @@ impl Encode for StateSnapshot {
 
 impl Decode for StateSnapshot {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
-        let (account_len, mut off) = u32::decode(buf)?;
+        let (chain_id, mut off) = <[u8; 32]>::decode(buf)?;
+        let (account_len, n) = u32::decode(&buf[off..])?;
+        off += n;
         let mut accounts = Vec::with_capacity(account_len as usize);
         for _ in 0..account_len {
             let (addr_bytes, n) = <[u8; 32]>::decode(&buf[off..])?;
@@ -79,6 +85,7 @@ impl Decode for StateSnapshot {
 
         Ok((
             StateSnapshot {
+                chain_id,
                 accounts,
                 validator_bonds,
                 applied_evidence_hashes,
@@ -96,6 +103,7 @@ mod tests {
     #[test]
     fn snapshot_round_trips_through_codec() {
         let snap = StateSnapshot {
+            chain_id: [5u8; 32],
             accounts: vec![
                 (
                     Address([1u8; 32]),

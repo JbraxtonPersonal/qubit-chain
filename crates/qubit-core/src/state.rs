@@ -21,15 +21,17 @@ use crate::validator_set::ValidatorSetKeys;
 mod snapshot;
 pub use snapshot::StateSnapshot;
 
-/// Derived from the validator set the network started with, so two networks
-/// with different validators cannot replay each other's transactions.
-/// Nothing is stored, so existing snapshots keep working.
-///
-/// Limit: networks started from the same (e.g. dev) keys share an id, and
-/// once the validator set can change this must come from a genesis file
-/// instead.
-fn derive_chain_id(validator_set: &ValidatorSetKeys) -> [u8; 32] {
-    let mut buf = b"qubit-chain-id/v1".to_vec();
+/// Network name of the built-in development network.
+pub const DEV_NETWORK: &str = "qubit-devnet";
+
+/// Identity of a network, bound into every signature so nothing signed for one
+/// network works on another. Computed once at genesis from the network name and
+/// the genesis validators, then stored in the state snapshot; it never changes
+/// afterwards, even when validators join or leave.
+fn derive_chain_id(network: &str, validator_set: &ValidatorSetKeys) -> [u8; 32] {
+    let mut buf = b"qubit-chain-id/v2".to_vec();
+    (network.len() as u32).encode(&mut buf);
+    buf.extend_from_slice(network.as_bytes());
     for id in 0..VALIDATOR_COUNT {
         buf.extend_from_slice(&validator_set.dsa(id as ValidatorId).0);
     }
@@ -56,9 +58,18 @@ pub struct StateMachine {
 }
 
 impl StateMachine {
+    /// A state for the built-in development network.
     pub fn new(validator_set: ValidatorSetKeys) -> Self {
+        Self::new_for_network(DEV_NETWORK, validator_set)
+    }
+
+    /// A fresh state for the named network. The id is computed once, here, from
+    /// the network name and the genesis validators, and is stored in every
+    /// snapshot after that. Two networks that happen to share validator keys
+    /// still get different ids as long as their names differ.
+    pub fn new_for_network(network: &str, validator_set: ValidatorSetKeys) -> Self {
         Self {
-            chain_id: derive_chain_id(&validator_set),
+            chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
             validator_set,
             accounts: BTreeMap::new(),
@@ -587,6 +598,7 @@ impl StateMachine {
             self.applied_evidence_hashes.iter().copied().collect();
         applied_evidence_hashes.sort();
         StateSnapshot {
+            chain_id: self.chain_id,
             accounts,
             validator_bonds: self.validator_bonds,
             applied_evidence_hashes,
@@ -601,7 +613,9 @@ impl StateMachine {
             accounts.insert(addr, acct);
         }
         Self {
-            chain_id: derive_chain_id(&validator_set),
+            // From the snapshot, never recomputed: the id must outlive any
+            // change to the validator set.
+            chain_id: snapshot.chain_id,
             protocol: ProtocolSchedule::default(),
             validator_set,
             accounts,
@@ -615,6 +629,41 @@ impl StateMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_validators_on_two_networks_get_different_chain_ids() {
+        let keys = ValidatorSetKeys::dev_derived();
+        let a = StateMachine::new_for_network("net-a", keys.clone());
+        let b = StateMachine::new_for_network("net-b", keys);
+        assert_ne!(a.chain_id(), b.chain_id());
+    }
+
+    #[test]
+    fn the_chain_id_comes_from_the_snapshot_not_the_validator_set() {
+        let keys = ValidatorSetKeys::dev_derived();
+        let original = StateMachine::new_for_network("net-a", keys.clone());
+        let restored = StateMachine::from_snapshot(keys, original.export_snapshot());
+        assert_eq!(restored.chain_id(), original.chain_id());
+
+        // A different validator set restored from the same snapshot must keep
+        // the id, which is what lets membership change without forking identity.
+        let base = ValidatorSetKeys::dev_derived();
+        let mut bytes = base.dsa(0).0;
+        bytes[0] ^= 1;
+        let other = ValidatorSetKeys::new(
+            std::array::from_fn(|i| {
+                if i == 0 {
+                    qubit_crypto::DsaPublicKey(bytes)
+                } else {
+                    base.dsa(i as u8).clone()
+                }
+            }),
+            std::array::from_fn(|i| base.kem(i as u8).clone()),
+        );
+        let moved = StateMachine::from_snapshot(other, original.export_snapshot());
+        assert_eq!(moved.chain_id(), original.chain_id());
+    }
+
     use crate::consensus_signing::vote_signing_bytes;
     use crate::consensus_vote::{SignedVote, Vote, VoteType};
     use crate::evidence::EquivocationEvidence;
