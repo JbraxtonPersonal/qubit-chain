@@ -279,3 +279,14 @@ set fails at startup with a clear error. An end-to-end test (`validator_count`)
 runs seven node processes: they finalize, agree on a state root, keep going with
 two stopped, and stop with three stopped.
 
+## Monetary parameters (decided, not yet implemented)
+
+- Amounts have 18 decimals on 128-bit integers.
+- Issuance per epoch (1,000 blocks) follows the bonded ratio of voting stake:
+  3% a year at or above the target, 5% with nothing bonded, linear between.
+  The target is 40% of voting-eligible supply at launch and rises 5 points a
+  year to 60%, a ramp fixed at genesis.
+- Non-voting (vesting) stake earns the same rate as voting stake, carries no
+  voting weight, and is left out of the bonded ratio.
+- Base fee is burned; the tip goes to the including validator. No hard cap.
+

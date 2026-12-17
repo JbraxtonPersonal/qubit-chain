@@ -36,15 +36,16 @@ The four percentages are decided. The 1 billion total, the vesting lengths and t
 
 ## Minting and burning
 
-**Dynamic minting.** Each epoch the protocol compares the voting stake that is bonded with a target. Below the target, the yearly issuance rate moves up toward 5%. Above it, the rate moves down toward 3%. The rate moves in small fixed steps, so yield changes smoothly. The floor, the ceiling and the target are protocol constants that the upgrade path can change. All of the minted coins go to stakers.
+**Dynamic minting.** Each epoch the protocol compares the voting stake that is bonded with a target. Below the target, the yearly issuance rate moves up toward 5%. Above it, the rate moves down toward 3%. The rate moves smoothly and is recalculated once per epoch (1,000 blocks). The floor, the ceiling and the target are protocol constants that the upgrade path can change. All of the minted coins go to stakers.
 
 | Setting | Proposed value |
 | --- | --- |
 | Issuance floor and ceiling | 3% and 5% of supply per year |
-| Target bonded ratio | 40% of voting-eligible supply at launch, rising toward 60% as the chain matures |
-| Rate adjustment | A small fixed step each epoch |
+| Target bonded ratio (decided) | 40% of voting-eligible supply at launch, rising to 60% on a fixed ramp of 5 points a year written into genesis, not changed by governance early on |
+| Rate formula (decided) | 3% at or above the target, 5% with nothing bonded, a straight line between, recalculated each epoch |
+| Smallest unit (decided) | 18 decimals, so 1 QBT is 10^18 base units. Amounts are 128-bit, which holds about 3.4 x 10^38, far above 1 billion QBT at 18 decimals even with uncapped minting. It matches ERC-20 tooling, so a wrapped QBT needs no conversion |
 
-**Bonded ratio.** The share of voting-eligible supply that is bonded as voting stake. Only voting stake counts toward the target. Non-voting stake (vesting founder coins) earns rewards but does not move the rate, because it adds no security.
+**Bonded ratio.** The share of voting-eligible supply that is bonded as voting stake. Only voting stake counts toward the target. Non-voting stake (vesting founder coins) earns rewards at the same rate as everyone else (decided) but does not count toward the target and so cannot pull the rate down for other stakers, because it adds no security. At 3% to 5%, the founder's 100M earns 3M to 5M QBT a year, roughly 0.3% to 0.5% of supply. If few others stake at launch, that is a large share of each year's mint, and it is disclosed here on purpose: it is the founder's pay while the coins vest.
 
 **Yield.** A staker's yield is the minted amount divided by the amount staked. On 1B supply, 5% issuance is 50M QBT a year. If 300M QBT were staked, that is about 16.7% a year. If 500M were staked, it is 10%.
 
@@ -106,13 +107,13 @@ Adding QBG, USDQ or the private coin later takes a network upgrade that outside 
 
 ## Open questions
 
-- [ ] Whether non-voting stake earns the full reward rate. At launch, if few others stake, the founder's 100M would take a large share of each year's mint. A reduced rate for non-voting stake would fix that.
-- [ ] Target bonded ratio and the size of the rate step
+- [x] Non-voting stake earns the full reward rate but does not count toward the bonded-ratio target (decided 17 Dec 2026)
+- [x] Target bonded ratio and rate formula (decided 17 Dec 2026)
 - [ ] Liquidity release schedule and the delegation rule
 - [ ] How testnet participation is measured and rewarded
 - [ ] Securities counsel review of the founder, treasury and strategic holdings
 - [ ] Treasury release schedule, yearly spending cap and multisig signers
-- [ ] Smallest unit. With 9 decimals, 1 billion QBT is 10^18 base units, close to the u64 limit of about 1.8 x 10^19, and supply is uncapped. Use 8 decimals or a wider integer.
+- [x] Smallest unit: 18 decimals on 128-bit amounts (decided 17 Dec 2026)
 - [ ] Ticker check: other projects already use QBT
 - [ ] Where the Foundation is registered, and who sits on its board besides the founder
 - [ ] Whether Labs is a new company or an existing entity
