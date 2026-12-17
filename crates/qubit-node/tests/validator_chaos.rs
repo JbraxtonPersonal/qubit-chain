@@ -184,7 +184,24 @@ fn snapshot_heights_roots(label: &str, node_ids: &[u8]) -> Vec<(u8, u64, [u8; 32
 }
 
 fn assert_all_roots_match(label: &str, node_ids: &[u8]) {
-    let snap = snapshot_heights_roots(label, node_ids);
+    // Nodes finalize at slightly different moments, and a block can change the
+    // state root. Comparing roots while one node is a block behind would report a
+    // divergence that is only timing, so wait (briefly) for equal heights first.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let snap = loop {
+        let snap = snapshot_heights_roots(label, node_ids);
+        let same_height = snap.windows(2).all(|w| w[0].1 == w[1].1);
+        if same_height || Instant::now() >= deadline {
+            break snap;
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
+    let same_height = snap.windows(2).all(|w| w[0].1 == w[1].1);
+    assert!(
+        same_height,
+        "nodes never reached the same height at {label}: {:?}",
+        snap.iter().map(|(id, h, _)| (id, h)).collect::<Vec<_>>()
+    );
     assert!(
         snap.windows(2).all(|w| w[0].2 == w[1].2),
         "state roots diverged at {label}: {:?}",
