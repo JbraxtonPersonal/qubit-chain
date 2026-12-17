@@ -37,9 +37,12 @@ fn signed_vote(vote: Vote) -> SignedVote {
     }
 }
 
-fn commit_cert(block: &Block, present: &[ValidatorId]) -> (u8, Vec<SignedVote>) {
+fn commit_cert(
+    block: &Block,
+    present: &[ValidatorId],
+) -> (qubit_core::ValidatorBitmap, Vec<SignedVote>) {
     let proposal_hash = block.proposal_hash();
-    let mut mask = 0u8;
+    let mut mask = qubit_core::ValidatorBitmap::empty(4);
     let mut cert = Vec::new();
     for &vid in present {
         cert.push(signed_vote(Vote {
@@ -49,7 +52,7 @@ fn commit_cert(block: &Block, present: &[ValidatorId]) -> (u8, Vec<SignedVote>) 
             block_hash: proposal_hash,
             validator: vid,
         }));
-        mask |= 1 << vid;
+        mask.set(vid as usize);
     }
     (mask, cert)
 }
@@ -72,7 +75,7 @@ fn empty_block_with_cert(sm: &StateMachine, prev: &Block, present: &[ValidatorId
         } else {
             Vec::new()
         },
-        commit_participants: 0,
+        commit_participants: Default::default(),
         commit_precommits: Vec::new(),
     };
     block.header.state_root = sm.preview_state_root_after_proposal(&block).unwrap();
@@ -134,7 +137,7 @@ fn inferred_equivocation_matches_engine_ground_truth() {
         transactions: Vec::new(),
         evidence: vec![evidence.clone()],
         last_commit_precommits: Vec::new(),
-        commit_participants: 0,
+        commit_participants: Default::default(),
         commit_precommits: Vec::new(),
     };
     block.header.state_root = sm.preview_state_root_after_proposal(&block).unwrap();

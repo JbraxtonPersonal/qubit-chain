@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use qubit_crypto::hash256;
 
 use crate::account::{Account, Address, Amount};
+use crate::bitmap::ValidatorBitmap;
 use crate::block::Block;
 use crate::codec::Encode;
 use crate::consensus_signing::verify_signed_vote;
@@ -139,7 +140,7 @@ impl StateMachine {
     pub fn preview_state_root_after_proposal(&self, block: &Block) -> Result<[u8; 32], CoreError> {
         let mut sim = self.clone();
         let mut preview = block.clone();
-        preview.commit_participants = 0;
+        preview.commit_participants = ValidatorBitmap::default();
         preview.commit_precommits = Vec::new();
         sim.apply_block_contents(&preview, false)?;
         Ok(sim.state_root())
@@ -221,7 +222,7 @@ impl StateMachine {
         // Height 1's parent is genesis, which has no commit, so there is nothing
         // to fold in yet.
         if block.header.height >= 2 {
-            self.apply_downtime_for_block(last_commit_mask)?;
+            self.apply_downtime_for_block(&last_commit_mask)?;
         }
         Ok(())
     }
@@ -239,7 +240,7 @@ impl StateMachine {
     /// the previous block itself legitimately signed before that happened, and
     /// the previous block's own certificate already passed the active-validator
     /// check when it was applied.
-    fn verify_last_commit(&self, block: &Block) -> Result<u8, CoreError> {
+    fn verify_last_commit(&self, block: &Block) -> Result<ValidatorBitmap, CoreError> {
         let height = block.header.height;
         if height <= 1 {
             if !block.last_commit_precommits.is_empty() {
@@ -247,10 +248,10 @@ impl StateMachine {
                     "block above genesis-only parent carries a last commit".into(),
                 ));
             }
-            return Ok(0);
+            return Ok(ValidatorBitmap::empty(VALIDATOR_COUNT));
         }
         let mut seen = [false; VALIDATOR_COUNT];
-        let mut mask = 0u8;
+        let mut mask = ValidatorBitmap::empty(VALIDATOR_COUNT);
         let mut round: Option<u32> = None;
         for signed in &block.last_commit_precommits {
             let vote = &signed.vote;
@@ -285,13 +286,13 @@ impl StateMachine {
                 ));
             }
             seen[vote.validator as usize] = true;
-            mask |= 1 << vote.validator;
+            mask.set(vote.validator as usize);
         }
         // Weighted by bonded stake. Signers are not filtered by activity here: a
         // validator that signed the previous block may have been slashed by
         // applying it, and its signature still counts for that block.
         let signed_power = (0..VALIDATOR_COUNT as ValidatorId)
-            .filter(|id| mask & (1 << id) != 0)
+            .filter(|id| mask.contains(*id as usize))
             .map(|id| self.validator_bonds[id as usize])
             .fold(0, Amount::saturating_add);
         if signed_power < self.quorum_power() {
@@ -324,7 +325,7 @@ impl StateMachine {
 
         let proposal_hash = block.proposal_hash();
         let mut seen = [false; VALIDATOR_COUNT];
-        let mut derived_mask = 0u8;
+        let mut derived_mask = ValidatorBitmap::empty(VALIDATOR_COUNT);
         // A quorum only means something within one round: precommits cast in
         // different rounds were never a single decision, so they cannot be
         // pooled into one certificate.
@@ -375,7 +376,7 @@ impl StateMachine {
                 ));
             }
             seen[vote.validator as usize] = true;
-            derived_mask |= 1 << vote.validator;
+            derived_mask.set(vote.validator as usize);
         }
 
         if block.commit_participants != derived_mask {
@@ -384,7 +385,7 @@ impl StateMachine {
             ));
         }
 
-        if self.mask_voting_power(derived_mask) < self.quorum_power() {
+        if self.mask_voting_power(&derived_mask) < self.quorum_power() {
             return Err(CoreError::InvalidCommitCertificate(
                 "certificate below supermajority".into(),
             ));
@@ -406,7 +407,10 @@ impl StateMachine {
         Ok(())
     }
 
-    fn apply_downtime_for_block(&mut self, commit_participants: u8) -> Result<(), CoreError> {
+    fn apply_downtime_for_block(
+        &mut self,
+        commit_participants: &ValidatorBitmap,
+    ) -> Result<(), CoreError> {
         let threshold = DEV_DOWNTIME_WINDOW_BLOCKS;
 
         // Phase 1 — SLASH DECISION from participation history of *prior* finalized
@@ -435,7 +439,7 @@ impl StateMachine {
                 self.consecutive_absent_blocks[vid] = 0;
                 continue;
             }
-            let participated = (commit_participants & (1 << vid)) != 0;
+            let participated = commit_participants.contains(vid);
             if participated {
                 self.consecutive_absent_blocks[vid] = 0;
             } else {
@@ -573,9 +577,9 @@ impl StateMachine {
 
     /// Combined weight of the validators in `mask`, counting only those that
     /// are active in this state.
-    pub fn mask_voting_power(&self, mask: u8) -> Amount {
+    pub fn mask_voting_power(&self, mask: &ValidatorBitmap) -> Amount {
         (0..VALIDATOR_COUNT as ValidatorId)
-            .filter(|id| mask & (1 << id) != 0)
+            .filter(|id| mask.contains(*id as usize))
             .map(|id| self.voting_power(id))
             .fold(0, Amount::saturating_add)
     }
@@ -679,6 +683,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_a_participation_bitmap_with_extra_bits_or_wrong_length() {
+        let (mut sm, genesis) = dev_genesis();
+        sm.apply_block(&genesis).unwrap();
+        let honest = block_with_cert(&sm, &genesis, &[1, 2, 3]);
+
+        // A stray bit past the last validator: same meaning, different bytes.
+        let mut stray = honest.clone();
+        stray.commit_participants = ValidatorBitmap::from(0b1111_1110);
+        assert!(matches!(
+            sm.clone().apply_block(&stray).unwrap_err(),
+            CoreError::InvalidCommitCertificate(_)
+        ));
+
+        // The right validators in a longer buffer.
+        let mut long = ValidatorBitmap::empty(12);
+        for id in honest.commit_participants.ids() {
+            long.set(id);
+        }
+        let mut padded = honest.clone();
+        padded.commit_participants = long;
+        assert!(matches!(
+            sm.clone().apply_block(&padded).unwrap_err(),
+            CoreError::InvalidCommitCertificate(_)
+        ));
+
+        // The untouched block is still fine.
+        assert!(sm.apply_block(&honest).is_ok());
+    }
+
+    #[test]
     fn a_quorum_is_strictly_more_than_two_thirds_of_the_power() {
         let mut sm = StateMachine::new(ValidatorSetKeys::dev_derived());
         let bond = DEV_TESTNET_BOND_AMOUNT;
@@ -688,8 +722,8 @@ mod tests {
         // Four equal validators: three are enough, two are not.
         assert_eq!(sm.total_voting_power(), 4 * bond);
         assert!(2 * bond < sm.quorum_power() && sm.quorum_power() <= 3 * bond);
-        assert!(sm.mask_voting_power(0b0111) >= sm.quorum_power());
-        assert!(sm.mask_voting_power(0b0011) < sm.quorum_power());
+        assert!(sm.mask_voting_power(&ValidatorBitmap::from(0b0111)) >= sm.quorum_power());
+        assert!(sm.mask_voting_power(&ValidatorBitmap::from(0b0011)) < sm.quorum_power());
     }
 
     #[test]
@@ -702,9 +736,9 @@ mod tests {
             sm.set_validator_bonded_stake(id, bond).unwrap();
         }
         // Three light validators are three of four heads but a minority of power.
-        assert!(sm.mask_voting_power(0b1110) < sm.quorum_power());
+        assert!(sm.mask_voting_power(&ValidatorBitmap::from(0b1110)) < sm.quorum_power());
         // The heavy validator plus one light one clears two thirds.
-        assert!(sm.mask_voting_power(0b0011) >= sm.quorum_power());
+        assert!(sm.mask_voting_power(&ValidatorBitmap::from(0b0011)) >= sm.quorum_power());
     }
 
     #[test]
@@ -878,9 +912,9 @@ mod tests {
     }
 
     /// Build a valid commit certificate for `block` from the given precommitters.
-    fn commit_cert(block: &Block, present: &[ValidatorId]) -> (u8, Vec<SignedVote>) {
+    fn commit_cert(block: &Block, present: &[ValidatorId]) -> (ValidatorBitmap, Vec<SignedVote>) {
         let proposal_hash = block.proposal_hash();
-        let mut mask = 0u8;
+        let mut mask = ValidatorBitmap::empty(VALIDATOR_COUNT);
         let mut certificate = Vec::new();
         for &vid in present {
             let vote = Vote {
@@ -891,7 +925,7 @@ mod tests {
                 validator: vid,
             };
             certificate.push(signed_vote(vote));
-            mask |= 1 << vid;
+            mask.set(vid as usize);
         }
         (mask, certificate)
     }
@@ -916,7 +950,7 @@ mod tests {
             } else {
                 Vec::new()
             },
-            commit_participants: 0,
+            commit_participants: ValidatorBitmap::default(),
             commit_precommits: Vec::new(),
         };
         block.header.state_root = sm.preview_state_root_after_proposal(&block).unwrap();
@@ -1143,7 +1177,7 @@ mod tests {
             transactions: Vec::new(),
             evidence: vec![evidence.clone()],
             last_commit_precommits: Vec::new(),
-            commit_participants: 0,
+            commit_participants: ValidatorBitmap::default(),
             commit_precommits: Vec::new(),
         };
         // Certificate uses validators 0,1,3 (the ceil(2/3*4)=3 floor). Validator
@@ -1206,7 +1240,7 @@ mod tests {
         // Honest certificate from 1,2,3; then the proposer flips validator 0's
         // bit ON without providing a matching precommit.
         let mut block = block_with_cert(&sm, &genesis, &[1, 2, 3]);
-        block.commit_participants |= 1 << 0;
+        block.commit_participants.set(0);
 
         let err = sm.apply_block(&block).unwrap_err();
         assert!(
@@ -1223,7 +1257,7 @@ mod tests {
         // Certificate proves 0,1,2,3 precommitted, but the proposer clears
         // validator 0's participation bit to frame it for downtime.
         let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
-        block.commit_participants &= !(1 << 0);
+        block.commit_participants.clear(0);
 
         let err = sm.apply_block(&block).unwrap_err();
         assert!(

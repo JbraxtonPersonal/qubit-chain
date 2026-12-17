@@ -33,13 +33,13 @@ fn typical_finalized_block(height: u64, prev: [u8; 32], n_precommits: usize) -> 
             transactions: Vec::new(),
             evidence: Vec::new(),
             last_commit_precommits: Vec::new(),
-            commit_participants: 0,
+            commit_participants: Default::default(),
             commit_precommits: Vec::new(),
         };
         b.proposal_hash()
     };
     let mut commit_precommits = Vec::with_capacity(n_precommits);
-    let mut mask = 0u8;
+    let mut mask = qubit_core::ValidatorBitmap::empty(4);
     for v in 0..n_precommits {
         let vote = Vote {
             vote_type: VoteType::Precommit,
@@ -52,7 +52,7 @@ fn typical_finalized_block(height: u64, prev: [u8; 32], n_precommits: usize) -> 
             vote,
             signature: [0xAB; DSA_SIG_LEN],
         });
-        mask |= 1u8 << v;
+        mask.set(v as usize);
     }
     Block {
         header,

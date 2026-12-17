@@ -1,6 +1,7 @@
 use qubit_crypto::DsaKeypair;
 
 use crate::account::{Account, Address, Amount};
+use crate::bitmap::ValidatorBitmap;
 use crate::block::{Block, BlockHeader};
 use crate::state::StateMachine;
 use crate::validator::{ValidatorId, DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
@@ -69,7 +70,7 @@ pub fn genesis_with_accounts(
         transactions: Vec::new(),
         evidence: Vec::new(),
         last_commit_precommits: Vec::new(),
-        commit_participants: 0,
+        commit_participants: ValidatorBitmap::default(),
         commit_precommits: Vec::new(),
     };
 

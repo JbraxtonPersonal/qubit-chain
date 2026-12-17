@@ -200,3 +200,7 @@ Balances, transfer values and bonds are 128-bit unsigned integers (`Amount`) in 
 ## Voting power and quorum
 
 A validator's voting power is its bonded stake while it is active, and zero otherwise. A quorum is any set of votes whose power is strictly more than two thirds of the total power in the agreed state. The threshold is computed from that state alone. It does not depend on which validators a node currently thinks are reachable, so every node arrives at the same number. Commit certificates, the previous block's commit, and the engine's prevote and precommit decisions all use this rule. Head counts remain only in status displays. With four equally bonded validators it works out to three, exactly as before. The validator list itself is still fixed at four, and the commit bitmask is still one byte; moving both into state is the next step toward the open set.
+
+## Participation bitmap
+
+The record of which validators precommitted a block is a bitmap with one bit per validator, `ceil(n / 8)` bytes for `n` validators, encoded with a 4-byte length in front. It replaces the single byte that could only describe eight validators. There is exactly one valid encoding for a given set: the right length and no bits beyond the last validator. A block whose bitmap differs from the one derived from its signed certificate is rejected, so a proposer cannot change a block's bytes without changing what it says. The validator count is still the fixed four, so the bitmap is one byte for now.

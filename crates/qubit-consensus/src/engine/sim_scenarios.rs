@@ -169,7 +169,13 @@ fn with_certificate(sim: &Sim, block: &Block, votes: &[(usize, u32)]) -> Block {
         .iter()
         .map(|&(v, round)| sim.forge_vote(v, VoteType::Precommit, block.header.height, round, hash))
         .collect();
-    out.commit_participants = votes.iter().fold(0u8, |m, &(v, _)| m | (1 << v));
+    out.commit_participants =
+        votes
+            .iter()
+            .fold(qubit_core::ValidatorBitmap::empty(4), |mut m, &(v, _)| {
+                m.set(v as usize);
+                m
+            });
     out
 }
 

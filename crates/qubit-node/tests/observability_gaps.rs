@@ -61,12 +61,12 @@ fn honest_height1_block(state: &StateMachine, genesis: &Block) -> Block {
         transactions: Vec::new(),
         evidence: Vec::new(),
         last_commit_precommits: Vec::new(),
-        commit_participants: 0,
+        commit_participants: Default::default(),
         commit_precommits: Vec::new(),
     };
     block.header.state_root = state.preview_state_root_after_proposal(&block).unwrap();
     let proposal_hash = block.proposal_hash();
-    let mut mask = 0u8;
+    let mut mask = qubit_core::ValidatorBitmap::empty(4);
     let mut cert = Vec::new();
     for vid in 0u8..VALIDATOR_COUNT as u8 {
         let precommit = Vote {
@@ -85,7 +85,7 @@ fn honest_height1_block(state: &StateMachine, genesis: &Block) -> Block {
             vote: precommit,
             signature,
         });
-        mask |= 1 << vid;
+        mask.set(vid as usize);
     }
     block.commit_participants = mask;
     block.commit_precommits = cert;
@@ -172,7 +172,7 @@ fn sync_commit_participants_forgery_logs_specific_reason() {
     let mut block = honest_height1_block(&state, &genesis);
     // Forge participation bitmask: mark validator 0 absent while its precommit
     // remains in the certificate (the original commit_participants vulnerability).
-    block.commit_participants &= !(1 << 0);
+    block.commit_participants.clear(0);
 
     let mut node = ConsensusEngine::with_dev_genesis(3, state, &genesis);
     let logs = capture_logs(|| {

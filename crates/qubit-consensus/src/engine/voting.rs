@@ -213,13 +213,13 @@ impl ConsensusEngine {
     pub(crate) fn build_commit_certificate(
         &self,
         proposal_hash: [u8; 32],
-    ) -> (u8, Vec<SignedVote>) {
-        let mut mask = 0u8;
+    ) -> (qubit_core::ValidatorBitmap, Vec<SignedVote>) {
+        let mut mask = qubit_core::ValidatorBitmap::empty(VALIDATOR_COUNT);
         let mut certificate = Vec::new();
         for vid in 0..VALIDATOR_COUNT as u8 {
             if let Some(signed) = self.signed_precommits.get(&vid) {
                 if signed.vote.block_hash == proposal_hash && self.is_participating(vid) {
-                    mask |= 1 << vid;
+                    mask.set(vid as usize);
                     certificate.push(signed.clone());
                 }
             }

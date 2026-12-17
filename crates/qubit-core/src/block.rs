@@ -1,5 +1,6 @@
 use qubit_crypto::hash256;
 
+use crate::bitmap::ValidatorBitmap;
 use crate::codec::{Decode, Encode};
 use crate::consensus_vote::SignedVote;
 use crate::evidence::EquivocationEvidence;
@@ -81,7 +82,7 @@ pub struct Block {
     /// Bit `i` set when validator `i` precommitted for this block at finalize.
     /// Filled at finalize time; not part of the proposal vote hash. MUST be
     /// backed by `commit_precommits` — verified during block processing.
-    pub commit_participants: u8,
+    pub commit_participants: ValidatorBitmap,
     /// Signed precommit certificate justifying `commit_participants`. Each vote
     /// is a Precommit for this block's `proposal_hash`. This makes participation
     /// independently verifiable by any node (including catch-up nodes) rather
@@ -188,7 +189,7 @@ impl Decode for Block {
         off += n;
         let (last_commit_precommits, n) = decode_vote_list(&buf[off..])?;
         off += n;
-        let (commit_participants, n) = u8::decode(&buf[off..])?;
+        let (commit_participants, n) = ValidatorBitmap::decode(&buf[off..])?;
         off += n;
         let (commit_precommits, n) = decode_vote_list(&buf[off..])?;
         off += n;
@@ -226,7 +227,7 @@ impl GenesisConfig {
             transactions: Vec::new(),
             evidence: Vec::new(),
             last_commit_precommits: Vec::new(),
-            commit_participants: 0,
+            commit_participants: ValidatorBitmap::default(),
             commit_precommits: Vec::new(),
         }
     }
@@ -256,9 +257,9 @@ mod tests {
             timestamp: 1,
         }
         .genesis_block();
-        block.commit_participants = 0x01;
+        block.commit_participants = 0x01.into();
         let h0 = block.hash();
-        block.commit_participants = 0x0E;
+        block.commit_participants = 0x0E.into();
         // Two nodes that finalize the same block from different valid quorums
         // must still agree on which block it is.
         assert_eq!(block.hash(), h0);

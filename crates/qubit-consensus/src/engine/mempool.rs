@@ -92,7 +92,7 @@ impl ConsensusEngine {
             transactions: txs,
             evidence,
             last_commit_precommits: self.last_commit.clone(),
-            commit_participants: 0,
+            commit_participants: qubit_core::ValidatorBitmap::default(),
             commit_precommits: Vec::new(),
         };
 

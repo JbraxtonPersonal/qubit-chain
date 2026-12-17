@@ -1121,7 +1121,7 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
     // Attach a valid commit certificate (all four validators precommit for
     // this proposal). `equiv` is still active at cert-verification time.
     let proposal_hash = block.proposal_hash();
-    let mut mask = 0u8;
+    let mut mask = qubit_core::ValidatorBitmap::empty(4);
     let mut cert = Vec::new();
     for vid in 0u8..VALIDATOR_COUNT as u8 {
         let precommit = Vote {
@@ -1140,7 +1140,7 @@ fn equivocation_queues_evidence_and_slashes_only_in_block() {
             vote: precommit,
             signature: sig,
         });
-        mask |= 1 << vid;
+        mask.set(vid as usize);
     }
     block.commit_participants = mask;
     block.commit_precommits = cert;
@@ -1167,12 +1167,12 @@ fn honest_finalized_block(state: &StateMachine, genesis: &Block) -> Block {
         transactions: Vec::new(),
         evidence: Vec::new(),
         last_commit_precommits: Vec::new(),
-        commit_participants: 0,
+        commit_participants: Default::default(),
         commit_precommits: Vec::new(),
     };
     block.header.state_root = state.preview_state_root_after_proposal(&block).unwrap();
     let proposal_hash = block.proposal_hash();
-    let mut mask = 0u8;
+    let mut mask = qubit_core::ValidatorBitmap::empty(4);
     let mut cert = Vec::new();
     for vid in 0u8..VALIDATOR_COUNT as u8 {
         let precommit = Vote {
@@ -1191,7 +1191,7 @@ fn honest_finalized_block(state: &StateMachine, genesis: &Block) -> Block {
             vote: precommit,
             signature: sig,
         });
-        mask |= 1 << vid;
+        mask.set(vid as usize);
     }
     block.commit_participants = mask;
     block.commit_precommits = cert;
@@ -1217,7 +1217,7 @@ fn follower_rejects_byzantine_forged_commit_participants() {
     // Byzantine proposer clears validator 0's participation bit (framing it
     // for downtime) while the certificate still proves 0 precommitted.
     let mut forged = honest.clone();
-    forged.commit_participants &= !(1 << 0);
+    forged.commit_participants.clear(0);
 
     let mut follower = ConsensusEngine::with_dev_genesis(3, state.clone(), &genesis);
     follower.start_height(1);
