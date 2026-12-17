@@ -646,7 +646,6 @@ mod tests {
         // Far beyond 64 bits, and at the very top of the range.
         let big: Amount = 1_000_000_000 * 10u128.pow(18);
         assert_eq!(basis_points_of(big, 500), big / 20);
-        assert!(basis_points_of(Amount::MAX, 10_000) <= Amount::MAX);
         assert_eq!(basis_points_of(Amount::MAX, 10_000), Amount::MAX);
     }
 
