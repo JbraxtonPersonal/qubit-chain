@@ -36,6 +36,12 @@ impl NodeId {
     pub fn as_bytes(&self) -> &[u8; NODE_ID_LEN] {
         &self.0
     }
+
+    /// Rebuild an id from its raw bytes, e.g. off the wire. Any 32 bytes are a
+    /// well-formed id; whether a key exists behind it is proven by the handshake.
+    pub fn from_bytes(bytes: [u8; NODE_ID_LEN]) -> Self {
+        NodeId(bytes)
+    }
 }
 
 impl fmt::Display for NodeId {

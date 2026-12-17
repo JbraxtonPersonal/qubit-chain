@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
-use qubit_network::{GossipNode, NetworkMessage};
+use qubit_core::VALIDATOR_COUNT;
+use qubit_network::{GossipNode, NetworkMessage, NodeId};
 use qubit_storage::ChainStore;
 
 use crate::observe::registry::HealthRegistry;
@@ -36,7 +37,10 @@ pub struct NodeRuntime {
     registry: Arc<HealthRegistry>,
     outbound: Receiver<OutboundMsg>,
     tick_count: std::cell::Cell<u32>,
-    peer_connect_failures: std::cell::RefCell<[u8; 4]>,
+    peer_connect_failures: std::cell::RefCell<[u8; VALIDATOR_COUNT]>,
+    /// Network identity of each validator, by validator id. Gossip knows peers
+    /// by node id; consensus knows them by validator id; this is the bridge.
+    validator_nodes: [NodeId; VALIDATOR_COUNT],
 }
 
 impl NodeRuntime {
@@ -47,6 +51,7 @@ impl NodeRuntime {
         store: Arc<ChainStore>,
         registry: Arc<HealthRegistry>,
         outbound: Receiver<OutboundMsg>,
+        validator_nodes: [NodeId; VALIDATOR_COUNT],
     ) -> Self {
         Self {
             gossip,
@@ -56,7 +61,8 @@ impl NodeRuntime {
             registry,
             outbound,
             tick_count: std::cell::Cell::new(0),
-            peer_connect_failures: std::cell::RefCell::new([0; 4]),
+            peer_connect_failures: std::cell::RefCell::new([0; VALIDATOR_COUNT]),
+            validator_nodes,
         }
     }
 
@@ -269,9 +275,13 @@ impl NodeRuntime {
     /// Validators must not depend on peer-RPC reachability for consensus liveness.
     fn probe_absent_peers(&self, events: &mut Vec<ConsensusEvent>) {
         let our_id = self.consensus.lock().unwrap().validator_id();
-        let connected: HashSet<u8> = self.gossip.connected_peer_ids().into_iter().collect();
+        let connected_nodes: HashSet<NodeId> =
+            self.gossip.connected_peer_ids().into_iter().collect();
+        let connected: HashSet<u8> = (0..VALIDATOR_COUNT as u8)
+            .filter(|&v| connected_nodes.contains(&self.validator_nodes[v as usize]))
+            .collect();
         let mut failures = self.peer_connect_failures.borrow_mut();
-        for vid in (0..4u8).filter(|&id| id != our_id) {
+        for vid in (0..VALIDATOR_COUNT as u8).filter(|&id| id != our_id) {
             if connected.contains(&vid) {
                 failures[vid as usize] = 0;
                 events.extend(self.consensus.lock().unwrap().mark_validator_present(vid));

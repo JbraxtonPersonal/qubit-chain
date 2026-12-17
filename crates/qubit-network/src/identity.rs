@@ -1,33 +1,40 @@
-//! Validator identity for encrypted gossip, plus the network-level peer identity.
+//! Peer identity for gossip, built on the node-key identities in
+//! [`crate::node_identity`].
+//!
+//! A peer is identified by the hash of its own signing key, not by a validator
+//! index, so any node can join the network. Whether a given peer is a
+//! *validator* is decided by the consensus layer (see `qubit-node`), not here.
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::str::FromStr;
 
-use qubit_core::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
-use qubit_crypto::{DsaKeypair, KemKeypair};
+use qubit_core::validator_keys::dev_validator_keypair;
+
+use crate::node_identity::{NodeAddr, NodeId, NodeIdentity};
 
 /// Opaque network identity of a peer.
 ///
-/// Today a peer's identity is exactly its validator id (its handshake keys are
-/// derived from it), so `PeerId` wraps a `u8`. It is deliberately opaque so that
-/// a future per-node network keypair (decoupling network membership from the
-/// validator set) can replace the inner representation without touching the
-/// discovery/peer-book code that only moves `PeerId`s around.
+/// A thin wrapper over [`NodeId`] so the discovery and peer-book code keeps
+/// moving one stable type around even if the id scheme changes again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PeerId(u8);
+pub struct PeerId(NodeId);
 
 impl PeerId {
-    pub fn from_validator(id: u8) -> Self {
+    pub fn from_node(id: NodeId) -> Self {
         PeerId(id)
     }
 
-    /// The validator id backing this peer identity.
-    ///
-    /// Valid only while network identity == validator identity (Phase 1). When
-    /// non-validator peers exist this becomes `Option<u8>`.
-    pub fn validator_id(&self) -> u8 {
+    pub fn node_id(&self) -> NodeId {
         self.0
+    }
+
+    /// Peer id of a validator running on the deterministic `--dev-keys`.
+    ///
+    /// DEV/TEST ONLY: dev keys are public, so anyone can compute this id and
+    /// impersonate the peer. Production code derives ids from the real
+    /// validator set instead.
+    pub fn from_validator(id: u8) -> Self {
+        PeerId(dev_node_identity(id).node_id())
     }
 }
 
@@ -37,38 +44,44 @@ impl fmt::Display for PeerId {
     }
 }
 
-/// Local validator identity: ML-DSA for handshake auth, ML-KEM for transport.
+/// Deterministic node identity for a dev validator (`--dev-keys`).
+///
+/// A validator's node key IS its validator signing key, so a validator's
+/// network identity needs no separate key file.
+fn dev_node_identity(validator_id: u8) -> NodeIdentity {
+    NodeIdentity::from_seed(dev_validator_keypair(validator_id).seed())
+}
+
+/// Local node identity used to authenticate gossip connections.
 #[derive(Clone)]
 pub struct GossipIdentity {
-    pub validator_id: u8,
-    pub kem: KemKeypair,
-    pub dsa: DsaKeypair,
+    node: NodeIdentity,
 }
 
 impl GossipIdentity {
-    pub fn new(validator_id: u8, dsa: DsaKeypair, kem: KemKeypair) -> Self {
-        Self {
-            validator_id,
-            kem,
-            dsa,
-        }
+    pub fn new(node: NodeIdentity) -> Self {
+        Self { node }
     }
 
     /// Dev/test identity with deterministic keys (`--dev-keys`).
     pub fn from_validator(validator_id: u8) -> Self {
-        Self::new(
-            validator_id,
-            dev_validator_keypair(validator_id),
-            dev_validator_kem_keypair(validator_id),
-        )
+        Self::new(dev_node_identity(validator_id))
+    }
+
+    pub fn node(&self) -> &NodeIdentity {
+        &self.node
+    }
+
+    pub fn node_id(&self) -> NodeId {
+        self.node.node_id()
     }
 
     pub fn peer_id(&self) -> PeerId {
-        PeerId::from_validator(self.validator_id)
+        PeerId::from_node(self.node.node_id())
     }
 }
 
-/// A gossip peer: a network address plus the peer id needed to key the handshake.
+/// A gossip peer: a network address plus the node id it must prove it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerInfo {
     pub addr: SocketAddr,
@@ -80,45 +93,39 @@ impl PeerInfo {
         Self { addr, id }
     }
 
-    /// Parse a bootstrap peer in `id@addr` form, e.g. `2@127.0.0.1:9002`.
-    ///
-    /// The id is required because the outbound handshake must know which peer
-    /// key to encapsulate to before it can connect (see `session`).
+    /// Parse a peer in `nodeid@addr` form, where `nodeid` is the 64-character
+    /// hex node id. The id is required because the dialer pins it: a peer that
+    /// cannot prove it holds that key is refused.
     pub fn parse(s: &str) -> Result<Self, String> {
-        let (id_str, addr_str) = s
-            .split_once('@')
-            .ok_or_else(|| format!("bootstrap peer must be id@addr, got `{s}`"))?;
-        let id: u8 = id_str
-            .trim()
-            .parse()
-            .map_err(|_| format!("invalid peer id in `{s}`"))?;
-        let addr = SocketAddr::from_str(addr_str.trim())
-            .map_err(|e| format!("invalid peer address in `{s}`: {e}"))?;
-        Ok(PeerInfo::new(PeerId::from_validator(id), addr))
+        let NodeAddr { id, addr } = NodeAddr::parse(s)?;
+        Ok(PeerInfo::new(PeerId::from_node(id), addr))
     }
 }
 
-/// Map peer gossip addresses to peer ids for the standard 4-validator testnet
-/// (ascending id, excluding `validator_id`).
-///
-/// DEPRECATED shape: this positional mapping backs the legacy `--peers` flag,
-/// where a full, ordered address list implies the validator ids. New callers
-/// should use explicit `id@addr` bootstrap peers (`PeerInfo::parse`) instead.
-pub fn peers_for_testnet(validator_id: u8, peer_addrs: Vec<SocketAddr>) -> Vec<PeerInfo> {
-    // Isolated startup with zero peers is legitimate: a node recovering from its
-    // own durable state must be able to boot and serve that state even when no
-    // peers are reachable yet (crash recovery, cold start of the first node).
-    if peer_addrs.is_empty() {
-        return Vec::new();
+impl From<NodeAddr> for PeerInfo {
+    fn from(n: NodeAddr) -> Self {
+        PeerInfo::new(PeerId::from_node(n.id), n.addr)
     }
-    let ids: Vec<u8> = (0..4u8).filter(|&id| id != validator_id).collect();
-    assert_eq!(
-        ids.len(),
-        peer_addrs.len(),
-        "peer address count must match validator set (or be empty for isolated start)"
-    );
-    ids.into_iter()
-        .zip(peer_addrs)
-        .map(|(id, addr)| PeerInfo::new(PeerId::from_validator(id), addr))
-        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_identities_are_distinct_and_stable() {
+        let a = GossipIdentity::from_validator(0).node_id();
+        let b = GossipIdentity::from_validator(1).node_id();
+        assert_ne!(a, b);
+        assert_eq!(a, GossipIdentity::from_validator(0).node_id());
+        assert_eq!(PeerId::from_validator(0).node_id(), a);
+    }
+
+    #[test]
+    fn peer_info_parses_node_ids_only() {
+        let id = GossipIdentity::from_validator(2).node_id();
+        let parsed = PeerInfo::parse(&format!("{id}@127.0.0.1:9002")).unwrap();
+        assert_eq!(parsed.id.node_id(), id);
+        assert!(PeerInfo::parse("2@127.0.0.1:9002").is_err());
+    }
 }

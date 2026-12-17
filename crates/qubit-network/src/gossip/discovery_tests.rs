@@ -2,7 +2,6 @@
 //! for mis-announced peers, and connection-limit enforcement.
 
 use std::net::{SocketAddr, TcpListener};
-use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,8 +9,6 @@ use std::time::{Duration, Instant};
 use super::GossipNode;
 use crate::identity::{GossipIdentity, PeerId, PeerInfo};
 use crate::peerbook::DEFAULT_MAX_CONNECTIONS;
-
-use qubit_core::ValidatorSetKeys;
 
 /// Gossip integration tests share localhost TCP; run one at a time.
 static GOSSIP_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -22,8 +19,9 @@ fn gossip_test_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn dev_validator_set() -> Arc<ValidatorSetKeys> {
-    Arc::new(ValidatorSetKeys::dev_derived())
+/// Node id of the validator running on dev keys.
+fn dev_id(validator: u8) -> crate::node_identity::NodeId {
+    GossipIdentity::from_validator(validator).node_id()
 }
 
 fn ephemeral_addr() -> SocketAddr {
@@ -88,7 +86,6 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
         addr_c,
         vec![peer(1, addr_b)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
     let node_d = GossipNode::bind(
@@ -96,7 +93,6 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
         addr_d,
         vec![peer(1, addr_b)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
     let node_b = GossipNode::bind(
@@ -104,7 +100,6 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
         addr_b,
         vec![peer(2, addr_c), peer(3, addr_d)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
 
@@ -118,7 +113,6 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
         addr_a,
         vec![peer(1, addr_b)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
 
@@ -126,7 +120,7 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
 
     assert!(
         wait_until("A connects to bootstrap B", Duration::from_secs(15), || {
-            node_a.connected_peer_ids().contains(&1)
+            node_a.connected_peer_ids().contains(&dev_id(1))
         }),
         "A never connected to B"
     );
@@ -141,7 +135,7 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
             Duration::from_secs(20),
             || {
                 let known = node_a.known_peer_ids();
-                known.contains(&2) && known.contains(&3)
+                known.contains(&dev_id(2)) && known.contains(&dev_id(3))
             }
         ),
         "A peer book missing C or D"
@@ -157,7 +151,7 @@ fn transitive_discovery_a_learns_c_and_d_via_b() {
             Duration::from_secs(25),
             || {
                 let ids = node_a.connected_peer_ids();
-                ids.contains(&1) && ids.contains(&2) && ids.contains(&3)
+                ids.contains(&dev_id(1)) && ids.contains(&dev_id(2)) && ids.contains(&dev_id(3))
             }
         ),
         "A did not connect to all validators via discovery"
@@ -192,7 +186,6 @@ fn discovered_peer_bad_handshake_is_rejected() {
         addr_real_c,
         vec![peer(1, addr_b)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
     let node_b = GossipNode::bind(
@@ -200,7 +193,6 @@ fn discovered_peer_bad_handshake_is_rejected() {
         addr_b,
         vec![peer(2, addr_real_c)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
 
@@ -210,7 +202,6 @@ fn discovered_peer_bad_handshake_is_rejected() {
         addr_a,
         vec![peer(1, addr_b)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
 
@@ -233,7 +224,7 @@ fn discovered_peer_bad_handshake_is_rejected() {
     );
 
     assert!(
-        !connected.contains(&3),
+        !connected.contains(&dev_id(3)),
         "handshake to mis-announced id must not succeed"
     );
     // Honest path still works: B eventually shares the correct id=2 entry.
@@ -241,7 +232,7 @@ fn discovered_peer_bad_handshake_is_rejected() {
         wait_until(
             "A connects to real C after honest announce",
             Duration::from_secs(25),
-            || node_a.connected_peer_ids().contains(&2)
+            || node_a.connected_peer_ids().contains(&dev_id(2))
         ),
         "A should still reach real validator 2 via honest peer exchange"
     );
@@ -267,7 +258,6 @@ fn max_connections_limits_outbound_dials() {
         addr_c,
         vec![peer(1, addr_b)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
     let _node_d = GossipNode::bind(
@@ -275,7 +265,6 @@ fn max_connections_limits_outbound_dials() {
         addr_d,
         vec![peer(1, addr_b)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
     let _node_b = GossipNode::bind(
@@ -283,7 +272,6 @@ fn max_connections_limits_outbound_dials() {
         addr_b,
         vec![peer(2, addr_c), peer(3, addr_d)],
         DEFAULT_MAX_CONNECTIONS,
-        dev_validator_set(),
     )
     .unwrap();
 
@@ -293,7 +281,6 @@ fn max_connections_limits_outbound_dials() {
         addr_a,
         vec![peer(1, addr_b), peer(2, addr_c), peer(3, addr_d)],
         max,
-        dev_validator_set(),
     )
     .unwrap();
 

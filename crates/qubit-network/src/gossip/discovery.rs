@@ -14,8 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use qubit_core::validator_set::ValidatorSetKeys;
-
 use crate::identity::{GossipIdentity, PeerId, PeerInfo};
 use crate::peerbook::PeerBook;
 use crate::NetworkMessage;
@@ -37,7 +35,6 @@ const DISCOVERED_DIAL_ATTEMPTS: u32 = 1;
 /// drive discovery against a single node's connection state.
 pub(crate) struct Discovery {
     identity: GossipIdentity,
-    validator_set: Arc<ValidatorSetKeys>,
     peers_store: Arc<Mutex<Vec<PeerConnection>>>,
     book: Arc<Mutex<PeerBook>>,
     app_tx: Sender<NetworkMessage>,
@@ -51,7 +48,6 @@ pub(crate) struct Discovery {
 impl Discovery {
     pub(crate) fn new(
         identity: GossipIdentity,
-        validator_set: Arc<ValidatorSetKeys>,
         peers_store: Arc<Mutex<Vec<PeerConnection>>>,
         book: Arc<Mutex<PeerBook>>,
         app_tx: Sender<NetworkMessage>,
@@ -60,7 +56,6 @@ impl Discovery {
     ) -> Arc<Self> {
         Arc::new(Self {
             identity,
-            validator_set,
             peers_store,
             book,
             app_tx,
@@ -76,8 +71,8 @@ impl Discovery {
             .map(|peers| {
                 peers
                     .iter()
-                    .filter_map(|p| p.peer_validator_id())
-                    .map(PeerId::from_validator)
+                    .filter_map(|p| p.peer_node_id())
+                    .map(PeerId::from_node)
                     .collect()
             })
             .unwrap_or_default()
@@ -106,7 +101,7 @@ impl Discovery {
             Err(_) => return,
         };
         for peer in learned {
-            self.dial(peer, DISCOVERED_DIAL_ATTEMPTS);
+            self.dial(peer, DISCOVERED_DIAL_ATTEMPTS, true);
         }
     }
 
@@ -130,14 +125,19 @@ impl Discovery {
             if self.connected_count() >= self.max_connections {
                 break;
             }
-            self.dial(peer, DISCOVERED_DIAL_ATTEMPTS);
+            self.dial(peer, DISCOVERED_DIAL_ATTEMPTS, true);
         }
     }
 
     /// Spawn a deduplicated, budget-checked encrypted dial to `peer`.
-    pub(crate) fn dial(self: &Arc<Self>, peer: PeerInfo, attempts: u32) {
-        // One session per pair: lower id dials higher (the other side dials us).
-        if self.identity.peer_id() >= peer.id {
+    ///
+    /// `respect_order` applies the "lower id dials higher" rule used for peers
+    /// learned through discovery, where the other side will dial us and a second
+    /// session would be wasted. It is off for operator-configured bootstrap
+    /// peers: a new node only knows its seeds, and the seeds do not know it yet,
+    /// so if the newcomer's id sorted higher nobody would ever dial.
+    pub(crate) fn dial(self: &Arc<Self>, peer: PeerInfo, attempts: u32, respect_order: bool) {
+        if respect_order && self.identity.peer_id() >= peer.id {
             return;
         }
         if self.connected_count() >= self.max_connections {
@@ -178,12 +178,7 @@ impl Discovery {
             }
             match TcpStream::connect(peer.addr) {
                 Ok(stream) => {
-                    match establish_outbound(
-                        stream,
-                        &self.identity,
-                        peer.id.validator_id(),
-                        &self.validator_set,
-                    ) {
+                    match establish_outbound(stream, &self.identity, &peer.id.node_id()) {
                         Ok(conn) => {
                             self.register_connection(conn);
                             return;
@@ -192,8 +187,8 @@ impl Discovery {
                             // Handshake failure (e.g. bad/mismatched keys) is not
                             // retryable and must never fall back to a weaker path.
                             tracing::warn!(
-                                local = self.identity.validator_id,
-                                peer = peer.id.validator_id(),
+                                local = %self.identity.node_id(),
+                                peer = %peer.id,
                                 error = ?e,
                                 "gossip handshake failed (outbound)"
                             );
@@ -216,9 +211,14 @@ impl Discovery {
         let Ok(reader_stream) = conn.stream.try_clone() else {
             return;
         };
-        let peer_id = conn.peer_validator_id();
+        let peer_id = conn.peer_node_id();
         spawn_reader(Arc::clone(self), reader_stream, Arc::clone(&conn.session));
-        push_peer(&self.peers_store, conn, self.max_connections);
+        push_peer(
+            &self.peers_store,
+            conn,
+            self.max_connections,
+            self.identity.node_id(),
+        );
         tracing::info!(peer = ?peer_id, "gossip peer connected");
     }
 }

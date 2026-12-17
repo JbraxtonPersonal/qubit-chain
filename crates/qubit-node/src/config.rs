@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use qubit_consensus::validator::ValidatorSet;
-use qubit_network::{peers_for_testnet, PeerInfo, DEFAULT_MAX_CONNECTIONS};
+use qubit_core::{ValidatorSetKeys, VALIDATOR_COUNT};
+use qubit_network::{NodeId, PeerId, PeerInfo, DEFAULT_MAX_CONNECTIONS};
 
 use crate::keys::{default_key_file, default_validator_set_file, KeyMode};
 
@@ -19,14 +20,51 @@ use crate::keys::{default_key_file, default_validator_set_file, KeyMode};
 /// not collide.
 pub const DEFAULT_DATA_DIR: &str = "qubit-data";
 
+/// A seed peer as written on the command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BootstrapSeed {
+    /// `<64-hex node id>@addr`: any node, validator or not.
+    Node(PeerInfo),
+    /// `<validator index>@addr`: shorthand for a validator in the loaded
+    /// validator set. The index is looked up there, never in built-in dev keys.
+    Validator { index: u8, addr: SocketAddr },
+}
+
+impl BootstrapSeed {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let (id, addr) = s
+            .split_once('@')
+            .ok_or_else(|| format!("bootstrap peer must be id@addr, got `{s}`"))?;
+        let id = id.trim();
+        // A validator index is a short run of digits; a node id is 64 hex digits,
+        // so the two forms cannot be confused.
+        if !id.is_empty() && id.len() <= 3 && id.bytes().all(|b| b.is_ascii_digit()) {
+            let index: u8 = id
+                .parse()
+                .map_err(|_| format!("invalid validator index in `{s}`"))?;
+            let addr = SocketAddr::from_str(addr.trim())
+                .map_err(|e| format!("invalid peer address in `{s}`: {e}"))?;
+            return Ok(BootstrapSeed::Validator { index, addr });
+        }
+        PeerInfo::parse(s).map(BootstrapSeed::Node)
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        match self {
+            BootstrapSeed::Node(p) => p.addr,
+            BootstrapSeed::Validator { addr, .. } => *addr,
+        }
+    }
+}
+
 pub struct NodeConfig {
     pub validator_id: u8,
     pub listen: SocketAddr,
     pub rpc: SocketAddr,
     /// Seed peers to connect to first; the rest of the network is discovered
-    /// from them via peer exchange. Carries `id` because the outbound handshake
-    /// keys off the peer's id (see `qubit-network::session`).
-    pub bootstrap: Vec<PeerInfo>,
+    /// from them via peer exchange. Resolved to node ids once the validator set
+    /// is loaded (see `crate::network_ids`).
+    pub bootstrap: Vec<BootstrapSeed>,
     /// Upper bound on simultaneous peer connections.
     pub max_peers: usize,
     pub data_dir: PathBuf,
@@ -179,17 +217,38 @@ fn resolve_bootstrap(
     validator_id: u8,
     bootstrap_raw: &[String],
     legacy_peers: Vec<SocketAddr>,
-) -> Result<Vec<PeerInfo>, String> {
+) -> Result<Vec<BootstrapSeed>, String> {
     if !bootstrap_raw.is_empty() {
         if !legacy_peers.is_empty() {
             tracing::warn!("--peers ignored because --bootstrap-peers was provided");
         }
-        return bootstrap_raw.iter().map(|s| PeerInfo::parse(s)).collect();
+        return bootstrap_raw
+            .iter()
+            .map(|s| BootstrapSeed::parse(s))
+            .collect();
     }
-    if !legacy_peers.is_empty() {
-        tracing::warn!("--peers is deprecated; use --bootstrap-peers id@addr,...");
+    if legacy_peers.is_empty() {
+        // Isolated startup with zero peers is legitimate: a node recovering from
+        // its own durable state must boot and serve it before any peer is up.
+        return Ok(Vec::new());
     }
-    Ok(peers_for_testnet(validator_id, legacy_peers))
+    tracing::warn!("--peers is deprecated; use --bootstrap-peers id@addr,...");
+    // The legacy list is every other validator, in ascending index order.
+    let others: Vec<u8> = (0..VALIDATOR_COUNT as u8)
+        .filter(|&id| id != validator_id)
+        .collect();
+    if others.len() != legacy_peers.len() {
+        return Err(format!(
+            "--peers needs {} addresses (every other validator), got {}",
+            others.len(),
+            legacy_peers.len()
+        ));
+    }
+    Ok(others
+        .into_iter()
+        .zip(legacy_peers)
+        .map(|(index, addr)| BootstrapSeed::Validator { index, addr })
+        .collect())
 }
 
 pub fn print_node_help() {
@@ -203,7 +262,7 @@ pub fn print_node_help() {
          --id              Validator index (0-3)\n  \
          --listen          TCP gossip listen address (default 127.0.0.1:9000)\n  \
          --rpc             TCP RPC listen address (default listen port + 1000)\n  \
-         --bootstrap-peers Comma-separated seed peers as id@addr (e.g. 1@127.0.0.1:9001)\n  \
+         --bootstrap-peers Comma-separated seed peers as id@addr, where id is a validator index (1@127.0.0.1:9001) or a 64-hex node id\n  \
          --peers           DEPRECATED: positional gossip addresses (ids implied by order)\n  \
          --max-peers       Max simultaneous peer connections (default 32)\n  \
          --data-dir        Durable state directory (default ./qubit-data)\n  \
@@ -220,4 +279,85 @@ pub fn print_node_help() {
          wallet send --seed <N> --to <HEX> --value <V> --rpc <ADDR>\n  \
          --help            Show this help"
     );
+}
+
+/// Node id of every validator, indexed by validator id. A validator's node key is
+/// its consensus key, so this is derived from the validator set rather than
+/// configured separately.
+pub fn validator_node_ids(set: &ValidatorSetKeys) -> [NodeId; VALIDATOR_COUNT] {
+    std::array::from_fn(|i| NodeId::from_public_key(set.dsa(i as u8)))
+}
+
+/// Turn command-line seeds into dialable peers, resolving validator-index
+/// shorthand against the loaded validator set.
+pub fn resolve_seeds(
+    seeds: &[BootstrapSeed],
+    set: &ValidatorSetKeys,
+) -> Result<Vec<PeerInfo>, String> {
+    let ids = validator_node_ids(set);
+    seeds
+        .iter()
+        .map(|seed| match seed {
+            BootstrapSeed::Node(p) => Ok(*p),
+            BootstrapSeed::Validator { index, addr } => {
+                let node = ids.get(*index as usize).ok_or_else(|| {
+                    format!("validator index {index} is out of range (0..{VALIDATOR_COUNT})")
+                })?;
+                Ok(PeerInfo {
+                    addr: *addr,
+                    id: PeerId::from_node(*node),
+                })
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    #[test]
+    fn parses_validator_index_and_node_id_forms() {
+        let v = BootstrapSeed::parse("2@127.0.0.1:9002").unwrap();
+        assert_eq!(
+            v,
+            BootstrapSeed::Validator {
+                index: 2,
+                addr: "127.0.0.1:9002".parse().unwrap()
+            }
+        );
+        let hex = "ab".repeat(32);
+        let n = BootstrapSeed::parse(&format!("{hex}@10.0.0.1:9000")).unwrap();
+        assert!(matches!(n, BootstrapSeed::Node(_)));
+    }
+
+    #[test]
+    fn rejects_malformed_seeds() {
+        assert!(BootstrapSeed::parse("127.0.0.1:9000").is_err());
+        assert!(BootstrapSeed::parse("999@127.0.0.1:9000").is_err());
+        assert!(BootstrapSeed::parse("1@not-an-addr").is_err());
+        assert!(BootstrapSeed::parse("zz@127.0.0.1:9000").is_err());
+    }
+
+    #[test]
+    fn legacy_peers_map_to_the_other_validators_in_order() {
+        let addrs: Vec<SocketAddr> = (1..4u16)
+            .map(|i| format!("127.0.0.1:{}", 9000 + i).parse().unwrap())
+            .collect();
+        let seeds = resolve_bootstrap(0, &[], addrs).unwrap();
+        let idx: Vec<u8> = seeds
+            .iter()
+            .map(|s| match s {
+                BootstrapSeed::Validator { index, .. } => *index,
+                _ => panic!("expected validator seed"),
+            })
+            .collect();
+        assert_eq!(idx, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn legacy_peers_with_wrong_count_are_rejected() {
+        let one: Vec<SocketAddr> = vec!["127.0.0.1:9001".parse().unwrap()];
+        assert!(resolve_bootstrap(0, &[], one).is_err());
+    }
 }

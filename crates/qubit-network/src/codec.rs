@@ -7,6 +7,7 @@ use qubit_core::transaction::SignedTransaction;
 use qubit_core::CoreError;
 
 use crate::identity::{PeerId, PeerInfo};
+use crate::node_identity::NodeId;
 
 /// Upper bound on peers advertised in a single exchange message, so a decoder
 /// cannot be forced into a huge allocation by a malicious length prefix. The
@@ -63,17 +64,20 @@ fn decode_socket_addr(buf: &[u8]) -> Result<(SocketAddr, usize), CoreError> {
 
 impl Encode for PeerInfo {
     fn encode(&self, out: &mut Vec<u8>) {
-        self.id.validator_id().encode(out);
+        (*self.id.node_id().as_bytes()).encode(out);
         encode_socket_addr(&self.addr, out);
     }
 }
 
 impl Decode for PeerInfo {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
-        let (id, mut off) = u8::decode(buf)?;
+        let (id, mut off) = <[u8; 32]>::decode(buf)?;
         let (addr, n) = decode_socket_addr(&buf[off..])?;
         off += n;
-        Ok((PeerInfo::new(PeerId::from_validator(id), addr), off))
+        Ok((
+            PeerInfo::new(PeerId::from_node(NodeId::from_bytes(id)), addr),
+            off,
+        ))
     }
 }
 

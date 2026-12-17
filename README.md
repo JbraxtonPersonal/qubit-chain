@@ -28,7 +28,7 @@ rest of the network via peer exchange:
 cargo run -p qubit-node -- --id 0 --listen 127.0.0.1:9000 --bootstrap-peers 1@127.0.0.1:9001
 ```
 
-Key options: `--bootstrap-peers <id@addr,...>` (seed peers), `--max-peers <N>`
+Key options: `--bootstrap-peers <id@addr,...>` (seed peers; `id` is either a validator index like `1`, or a 64-hex node id for any node, which is how outside nodes are reached), `--max-peers <N>`
 (connection cap, default 32), `--data-dir <path>` (durable state),
 `--metrics-addr <addr>` (health/metrics endpoint, default `rpc port + 1000`),
 `--key-file` / `--validator-set` (production keys; see [deploy/README.md](deploy/README.md)),

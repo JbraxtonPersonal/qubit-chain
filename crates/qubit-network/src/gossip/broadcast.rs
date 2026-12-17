@@ -6,7 +6,7 @@ use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use crate::session::EncryptedSession;
+use crate::node_handshake::NodeSession;
 use crate::NetworkMessage;
 
 use super::connection::{write_encrypted_frame, PeerConnection, GOSSIP_WRITE_TIMEOUT};
@@ -17,7 +17,7 @@ pub(crate) fn broadcast_to_peers(
 ) {
     // Snapshot cloned streams + session handles so the peers lock is not held
     // across blocking writes.
-    let (conns, indices): (Vec<(TcpStream, Arc<Mutex<EncryptedSession>>)>, Vec<usize>) = {
+    let (conns, indices): (Vec<(TcpStream, Arc<Mutex<NodeSession>>)>, Vec<usize>) = {
         let guard = peers_store.lock().unwrap();
         let mut conns = Vec::new();
         let mut indices = Vec::new();
@@ -69,7 +69,7 @@ pub(crate) fn broadcast_to_peers(
     let mut guard = peers_store.lock().unwrap();
     for i in failed.into_iter().rev() {
         if i < guard.len() {
-            let peer_id = guard[i].peer_validator_id();
+            let peer_id = guard[i].peer_node_id();
             guard.remove(i);
             tracing::info!(peer = ?peer_id, "gossip peer disconnected (send failed)");
         }

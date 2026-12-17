@@ -8,8 +8,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use qubit_core::VALIDATOR_COUNT;
-
 use crate::identity::{PeerId, PeerInfo};
 
 /// Default upper bound on simultaneous peer connections.
@@ -76,12 +74,9 @@ impl PeerBook {
         if peer.id == self.self_id {
             return false;
         }
-        // Phase 1: peer identity == validator identity, so a valid peer id must
-        // be within the governed validator set. When non-validator peers are
-        // introduced (Option B) this check moves to network-key validation.
-        if (peer.id.validator_id() as usize) >= VALIDATOR_COUNT {
-            return false;
-        }
+        // Any node id is acceptable: the network is open, and a peer only gets a
+        // session by proving it holds the key behind the id in the handshake.
+        // Flooding is bounded by the per-exchange and total caps below instead.
         if peer.addr.port() == 0 || peer.addr.ip().is_unspecified() {
             return false;
         }
@@ -169,13 +164,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_self_invalid_id_and_bad_addr() {
+    fn rejects_self_and_bad_addr() {
         let mut b = book();
         assert!(!b.insert(peer(0, 9001)), "must reject self id");
-        assert!(
-            !b.insert(peer(9, 9001)),
-            "must reject id outside validator set"
-        );
         assert!(
             !b.insert(PeerInfo::new(PeerId::from_validator(1), addr(0))),
             "must reject port 0"
@@ -201,30 +192,35 @@ mod tests {
     #[test]
     fn merge_announce_rate_limits_new_peers() {
         let mut b = book();
-        // Only ids 1..=3 are valid in a 4-validator set, so at most 3 can ever
-        // be added regardless of how many entries arrive.
-        let flood: Vec<PeerInfo> = (1..=3).map(|i| peer(i, 9000 + i as u16)).collect();
+        // The network is open, so the only brake on a peer flooding us with
+        // addresses is the per-exchange cap.
+        let flood: Vec<PeerInfo> = (1..=15).map(|i| peer(i, 9000 + i as u16)).collect();
         let added = b.merge_announce(&flood);
-        assert_eq!(added.len(), 3);
-        assert_eq!(b.known_count(), 3);
+        assert_eq!(added.len(), MAX_NEW_PEERS_PER_EXCHANGE);
+        assert_eq!(b.known_count(), MAX_NEW_PEERS_PER_EXCHANGE);
     }
 
     #[test]
     fn dial_candidates_respect_lower_dials_higher() {
-        // self = 2; known 0,1,3. Only 3 is higher, so only 3 is a dial candidate.
-        let mut b = PeerBook::new(
-            PeerId::from_validator(2),
+        // Node ids sort by hash, not by validator index, so find the low, middle
+        // and high ids first. The middle node dials only the higher one.
+        let mut ids = [1u8, 2, 3];
+        ids.sort_by_key(|&i| PeerId::from_validator(i));
+        let (low, mid, high) = (ids[0], ids[1], ids[2]);
+        let b = PeerBook::new(
+            PeerId::from_validator(mid),
             addr(9002),
             DEFAULT_MAX_CONNECTIONS,
-            &[peer(0, 9000), peer(1, 9001), peer(3, 9003)],
+            &[peer(low, 9000), peer(high, 9003)],
         );
-        b.insert(peer(3, 9003));
         let cands = b.dial_candidates(&[]);
         assert_eq!(cands.len(), 1);
-        assert_eq!(cands[0].id, PeerId::from_validator(3));
+        assert_eq!(cands[0].id, PeerId::from_validator(high));
 
-        // If already connected to 3, no candidates remain.
-        assert!(b.dial_candidates(&[PeerId::from_validator(3)]).is_empty());
+        // If already connected to the higher peer, no candidates remain.
+        assert!(b
+            .dial_candidates(&[PeerId::from_validator(high)])
+            .is_empty());
     }
 
     #[test]
