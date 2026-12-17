@@ -4,6 +4,9 @@ use qubit_core::dev_genesis;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
 use qubit_core::{dev_keypair, Address, Transaction};
 
+/// Votes needed on the four-equal-validator dev network these tests run on.
+const QUORUM: usize = 3;
+
 fn collect_broadcasts(events: Vec<ConsensusEvent>) -> Vec<ConsensusMessage> {
     events
         .into_iter()
@@ -78,7 +81,7 @@ fn tick_all_dispatch_selective_proposals(
 /// Peers that see the proposal under sustained gossip loss: the round proposer
 /// plus validator 0 (deterministic subset).
 fn partial_proposal_recipients(height: u64, round: u32) -> Vec<u8> {
-    let proposer = ValidatorSet::proposer(height, round);
+    let proposer = ValidatorSet::dev_proposer(height, round);
     if proposer == 0 {
         vec![0]
     } else {
@@ -116,7 +119,7 @@ fn prime_last_commit(engine: &mut ConsensusEngine, height: u64) {
 }
 
 fn bootstrap_live_height(engines: &mut [ConsensusEngine], height: u64) {
-    let proposer = ValidatorSet::proposer(height, 0) as usize;
+    let proposer = ValidatorSet::dev_proposer(height, 0) as usize;
     for e in engines.iter_mut() {
         prime_last_commit(e, height);
     }
@@ -651,8 +654,8 @@ fn four_validators_finalize_block() {
 
 #[test]
 fn proposer_is_round_robin() {
-    assert_eq!(ValidatorSet::proposer(5, 0), 1);
-    assert_eq!(ValidatorSet::proposer(5, 1), 2);
+    assert_eq!(ValidatorSet::dev_proposer(5, 0), 1);
+    assert_eq!(ValidatorSet::dev_proposer(5, 1), 2);
 }
 
 #[test]
@@ -1161,7 +1164,7 @@ fn honest_finalized_block(state: &StateMachine, genesis: &Block) -> Block {
             height: 1,
             prev_hash: genesis.hash(),
             state_root: [0u8; 32],
-            proposer: ValidatorSet::proposer(1, 0),
+            proposer: ValidatorSet::dev_proposer(1, 0),
             timestamp: 1,
         },
         transactions: Vec::new(),
@@ -1543,7 +1546,7 @@ fn nil_precommitted_validator_follows_network_round_jump() {
 fn steady_state_block_prevote_then_timeout_does_not_equivocate() {
     let (state, genesis) = dev_genesis();
     let height = 1283u64;
-    let proposer_id = ValidatorSet::proposer(height, 0);
+    let proposer_id = ValidatorSet::dev_proposer(height, 0);
     let mut proposer = ConsensusEngine::with_dev_genesis(proposer_id, state.clone(), &genesis);
     let mut victim = ConsensusEngine::with_dev_genesis(2, state, &genesis);
 
@@ -1908,7 +1911,7 @@ fn finalizing_a_height_forgets_its_vote_records() {
 /// A proposal for round 1 from the real proposer, built on a fresh engine.
 fn round_one_proposal(height: u64) -> (ConsensusMessage, [u8; 32]) {
     let (state, genesis) = dev_genesis();
-    let proposer_id = ValidatorSet::proposer(height, 1);
+    let proposer_id = ValidatorSet::dev_proposer(height, 1);
     let mut proposer = ConsensusEngine::with_dev_genesis(proposer_id, state, &genesis);
     prime_last_commit(&mut proposer, height);
     proposer.start_height(height);

@@ -207,7 +207,8 @@ fn read_disk(base: &Path, id: u8) -> Option<(u64, [u8; 32], u128, u128)> {
     // against the persisted block's committed root — proves block + state were
     // stored atomically as a matching pair.
     let state =
-        StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.state.clone());
+        StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.state.clone())
+            .unwrap();
     let root = state.state_root();
     let bal0 = balance_from_snapshot(&snapshot, addr_for(0));
     let bal1 = balance_from_snapshot(&snapshot, addr_for(1));
@@ -711,6 +712,7 @@ fn atomicity_crash_during_commits_never_tears() {
         let block_at_h = &chain[h as usize];
         let recomputed =
             StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.state.clone())
+                .unwrap()
                 .state_root();
         assert_eq!(
             recomputed, block_at_h.header.state_root,

@@ -6,7 +6,10 @@
 
 use crate::account::Amount;
 
+/// Size of the built-in development network.
 pub const VALIDATOR_COUNT: usize = 4;
+/// Most validators a chain can have; ids are one byte.
+pub const MAX_VALIDATORS: usize = 256;
 pub type ValidatorId = u8;
 
 /// Dev/testnet placeholder bond amount.

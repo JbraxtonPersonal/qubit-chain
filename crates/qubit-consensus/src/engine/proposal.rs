@@ -22,7 +22,12 @@ impl ConsensusEngine {
             return Vec::new();
         }
         // Authenticate before anything changes (see `handle_vote`).
-        if ValidatorSet::proposer(proposal.height, proposal.round) != proposal.proposer {
+        if ValidatorSet::proposer_among(
+            self.state.validator_count(),
+            proposal.height,
+            proposal.round,
+        ) != proposal.proposer
+        {
             return Vec::new();
         }
         if !self.is_participating(proposal.proposer) {

@@ -229,3 +229,94 @@ fn one_validator_cannot_pull_a_node_into_a_later_round() {
         sim.engines[2].round()
     );
 }
+
+// --- Validator sets that are not four -------------------------------------
+//
+// The same engine, with a different number of validators. Quorum, proposer
+// rotation, round skipping and the participation bitmap all come from the
+// state, so these run the real thing at other sizes.
+
+fn height_of_running(sim: &Sim) -> u64 {
+    (0..sim.engines.len())
+        .filter(|i| sim.is_running(*i))
+        .map(|i| sim.engines[i].finalized_height())
+        .min()
+        .unwrap_or(0)
+}
+
+#[test]
+fn seven_validators_make_progress_and_agree() {
+    for seed in 1..=3 {
+        let mut sim = Sim::with_validators(seed, quiet(), 7);
+        sim.start();
+        let reached = sim.run_while(600_000, |s| s.min_finalized_height() >= 4);
+        sim.assert_safe();
+        assert!(
+            reached,
+            "seed {seed}: only reached height {}",
+            sim.min_finalized_height()
+        );
+    }
+}
+
+/// With every validator up, some seeds leave the validators spread across
+/// rounds. Three of them hold a lock on one block and the other four keep
+/// proposing and voting for another, so neither side reaches the five prevotes
+/// it needs, and the rounds keep passing. It is not specific to seven
+/// validators: how far a run gets in the same simulated time varies a lot with
+/// the seed at four validators too (22 to 59 heights). Tracked with the
+/// round-synchronization work (audit R2-02).
+#[test]
+#[ignore = "known liveness gap: validators drift apart in rounds (audit R2-02)"]
+fn seven_validators_never_stall_for_any_seed() {
+    let mut sim = Sim::with_validators(11, quiet(), 7);
+    sim.start();
+    let reached = sim.run_while(900_000, |s| s.min_finalized_height() >= 4);
+    sim.assert_safe();
+    assert!(
+        reached,
+        "only reached height {}",
+        sim.min_finalized_height()
+    );
+}
+
+#[test]
+fn seven_validators_keep_going_with_two_down_and_stop_safely_with_three() {
+    // Quorum is 5 of 7, so two failures are survivable.
+    let mut sim = Sim::with_validators(12, quiet(), 7);
+    sim.down.insert(5);
+    sim.down.insert(6);
+    sim.start();
+    sim.run_while(900_000, |s| height_of_running(s) >= 3);
+    sim.assert_safe();
+    assert!(
+        height_of_running(&sim) >= 3,
+        "stalled with two of seven down"
+    );
+
+    // Three down leaves four, below quorum: no progress, and no disagreement.
+    let mut sim = Sim::with_validators(13, quiet(), 7);
+    for id in [4, 5, 6] {
+        sim.down.insert(id);
+    }
+    sim.start();
+    sim.run_until(120_000);
+    sim.assert_safe();
+    assert_eq!(height_of_running(&sim), 0, "finalized without a quorum");
+}
+
+#[test]
+fn ten_validators_survive_three_failures() {
+    // Quorum is 7 of 10.
+    let mut sim = Sim::with_validators(14, quiet(), 10);
+    for id in [7, 8, 9] {
+        sim.down.insert(id);
+    }
+    sim.start();
+    sim.run_while(1_200_000, |s| height_of_running(s) >= 3);
+    sim.assert_safe();
+    assert!(
+        height_of_running(&sim) >= 3,
+        "stalled with three of ten down"
+    );
+}

@@ -62,7 +62,7 @@ impl ConsensusEngine {
 
         if self.precommit_quorum_for([0u8; 32]) >= quorum {
             let next = self.round + 1;
-            if next < VALIDATOR_COUNT as u32 * 10 {
+            if next < self.state.validator_count() as u32 * 10 {
                 return self.enter_round(next);
             }
         }

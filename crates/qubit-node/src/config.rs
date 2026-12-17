@@ -5,7 +5,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use qubit_consensus::validator::ValidatorSet;
 use qubit_core::{ValidatorSetKeys, VALIDATOR_COUNT};
 use qubit_network::{NodeId, PeerId, PeerInfo, DEFAULT_MAX_CONNECTIONS};
 
@@ -172,7 +171,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         i += 1;
     }
 
-    if !ValidatorSet::is_valid(validator_id) {
+    if validator_id as usize >= VALIDATOR_COUNT {
         return Err(format!("validator id must be 0..3, got {validator_id}"));
     }
 

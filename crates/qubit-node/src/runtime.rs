@@ -363,11 +363,14 @@ fn record_slashing(
     snapshot: &qubit_core::snapshot::ChainSnapshot,
 ) {
     let evidence_validators: Vec<u8> = block.evidence.iter().map(|e| e.validator()).collect();
-    let events = registry.record_finalized(
-        height,
-        &evidence_validators,
-        &snapshot.state.validator_bonds,
-    );
+    // Monitoring is still laid out for the four-validator dev network; skip it
+    // rather than guess if the chain ever has a different number.
+    let Ok(bonds) =
+        <[qubit_core::Amount; VALIDATOR_COUNT]>::try_from(snapshot.state.validator_bonds.clone())
+    else {
+        return;
+    };
+    let events = registry.record_finalized(height, &evidence_validators, &bonds);
     for e in events {
         if e.consistent {
             tracing::warn!(

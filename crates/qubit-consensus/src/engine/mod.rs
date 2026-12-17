@@ -54,9 +54,9 @@ pub(crate) use qubit_core::ValidatorSetKeys;
 
 pub(crate) use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
 pub(crate) use crate::signing;
-pub(crate) use crate::validator::{
-    ValidatorId, ValidatorSet, QUORUM, SKIP_THRESHOLD, VALIDATOR_COUNT,
-};
+#[cfg(test)]
+pub(crate) use crate::validator::VALIDATOR_COUNT;
+pub(crate) use crate::validator::{skip_threshold, ValidatorId, ValidatorSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsensusStep {
@@ -144,7 +144,7 @@ pub struct ConsensusEngine {
     /// `signed_prevotes`/`signed_precommits` this survives round re-entry.
     vote_slots: HashMap<qubit_core::VoteSlot, [u8; 32]>,
     /// Highest later round each validator has been seen at, this height. Only
-    /// when [`SKIP_THRESHOLD`] distinct validators are ahead do we follow them.
+    /// when [`skip_threshold`] distinct validators are ahead do we follow them.
     ahead: HashMap<ValidatorId, u32>,
     /// The commit (signed precommits) that finalized the last block. Carried
     /// into our next proposal so every node accounts participation identically.
@@ -167,7 +167,7 @@ impl ConsensusEngine {
         signing_key: DsaKeypair,
         validator_set: ValidatorSetKeys,
     ) -> Self {
-        assert!(ValidatorSet::is_valid(validator));
+        assert!(state.is_validator(validator));
         Self {
             validator,
             signing_key,
@@ -237,8 +237,8 @@ impl ConsensusEngine {
         snapshot: ChainSnapshot,
         signing_key: DsaKeypair,
         validator_set: ValidatorSetKeys,
-    ) -> Self {
-        let state = StateMachine::from_snapshot(validator_set.clone(), snapshot.state);
+    ) -> Result<Self, qubit_core::CoreError> {
+        let state = StateMachine::from_snapshot(validator_set.clone(), snapshot.state)?;
         let mut engine = Self::new(validator, state, signing_key, validator_set);
         engine.finalized_height = snapshot.finalized_height;
         engine.last_finalized_hash = snapshot.last_finalized_hash;
@@ -250,7 +250,7 @@ impl ConsensusEngine {
             .map(|e| e.evidence_hash())
             .collect();
         engine.pending_evidence = snapshot.pending_evidence;
-        engine
+        Ok(engine)
     }
 
     /// Rebuild engine state from dev genesis (used when peer chain diverged).
@@ -341,7 +341,12 @@ impl ConsensusEngine {
 
     /// True when this validator should be actively proposing for the current round.
     pub fn is_current_proposer(&self) -> bool {
-        ValidatorSet::proposer(self.height, self.round) == self.validator
+        self.proposer_now() == self.validator
+    }
+
+    /// The validator that should propose at the current height and round.
+    pub(crate) fn proposer_now(&self) -> ValidatorId {
+        ValidatorSet::proposer_among(self.state.validator_count(), self.height, self.round)
     }
 
     /// Snapshot for integration-test diagnostics.
@@ -388,7 +393,7 @@ impl ConsensusEngine {
             min_active_floor: min_active_floor as u8,
             halted_insufficient_validators: self.halted_insufficient_validators,
             quorum: quorum_display as u8,
-            expected_proposer: ValidatorSet::proposer(self.height, self.round),
+            expected_proposer: self.proposer_now(),
         }
     }
 }

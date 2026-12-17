@@ -6,7 +6,7 @@ use crate::codec::{Decode, Encode};
 use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::{SignedVote, VoteType};
 use crate::error::CoreError;
-use crate::validator::{is_valid_validator, ValidatorId};
+use crate::validator::ValidatorId;
 use crate::ValidatorSetKeys;
 
 /// Phase-1 cap on evidence items per block to bound block growth from spam.
@@ -50,7 +50,7 @@ impl EquivocationEvidence {
                 "equivocation votes must be from same validator".into(),
             ));
         }
-        if !is_valid_validator(a.validator) {
+        if !set.contains(a.validator) {
             return Err(CoreError::InvalidValidator { id: a.validator });
         }
         if a.vote_type != b.vote_type {

@@ -85,7 +85,8 @@ pub fn bootstrap_engine(
                 snapshot,
                 material.dsa.clone(),
                 validator_set.clone(),
-            );
+            )
+            .map_err(|e| format!("durable state does not match the validator set: {e:?}"))?;
             // Reload what this validator already signed for the live height, so
             // the restart cannot sign a different vote for the same round.
             let saved = store
@@ -258,15 +259,11 @@ mod tests {
             materials
                 .iter()
                 .map(|m| m.dsa.public.clone())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
+                .collect::<Vec<_>>(),
             materials
                 .iter()
                 .map(|m| m.kem.public.clone())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
+                .collect::<Vec<_>>(),
         );
         let key_file = dir.join("validator.key");
         let set_file = dir.join("validator-set");
@@ -308,7 +305,7 @@ mod tests {
                 dsa.push(m.dsa.public);
                 kem.push(m.kem.public);
             }
-            ValidatorSetKeys::new(dsa.try_into().unwrap(), kem.try_into().unwrap())
+            ValidatorSetKeys::new(dsa, kem)
         };
         let err = reconcile_validator_set(Some(a), Some(b)).unwrap_err();
         assert!(err.contains("drift"), "unexpected error: {err}");

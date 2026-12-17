@@ -92,7 +92,7 @@ impl ConsensusEngine {
     }
 
     /// Remember that `validator` is at `round`, which is ahead of us. Returns
-    /// the round to move to once [`SKIP_THRESHOLD`] distinct validators are
+    /// the round to move to once [`skip_threshold`] distinct validators are
     /// ahead: the highest round that many of them have reached, so at least one
     /// honest validator is already there.
     pub(crate) fn note_validator_ahead(
@@ -108,11 +108,12 @@ impl ConsensusEngine {
             .copied()
             .filter(|r| *r > self.round)
             .collect();
-        if rounds.len() < SKIP_THRESHOLD {
+        let threshold = skip_threshold(self.state.validator_count());
+        if rounds.len() < threshold {
             return None;
         }
         rounds.sort_unstable_by(|a, b| b.cmp(a));
-        Some(rounds[SKIP_THRESHOLD - 1])
+        Some(rounds[threshold - 1])
     }
 
     pub(crate) fn enter_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
@@ -126,10 +127,10 @@ impl ConsensusEngine {
         self.signed_precommits.clear();
         self.round_waiting_ticks = 0;
 
-        let proposer = ValidatorSet::proposer(self.height, self.round);
+        let proposer = self.proposer_now();
         if !self.is_participating(proposer) {
             let next = self.round.saturating_add(1);
-            if next < VALIDATOR_COUNT as u32 * 10 {
+            if next < self.state.validator_count() as u32 * 10 {
                 return self.enter_round(next);
             }
         }

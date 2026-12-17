@@ -13,8 +13,8 @@ use crate::evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 use crate::protocol::ProtocolSchedule;
 use crate::transaction::SignedTransaction;
 use crate::validator::{
-    is_valid_validator, ValidatorId, DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_MIN_ACTIVE_STAKE,
-    DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS, VALIDATOR_COUNT,
+    ValidatorId, DEV_DOWNTIME_WINDOW_BLOCKS, DEV_TESTNET_MIN_ACTIVE_STAKE,
+    DEV_TESTNET_SLASH_DOWNTIME_PCT_BPS, DEV_TESTNET_SLASH_EQUIVOCATION_PCT_BPS,
 };
 use crate::validator_set::ValidatorSetKeys;
 
@@ -40,7 +40,8 @@ fn derive_chain_id(network: &str, validator_set: &ValidatorSetKeys) -> [u8; 32] 
     let mut buf = b"qubit-chain-id/v2".to_vec();
     (network.len() as u32).encode(&mut buf);
     buf.extend_from_slice(network.as_bytes());
-    for id in 0..VALIDATOR_COUNT {
+    (validator_set.len() as u32).encode(&mut buf);
+    for id in 0..validator_set.len() {
         buf.extend_from_slice(&validator_set.dsa(id as ValidatorId).0);
     }
     hash256(&buf)
@@ -59,10 +60,11 @@ pub struct StateMachine {
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
     accounts: BTreeMap<Address, Account>,
-    validator_bonds: [Amount; VALIDATOR_COUNT],
+    /// Bonded stake per validator, indexed by id.
+    validator_bonds: Vec<Amount>,
     applied_evidence_hashes: HashSet<[u8; 32]>,
     /// Consecutive finalized blocks without a commit participation bit per validator.
-    consecutive_absent_blocks: [u32; VALIDATOR_COUNT],
+    consecutive_absent_blocks: Vec<u32>,
 }
 
 impl StateMachine {
@@ -76,15 +78,26 @@ impl StateMachine {
     /// snapshot after that. Two networks that happen to share validator keys
     /// still get different ids as long as their names differ.
     pub fn new_for_network(network: &str, validator_set: ValidatorSetKeys) -> Self {
+        let count = validator_set.len();
         Self {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
             validator_set,
             accounts: BTreeMap::new(),
-            validator_bonds: [0; VALIDATOR_COUNT],
+            validator_bonds: vec![0; count],
             applied_evidence_hashes: HashSet::new(),
-            consecutive_absent_blocks: [0u32; VALIDATOR_COUNT],
+            consecutive_absent_blocks: vec![0; count],
         }
+    }
+
+    /// How many validators the chain has.
+    pub fn validator_count(&self) -> usize {
+        self.validator_set.len()
+    }
+
+    /// Whether `id` names a validator of this chain.
+    pub fn is_validator(&self, id: ValidatorId) -> bool {
+        self.validator_set.contains(id)
     }
 
     /// Use a different activation schedule (tests, or a network that ships a
@@ -248,10 +261,10 @@ impl StateMachine {
                     "block above genesis-only parent carries a last commit".into(),
                 ));
             }
-            return Ok(ValidatorBitmap::empty(VALIDATOR_COUNT));
+            return Ok(ValidatorBitmap::empty(self.validator_count()));
         }
-        let mut seen = [false; VALIDATOR_COUNT];
-        let mut mask = ValidatorBitmap::empty(VALIDATOR_COUNT);
+        let mut seen = vec![false; self.validator_count()];
+        let mut mask = ValidatorBitmap::empty(self.validator_count());
         let mut round: Option<u32> = None;
         for signed in &block.last_commit_precommits {
             let vote = &signed.vote;
@@ -263,7 +276,7 @@ impl StateMachine {
                     "last commit vote is not a precommit for the parent block".into(),
                 ));
             }
-            if !is_valid_validator(vote.validator) {
+            if !self.is_validator(vote.validator) {
                 return Err(CoreError::InvalidValidator { id: vote.validator });
             }
             if seen[vote.validator as usize] {
@@ -291,7 +304,7 @@ impl StateMachine {
         // Weighted by bonded stake. Signers are not filtered by activity here: a
         // validator that signed the previous block may have been slashed by
         // applying it, and its signature still counts for that block.
-        let signed_power = (0..VALIDATOR_COUNT as ValidatorId)
+        let signed_power = (0..self.validator_count() as ValidatorId)
             .filter(|id| mask.contains(*id as usize))
             .map(|id| self.validator_bonds[id as usize])
             .fold(0, Amount::saturating_add);
@@ -324,8 +337,8 @@ impl StateMachine {
         }
 
         let proposal_hash = block.proposal_hash();
-        let mut seen = [false; VALIDATOR_COUNT];
-        let mut derived_mask = ValidatorBitmap::empty(VALIDATOR_COUNT);
+        let mut seen = vec![false; self.validator_count()];
+        let mut derived_mask = ValidatorBitmap::empty(self.validator_count());
         // A quorum only means something within one round: precommits cast in
         // different rounds were never a single decision, so they cannot be
         // pooled into one certificate.
@@ -357,7 +370,7 @@ impl StateMachine {
                 }
                 Some(_) => {}
             }
-            if !is_valid_validator(vote.validator) {
+            if !self.is_validator(vote.validator) {
                 return Err(CoreError::InvalidValidator { id: vote.validator });
             }
             if seen[vote.validator as usize] {
@@ -421,7 +434,7 @@ impl StateMachine {
         // block's `state_root` before it knows the final commit set (at proposal
         // time `commit_participants` is 0). Preview and real application therefore
         // reach the identical slash decision and identical state_root.
-        for vid in 0..VALIDATOR_COUNT {
+        for vid in 0..self.validator_count() {
             if !self.validator_active(vid as ValidatorId)? {
                 continue;
             }
@@ -434,7 +447,7 @@ impl StateMachine {
         // Phase 2 — fold THIS block's participation into the counters for future
         // blocks. Counters are deterministic (same commit_participants on every
         // node) but are not part of state_root, so this does not affect the root.
-        for vid in 0..VALIDATOR_COUNT {
+        for vid in 0..self.validator_count() {
             if !self.validator_active(vid as ValidatorId)? {
                 self.consecutive_absent_blocks[vid] = 0;
                 continue;
@@ -536,7 +549,7 @@ impl StateMachine {
             acct.balance.encode(&mut buf);
             acct.nonce.encode(&mut buf);
         }
-        for vid in 0..VALIDATOR_COUNT {
+        for vid in 0..self.validator_count() {
             (vid as u8).encode(&mut buf);
             self.validator_bonds[vid].encode(&mut buf);
         }
@@ -544,7 +557,7 @@ impl StateMachine {
     }
 
     pub fn validator_bonded_stake(&self, id: ValidatorId) -> Result<Amount, CoreError> {
-        if !is_valid_validator(id) {
+        if !self.is_validator(id) {
             return Err(CoreError::InvalidValidator { id });
         }
         Ok(self.validator_bonds[id as usize])
@@ -561,7 +574,7 @@ impl StateMachine {
 
     /// Combined weight of every active validator.
     pub fn total_voting_power(&self) -> Amount {
-        (0..VALIDATOR_COUNT as ValidatorId)
+        (0..self.validator_count() as ValidatorId)
             .map(|id| self.voting_power(id))
             .fold(0, Amount::saturating_add)
     }
@@ -578,7 +591,7 @@ impl StateMachine {
     /// Combined weight of the validators in `mask`, counting only those that
     /// are active in this state.
     pub fn mask_voting_power(&self, mask: &ValidatorBitmap) -> Amount {
-        (0..VALIDATOR_COUNT as ValidatorId)
+        (0..self.validator_count() as ValidatorId)
             .filter(|id| mask.contains(*id as usize))
             .map(|id| self.voting_power(id))
             .fold(0, Amount::saturating_add)
@@ -594,7 +607,7 @@ impl StateMachine {
         id: ValidatorId,
         bonded: Amount,
     ) -> Result<(), CoreError> {
-        if !is_valid_validator(id) {
+        if !self.is_validator(id) {
             return Err(CoreError::InvalidValidator { id });
         }
         self.validator_bonds[id as usize] = bonded;
@@ -602,7 +615,7 @@ impl StateMachine {
     }
 
     pub fn slash_equivocation(&mut self, id: ValidatorId) -> Result<(), CoreError> {
-        if !is_valid_validator(id) {
+        if !self.is_validator(id) {
             return Err(CoreError::InvalidValidator { id });
         }
         let bonded = self.validator_bonds[id as usize];
@@ -613,7 +626,7 @@ impl StateMachine {
     }
 
     pub fn slash_downtime(&mut self, id: ValidatorId) -> Result<(), CoreError> {
-        if !is_valid_validator(id) {
+        if !self.is_validator(id) {
             return Err(CoreError::InvalidValidator { id });
         }
         let bonded = self.validator_bonds[id as usize];
@@ -624,7 +637,7 @@ impl StateMachine {
     }
 
     pub fn consecutive_absent_blocks(&self, id: ValidatorId) -> Result<u32, CoreError> {
-        if !is_valid_validator(id) {
+        if !self.is_validator(id) {
             return Err(CoreError::InvalidValidator { id });
         }
         Ok(self.consecutive_absent_blocks[id as usize])
@@ -652,19 +665,30 @@ impl StateMachine {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
             accounts,
-            validator_bonds: self.validator_bonds,
+            validator_bonds: self.validator_bonds.clone(),
             applied_evidence_hashes,
-            consecutive_absent_blocks: self.consecutive_absent_blocks,
+            consecutive_absent_blocks: self.consecutive_absent_blocks.clone(),
         }
     }
 
-    /// Reconstruct a `StateMachine` from a previously exported snapshot.
-    pub fn from_snapshot(validator_set: ValidatorSetKeys, snapshot: StateSnapshot) -> Self {
+    /// Reconstruct a `StateMachine` from a previously exported snapshot. Fails
+    /// when the snapshot was saved for a different number of validators than
+    /// the registry it is being restored against.
+    pub fn from_snapshot(
+        validator_set: ValidatorSetKeys,
+        snapshot: StateSnapshot,
+    ) -> Result<Self, CoreError> {
+        let count = validator_set.len();
+        if snapshot.validator_bonds.len() != count
+            || snapshot.consecutive_absent_blocks.len() != count
+        {
+            return Err(CoreError::InvalidEncoding);
+        }
         let mut accounts = BTreeMap::new();
         for (addr, acct) in snapshot.accounts {
             accounts.insert(addr, acct);
         }
-        Self {
+        Ok(Self {
             // From the snapshot, never recomputed: the id must outlive any
             // change to the validator set.
             chain_id: snapshot.chain_id,
@@ -674,13 +698,98 @@ impl StateMachine {
             validator_bonds: snapshot.validator_bonds,
             applied_evidence_hashes: snapshot.applied_evidence_hashes.into_iter().collect(),
             consecutive_absent_blocks: snapshot.consecutive_absent_blocks,
-        }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::Decode;
+    use crate::validator::VALIDATOR_COUNT;
+
+    fn state_with_validators(n: usize) -> StateMachine {
+        use crate::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
+        let dsa = (0..n as u8)
+            .map(|i| dev_validator_keypair(i).public)
+            .collect::<Vec<_>>();
+        let kem = (0..n as u8)
+            .map(|i| dev_validator_kem_keypair(i).public)
+            .collect::<Vec<_>>();
+        let mut sm = StateMachine::new(ValidatorSetKeys::new(dsa, kem));
+        for id in 0..n as ValidatorId {
+            sm.set_validator_bonded_stake(id, DEV_TESTNET_BOND_AMOUNT)
+                .unwrap();
+        }
+        sm
+    }
+
+    #[test]
+    fn the_quorum_follows_the_number_of_validators() {
+        // Smallest vote count that is strictly more than two thirds.
+        for (n, needed) in [(1usize, 1u128), (3, 3), (4, 3), (7, 5), (10, 7), (13, 9)] {
+            let sm = state_with_validators(n);
+            let bond = DEV_TESTNET_BOND_AMOUNT;
+            assert_eq!(sm.validator_count(), n);
+            assert_eq!(sm.total_voting_power(), n as u128 * bond);
+            assert!(sm.quorum_power() > (2 * n as u128 * bond) / 3);
+            assert_eq!(sm.quorum_power().div_ceil(bond), needed, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn an_id_past_the_end_is_not_a_validator() {
+        let mut sm = state_with_validators(7);
+        assert!(sm.is_validator(6) && !sm.is_validator(7));
+        assert!(sm.set_validator_bonded_stake(7, 1).is_err());
+        assert!(sm.validator_bonded_stake(7).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_saved_for_other_validators_does_not_restore() {
+        let seven = state_with_validators(7);
+        let four = StateMachine::new(ValidatorSetKeys::dev_derived());
+        let err =
+            StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), seven.export_snapshot())
+                .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidEncoding));
+        // And a matching one still does.
+        assert!(StateMachine::from_snapshot(
+            ValidatorSetKeys::dev_derived(),
+            four.export_snapshot()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_chain_id_depends_on_how_many_validators_there_are() {
+        assert_ne!(
+            state_with_validators(4).chain_id(),
+            state_with_validators(5).chain_id()
+        );
+    }
+
+    #[test]
+    fn a_seven_validator_state_round_trips_through_a_snapshot() {
+        let sm = state_with_validators(7);
+        let mut buf = Vec::new();
+        sm.export_snapshot().encode(&mut buf);
+        let (decoded, used) = <StateSnapshot as Decode>::decode(&buf).unwrap();
+        assert_eq!(used, buf.len());
+        let keys = {
+            use crate::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
+            ValidatorSetKeys::new(
+                (0..7u8)
+                    .map(|i| dev_validator_keypair(i).public)
+                    .collect::<Vec<_>>(),
+                (0..7u8)
+                    .map(|i| dev_validator_kem_keypair(i).public)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let restored = StateMachine::from_snapshot(keys, decoded).unwrap();
+        assert_eq!(restored.state_root(), sm.state_root());
+    }
 
     #[test]
     fn rejects_a_participation_bitmap_with_extra_bits_or_wrong_length() {
@@ -779,7 +888,7 @@ mod tests {
         let huge: Amount = 5_000_000_000 * 10u128.pow(18);
         assert!(huge > u128::from(u64::MAX));
         sm.insert_account(who, Account::new(huge));
-        let restored = StateMachine::from_snapshot(keys, sm.export_snapshot());
+        let restored = StateMachine::from_snapshot(keys, sm.export_snapshot()).unwrap();
         assert_eq!(restored.account(&who).unwrap().balance, huge);
         assert_eq!(restored.state_root(), sm.state_root());
     }
@@ -790,7 +899,7 @@ mod tests {
         let keys = ValidatorSetKeys::dev_derived();
         let schedule = ProtocolSchedule::new(vec![(0, 1), (100, 2)]).unwrap();
         let sm = StateMachine::new(keys.clone()).with_protocol_schedule(schedule.clone());
-        let restored = StateMachine::from_snapshot(keys, sm.export_snapshot());
+        let restored = StateMachine::from_snapshot(keys, sm.export_snapshot()).unwrap();
         assert_eq!(restored.protocol_version_at(99), 1);
         assert_eq!(restored.protocol_version_at(100), 2);
     }
@@ -807,7 +916,7 @@ mod tests {
     fn the_chain_id_comes_from_the_snapshot_not_the_validator_set() {
         let keys = ValidatorSetKeys::dev_derived();
         let original = StateMachine::new_for_network("net-a", keys.clone());
-        let restored = StateMachine::from_snapshot(keys, original.export_snapshot());
+        let restored = StateMachine::from_snapshot(keys, original.export_snapshot()).unwrap();
         assert_eq!(restored.chain_id(), original.chain_id());
 
         // A different validator set restored from the same snapshot must keep
@@ -816,16 +925,16 @@ mod tests {
         let mut bytes = base.dsa(0).0;
         bytes[0] ^= 1;
         let other = ValidatorSetKeys::new(
-            std::array::from_fn(|i| {
+            std::array::from_fn::<_, VALIDATOR_COUNT, _>(|i| {
                 if i == 0 {
                     qubit_crypto::DsaPublicKey(bytes)
                 } else {
                     base.dsa(i as u8).clone()
                 }
             }),
-            std::array::from_fn(|i| base.kem(i as u8).clone()),
+            std::array::from_fn::<_, VALIDATOR_COUNT, _>(|i| base.kem(i as u8).clone()),
         );
-        let moved = StateMachine::from_snapshot(other, original.export_snapshot());
+        let moved = StateMachine::from_snapshot(other, original.export_snapshot()).unwrap();
         assert_eq!(moved.chain_id(), original.chain_id());
     }
 
@@ -889,14 +998,14 @@ mod tests {
         let mut bytes = replacement.0;
         bytes[0] ^= 1;
         other = ValidatorSetKeys::new(
-            std::array::from_fn(|i| {
+            std::array::from_fn::<_, VALIDATOR_COUNT, _>(|i| {
                 if i == 0 {
                     qubit_crypto::DsaPublicKey(bytes)
                 } else {
                     other.dsa(i as u8).clone()
                 }
             }),
-            std::array::from_fn(|i| other.kem(i as u8).clone()),
+            std::array::from_fn::<_, VALIDATOR_COUNT, _>(|i| other.kem(i as u8).clone()),
         );
         assert_ne!(dev.chain_id(), StateMachine::new(other).chain_id());
     }

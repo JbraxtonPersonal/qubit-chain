@@ -204,3 +204,22 @@ A validator's voting power is its bonded stake while it is active, and zero othe
 ## Participation bitmap
 
 The record of which validators precommitted a block is a bitmap with one bit per validator, `ceil(n / 8)` bytes for `n` validators, encoded with a 4-byte length in front. It replaces the single byte that could only describe eight validators. There is exactly one valid encoding for a given set: the right length and no bits beyond the last validator. A block whose bitmap differs from the one derived from its signed certificate is rejected, so a proposer cannot change a block's bytes without changing what it says. The validator count is still the fixed four, so the bitmap is one byte for now.
+
+## Validator count
+
+The validator list lives in state and its length is not fixed in the core or
+consensus crates. Each validator has a bond and an absence counter, the
+snapshot stores both with a count prefix (at most `MAX_VALIDATORS` = 256), and
+quorum, the proposer rotation and the skip threshold (`count / 3 + 1`) follow
+the count. The chain id includes the count, so a snapshot for a different
+validator set is refused.
+
+Limits today:
+
+- A single-validator chain is not supported.
+- The node layer still identifies peers by a fixed four slots; moving it to
+  identify peers by validator key is the next step.
+- In simulation, some seeds leave validators spread across rounds with a lock
+  split, which stalls progress (tracked under audit R2-02; the ignored test
+  `seven_validators_never_stall_for_any_seed` reproduces it).
+

@@ -86,7 +86,7 @@ impl ConsensusEngine {
                 height: self.height,
                 prev_hash: self.last_finalized_hash,
                 state_root: [0u8; 32],
-                proposer: ValidatorSet::proposer(self.height, self.round),
+                proposer: self.proposer_now(),
                 timestamp: self.height,
             },
             transactions: txs,

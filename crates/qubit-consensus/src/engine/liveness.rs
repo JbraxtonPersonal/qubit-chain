@@ -18,7 +18,7 @@ impl ConsensusEngine {
         self.round_waiting_ticks = self.round_waiting_ticks.saturating_add(1);
 
         if self.step == ConsensusStep::Propose && self.proposal.is_none() {
-            let proposer = ValidatorSet::proposer(self.height, self.round);
+            let proposer = self.proposer_now();
             if !self.is_participating(proposer) {
                 self.round_waiting_ticks = 0;
                 self.step = ConsensusStep::Prevote;
@@ -159,7 +159,7 @@ impl ConsensusEngine {
 
         if self.precommit_quorum_for(nil) >= quorum {
             let next = self.round + 1;
-            if next < VALIDATOR_COUNT as u32 * 10 {
+            if next < self.state.validator_count() as u32 * 10 {
                 return self.enter_round(next);
             }
             return Vec::new();
@@ -171,7 +171,7 @@ impl ConsensusEngine {
 
         if self.irreconcilable_precommit_split(quorum) {
             let next = self.round + 1;
-            if next < VALIDATOR_COUNT as u32 * 10 {
+            if next < self.state.validator_count() as u32 * 10 {
                 tracing::warn!(
                     height = self.height,
                     round = self.round,
@@ -223,7 +223,7 @@ impl ConsensusEngine {
             floor = self.min_active_floor(),
             "validator marked absent"
         );
-        if ValidatorSet::proposer(self.height, self.round) == id {
+        if self.proposer_now() == id {
             return self.enter_round(self.round + 1);
         }
         Vec::new()
@@ -251,13 +251,13 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn participating_count(&self) -> usize {
-        (0..VALIDATOR_COUNT as u8)
+        (0..self.state.validator_count() as u8)
             .filter(|&id| self.is_participating(id))
             .count()
     }
 
     pub(crate) fn min_active_floor(&self) -> usize {
-        min_active_validator_floor(VALIDATOR_COUNT)
+        min_active_validator_floor(self.state.validator_count())
     }
 
     pub(crate) fn has_min_active_validators(&self) -> bool {
@@ -282,7 +282,7 @@ impl ConsensusEngine {
         }
         let n = self.participating_count();
         if n == 0 {
-            return QUORUM;
+            return 1;
         }
         ((2 * n) / 3 + 1).min(n)
     }

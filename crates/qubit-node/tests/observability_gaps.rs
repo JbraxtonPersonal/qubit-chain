@@ -55,7 +55,7 @@ fn honest_height1_block(state: &StateMachine, genesis: &Block) -> Block {
             height: 1,
             prev_hash: genesis.hash(),
             state_root: [0u8; 32],
-            proposer: ValidatorSet::proposer(1, 0),
+            proposer: ValidatorSet::dev_proposer(1, 0),
             timestamp: 1,
         },
         transactions: Vec::new(),

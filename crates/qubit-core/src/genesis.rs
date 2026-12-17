@@ -4,7 +4,7 @@ use crate::account::{Account, Address, Amount};
 use crate::bitmap::ValidatorBitmap;
 use crate::block::{Block, BlockHeader};
 use crate::state::StateMachine;
-use crate::validator::{ValidatorId, DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
+use crate::validator::{ValidatorId, DEV_TESTNET_BOND_AMOUNT};
 use crate::validator_set::ValidatorSetKeys;
 
 pub const DEV_ACCOUNT_COUNT: usize = 8;
@@ -49,7 +49,7 @@ pub fn genesis_with_accounts(
 ) -> (StateMachine, Block) {
     let mut state = StateMachine::new(validator_set.clone());
 
-    for vid in 0..VALIDATOR_COUNT {
+    for vid in 0..validator_set.len() {
         let _ = state.set_validator_bonded_stake(vid as ValidatorId, DEV_TESTNET_BOND_AMOUNT);
     }
 

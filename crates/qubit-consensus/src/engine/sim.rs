@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use qubit_core::dev_genesis;
 
 /// Virtual time between `periodic_tick` calls; mirrors the node's ~2 s loop.
 pub(super) const TICK_MS: u64 = 2_000;
@@ -139,9 +138,23 @@ pub(super) struct Sim {
 
 impl Sim {
     pub(super) fn new(seed: u64, net: NetConfig) -> Self {
-        let (state, genesis) = dev_genesis();
-        let mut engines: Vec<_> = (0..VALIDATOR_COUNT as u8)
-            .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        Self::with_validators(seed, net, VALIDATOR_COUNT)
+    }
+
+    /// A network of `validators` validators, all honest and running.
+    pub(super) fn with_validators(seed: u64, net: NetConfig, validators: usize) -> Self {
+        let set = ValidatorSetKeys::dev_derived_n(validators);
+        let (state, genesis) = qubit_core::genesis::genesis(&set);
+        let mut engines: Vec<_> = (0..validators as u8)
+            .map(|v| {
+                ConsensusEngine::with_genesis(
+                    v,
+                    state.clone(),
+                    &genesis,
+                    keys::dev_validator_keypair(v),
+                    set.clone(),
+                )
+            })
             .collect();
         let journals: Vec<SimJournal> = engines.iter().map(|_| SimJournal::default()).collect();
         for (engine, journal) in engines.iter_mut().zip(&journals) {
@@ -403,7 +416,7 @@ impl Sim {
         let next = snapshot.finalized_height + 1;
         let key = keys::dev_validator_keypair(i as u8);
         let set = ValidatorSetKeys::dev_derived();
-        let mut engine = ConsensusEngine::from_snapshot(i as u8, snapshot, key, set);
+        let mut engine = ConsensusEngine::from_snapshot(i as u8, snapshot, key, set).unwrap();
         engine.restore_vote_records(self.journals[i].0.lock().unwrap().iter().copied());
         engine.set_vote_journal(Box::new(self.journals[i].clone()));
         self.engines[i] = engine;

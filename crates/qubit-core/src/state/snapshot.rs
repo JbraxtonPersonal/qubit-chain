@@ -10,7 +10,7 @@ use crate::account::{Account, Address, Amount};
 use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
 use crate::protocol::ProtocolSchedule;
-use crate::validator::VALIDATOR_COUNT;
+use crate::validator::MAX_VALIDATORS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateSnapshot {
@@ -21,9 +21,9 @@ pub struct StateSnapshot {
     /// swap in a different schedule than the one the chain has been following.
     pub protocol: ProtocolSchedule,
     pub accounts: Vec<(Address, Account)>,
-    pub validator_bonds: [Amount; VALIDATOR_COUNT],
+    pub validator_bonds: Vec<Amount>,
     pub applied_evidence_hashes: Vec<[u8; 32]>,
-    pub consecutive_absent_blocks: [u32; VALIDATOR_COUNT],
+    pub consecutive_absent_blocks: Vec<u32>,
 }
 
 impl Encode for StateSnapshot {
@@ -41,6 +41,7 @@ impl Encode for StateSnapshot {
             acct.balance.encode(out);
             acct.nonce.encode(out);
         }
+        (self.validator_bonds.len() as u32).encode(out);
         for bond in &self.validator_bonds {
             bond.encode(out);
         }
@@ -48,6 +49,7 @@ impl Encode for StateSnapshot {
         for hash in &self.applied_evidence_hashes {
             hash.encode(out);
         }
+        (self.consecutive_absent_blocks.len() as u32).encode(out);
         for counter in &self.consecutive_absent_blocks {
             counter.encode(out);
         }
@@ -87,11 +89,16 @@ impl Decode for StateSnapshot {
             accounts.push((Address(addr_bytes), Account { balance, nonce }));
         }
 
-        let mut validator_bonds = [0; VALIDATOR_COUNT];
-        for bond in validator_bonds.iter_mut() {
+        let (bond_count, n) = u32::decode(&buf[off..])?;
+        off += n;
+        if bond_count as usize > MAX_VALIDATORS {
+            return Err(CoreError::InvalidEncoding);
+        }
+        let mut validator_bonds = Vec::with_capacity(bond_count as usize);
+        for _ in 0..bond_count {
             let (v, n) = Amount::decode(&buf[off..])?;
             off += n;
-            *bond = v;
+            validator_bonds.push(v);
         }
 
         let (evidence_len, n) = u32::decode(&buf[off..])?;
@@ -103,11 +110,16 @@ impl Decode for StateSnapshot {
             applied_evidence_hashes.push(hash);
         }
 
-        let mut consecutive_absent_blocks = [0u32; VALIDATOR_COUNT];
-        for counter in consecutive_absent_blocks.iter_mut() {
+        let (counter_count, n) = u32::decode(&buf[off..])?;
+        off += n;
+        if counter_count as usize > MAX_VALIDATORS {
+            return Err(CoreError::InvalidEncoding);
+        }
+        let mut consecutive_absent_blocks = Vec::with_capacity(counter_count as usize);
+        for _ in 0..counter_count {
             let (v, n) = u32::decode(&buf[off..])?;
             off += n;
-            *counter = v;
+            consecutive_absent_blocks.push(v);
         }
 
         Ok((
@@ -149,9 +161,9 @@ mod tests {
                     },
                 ),
             ],
-            validator_bonds: [10, 20, 30, 40],
+            validator_bonds: vec![10, 20, 30, 40],
             applied_evidence_hashes: vec![[7u8; 32], [8u8; 32]],
-            consecutive_absent_blocks: [0, 1, 2, 3],
+            consecutive_absent_blocks: vec![0, 1, 2, 3],
         };
 
         let mut buf = Vec::new();

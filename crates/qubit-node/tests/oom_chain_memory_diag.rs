@@ -220,7 +220,7 @@ fn measure_store_backed_resume_rss_flat() {
     store.commit_genesis(&genesis, &snap0, &set).unwrap();
 
     let mut prev = genesis.hash();
-    let sm = StateMachine::from_snapshot(set.clone(), state.export_snapshot());
+    let sm = StateMachine::from_snapshot(set.clone(), state.export_snapshot()).unwrap();
     for h in 1..=target {
         let block = typical_finalized_block(h, prev, 3);
         prev = block.hash();
@@ -247,7 +247,8 @@ fn measure_store_backed_resume_rss_flat() {
         snapshot,
         qubit_core::validator_keys::dev_validator_keypair(0),
         set,
-    );
+    )
+    .unwrap();
     assert_eq!(engine.finalized_height(), target);
 
     let after = process_working_set_bytes().unwrap_or(0);

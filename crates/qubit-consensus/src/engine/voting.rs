@@ -21,7 +21,7 @@ impl ConsensusEngine {
                 .last_commit
                 .iter()
                 .any(|s| s.vote.validator == vote.validator)
-            || !ValidatorSet::is_valid(vote.validator)
+            || !self.state.is_validator(vote.validator)
             || !self.is_participating(vote.validator)
             || !signing::verify_vote(
                 self.state.chain_id(),
@@ -49,7 +49,7 @@ impl ConsensusEngine {
         }
         // Authenticate before anything changes: a forged or ineligible message
         // must not be able to move the round or make us sign anything.
-        if !ValidatorSet::is_valid(signed.vote.validator) {
+        if !self.state.is_validator(signed.vote.validator) {
             return Vec::new();
         }
         if !self.is_participating(signed.vote.validator) {
@@ -214,9 +214,9 @@ impl ConsensusEngine {
         &self,
         proposal_hash: [u8; 32],
     ) -> (qubit_core::ValidatorBitmap, Vec<SignedVote>) {
-        let mut mask = qubit_core::ValidatorBitmap::empty(VALIDATOR_COUNT);
+        let mut mask = qubit_core::ValidatorBitmap::empty(self.state.validator_count());
         let mut certificate = Vec::new();
-        for vid in 0..VALIDATOR_COUNT as u8 {
+        for vid in 0..self.state.validator_count() as u8 {
             if let Some(signed) = self.signed_precommits.get(&vid) {
                 if signed.vote.block_hash == proposal_hash && self.is_participating(vid) {
                     mask.set(vid as usize);
@@ -269,7 +269,7 @@ impl ConsensusEngine {
 
     /// Power of participating validators that have not yet voted in `votes`.
     fn power_yet_to_vote<T>(&self, votes: &HashMap<ValidatorId, T>) -> Amount {
-        (0..VALIDATOR_COUNT as ValidatorId)
+        (0..self.state.validator_count() as ValidatorId)
             .filter(|id| self.is_participating(*id) && !votes.contains_key(id))
             .map(|id| self.state.voting_power(id))
             .fold(0, Amount::saturating_add)

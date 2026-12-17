@@ -11,18 +11,42 @@ use qubit_crypto::{DsaPublicKey, KemPublicKey, DSA_PUBKEY_LEN, KEM_PUBKEY_LEN};
 
 use crate::codec::{Decode, Encode};
 use crate::error::CoreError;
-use crate::validator::{is_valid_validator, ValidatorId, VALIDATOR_COUNT};
+use crate::validator::{ValidatorId, MAX_VALIDATORS, VALIDATOR_COUNT};
 
-/// Fixed validator-set registry: DSA (vote/proposal) + KEM (gossip transport).
+/// Validator registry: DSA (vote/proposal) + KEM (gossip transport) keys, one
+/// entry per validator, ids `0..len()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatorSetKeys {
-    dsa: [DsaPublicKey; VALIDATOR_COUNT],
-    kem: [KemPublicKey; VALIDATOR_COUNT],
+    dsa: Vec<DsaPublicKey>,
+    kem: Vec<KemPublicKey>,
 }
 
 impl ValidatorSetKeys {
-    pub fn new(dsa: [DsaPublicKey; VALIDATOR_COUNT], kem: [KemPublicKey; VALIDATOR_COUNT]) -> Self {
-        Self { dsa, kem }
+    /// Build a registry from trusted, already-checked key lists. Panics if the
+    /// lists disagree in length or the count is not `1..=MAX_VALIDATORS`; use
+    /// [`Self::try_new`] for anything that came from outside.
+    pub fn new(dsa: impl Into<Vec<DsaPublicKey>>, kem: impl Into<Vec<KemPublicKey>>) -> Self {
+        Self::try_new(dsa.into(), kem.into()).expect("valid validator registry")
+    }
+
+    pub fn try_new(dsa: Vec<DsaPublicKey>, kem: Vec<KemPublicKey>) -> Result<Self, CoreError> {
+        if dsa.len() != kem.len() || dsa.is_empty() || dsa.len() > MAX_VALIDATORS {
+            return Err(CoreError::InvalidEncoding);
+        }
+        Ok(Self { dsa, kem })
+    }
+
+    /// Number of validators.
+    pub fn len(&self) -> usize {
+        self.dsa.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.dsa.is_empty()
+    }
+
+    pub fn contains(&self, id: ValidatorId) -> bool {
+        (id as usize) < self.dsa.len()
     }
 
     pub fn dsa(&self, id: ValidatorId) -> &DsaPublicKey {
@@ -35,17 +59,24 @@ impl ValidatorSetKeys {
 
     /// Deterministic dev/test registry — **not** for production.
     pub fn dev_derived() -> Self {
+        Self::dev_derived_n(VALIDATOR_COUNT)
+    }
+
+    /// A dev/test registry of `n` validators (1..=16: the dev seeds differ only
+    /// in their low four bits) — **not** for production.
+    pub fn dev_derived_n(n: usize) -> Self {
         use crate::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
-        let mut dsa = Vec::with_capacity(VALIDATOR_COUNT);
-        let mut kem = Vec::with_capacity(VALIDATOR_COUNT);
-        for id in 0..VALIDATOR_COUNT as ValidatorId {
+        assert!(
+            (1..=16).contains(&n),
+            "dev registries have 1 to 16 validators"
+        );
+        let mut dsa = Vec::with_capacity(n);
+        let mut kem = Vec::with_capacity(n);
+        for id in 0..n as ValidatorId {
             dsa.push(dev_validator_keypair(id).public);
             kem.push(dev_validator_kem_keypair(id).public);
         }
-        Self {
-            dsa: dsa.try_into().expect("VALIDATOR_COUNT"),
-            kem: kem.try_into().expect("VALIDATOR_COUNT"),
-        }
+        Self::new(dsa, kem)
     }
 
     /// Load a validator-set file (public keys only).
@@ -79,7 +110,7 @@ impl ValidatorSetKeys {
             }
         }
         let mut lines = String::from("# qubit validator set v1\n");
-        for id in 0..VALIDATOR_COUNT as ValidatorId {
+        for id in 0..self.len() as ValidatorId {
             lines.push_str(&format!(
                 "{id} dsa={} kem={}\n",
                 hex_encode(&self.dsa[id as usize].0),
@@ -93,8 +124,8 @@ impl ValidatorSetKeys {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut dsa: Vec<Option<DsaPublicKey>> = vec![None; VALIDATOR_COUNT];
-        let mut kem: Vec<Option<KemPublicKey>> = vec![None; VALIDATOR_COUNT];
+        let mut dsa: Vec<Option<DsaPublicKey>> = vec![None; MAX_VALIDATORS];
+        let mut kem: Vec<Option<KemPublicKey>> = vec![None; MAX_VALIDATORS];
 
         for (lineno, raw) in text.lines().enumerate() {
             let line = raw.split('#').next().unwrap_or("").trim();
@@ -108,7 +139,7 @@ impl ValidatorSetKeys {
             let id: ValidatorId = id_str
                 .parse()
                 .map_err(|_| format!("line {}: invalid id `{id_str}`", lineno + 1))?;
-            if !is_valid_validator(id) {
+            if id as usize >= MAX_VALIDATORS {
                 return Err(format!("line {}: id {id} out of range", lineno + 1));
             }
 
@@ -156,21 +187,21 @@ impl ValidatorSetKeys {
             kem[id as usize] = Some(KemPublicKey(kem_arr));
         }
 
-        let dsa = dsa
-            .into_iter()
-            .enumerate()
-            .map(|(i, v)| v.ok_or_else(|| format!("validator {i} missing from validator-set")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let kem = kem
-            .into_iter()
-            .enumerate()
-            .map(|(i, v)| v.ok_or_else(|| format!("validator {i} missing from validator-set")))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(Self {
-            dsa: dsa.try_into().expect("VALIDATOR_COUNT"),
-            kem: kem.try_into().expect("VALIDATOR_COUNT"),
-        })
+        // The set is the leading run of listed ids; a gap means a validator was
+        // left out by mistake, and so does a listed id after the gap.
+        let count = dsa.iter().take_while(|v| v.is_some()).count();
+        if count == 0 {
+            return Err("validator 0 missing from validator-set".into());
+        }
+        if let Some(extra) = dsa[count..].iter().position(|v| v.is_some()) {
+            return Err(format!(
+                "validator {count} missing from validator-set (id {} is listed)",
+                count + extra
+            ));
+        }
+        let dsa = dsa.into_iter().take(count).map(|v| v.unwrap()).collect();
+        let kem = kem.into_iter().take(count).map(|v| v.unwrap()).collect();
+        Self::try_new(dsa, kem).map_err(|e| format!("{e:?}"))
     }
 
     /// Confirm the local validator's public keys match this registry entry.
@@ -200,13 +231,11 @@ impl ValidatorSetKeys {
     }
 }
 
-/// Fixed-layout binary encoding for durable persistence (redb genesis commit).
-///
-/// Order is `[dsa0..dsa3][kem0..kem3]`, each entry a fixed-length pubkey, so the
-/// same atomic redb transaction that stores the genesis block + state snapshot
-/// can also embed the validator set without a length-prefixed variable schema.
+/// Binary encoding for durable persistence (redb genesis commit): the count,
+/// then every DSA key, then every KEM key, each a fixed-length public key.
 impl Encode for ValidatorSetKeys {
     fn encode(&self, out: &mut Vec<u8>) {
+        (self.dsa.len() as u32).encode(out);
         for pk in &self.dsa {
             pk.0.encode(out);
         }
@@ -218,26 +247,25 @@ impl Encode for ValidatorSetKeys {
 
 impl Decode for ValidatorSetKeys {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
-        let mut off = 0;
-        let mut dsa = Vec::with_capacity(VALIDATOR_COUNT);
-        for _ in 0..VALIDATOR_COUNT {
+        let (count, mut off) = u32::decode(buf)?;
+        let count = count as usize;
+        // Bound the allocation before trusting the count.
+        if count == 0 || count > MAX_VALIDATORS {
+            return Err(CoreError::InvalidEncoding);
+        }
+        let mut dsa = Vec::with_capacity(count);
+        for _ in 0..count {
             let (bytes, n) = <[u8; DSA_PUBKEY_LEN]>::decode(&buf[off..])?;
             off += n;
             dsa.push(DsaPublicKey(bytes));
         }
-        let mut kem = Vec::with_capacity(VALIDATOR_COUNT);
-        for _ in 0..VALIDATOR_COUNT {
+        let mut kem = Vec::with_capacity(count);
+        for _ in 0..count {
             let (bytes, n) = <[u8; KEM_PUBKEY_LEN]>::decode(&buf[off..])?;
             off += n;
             kem.push(KemPublicKey(bytes));
         }
-        Ok((
-            Self {
-                dsa: dsa.try_into().expect("VALIDATOR_COUNT"),
-                kem: kem.try_into().expect("VALIDATOR_COUNT"),
-            },
-            off,
-        ))
+        Ok((Self::try_new(dsa, kem)?, off))
     }
 }
 
@@ -262,6 +290,84 @@ pub(crate) fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A registry of `n` distinct dev validators (n <= 16: the dev seeds only
+    /// differ in their low four bits).
+    fn dev_registry(n: usize) -> ValidatorSetKeys {
+        use crate::validator_keys::{dev_validator_kem_keypair, dev_validator_keypair};
+        let dsa = (0..n as u8)
+            .map(|i| dev_validator_keypair(i).public)
+            .collect::<Vec<_>>();
+        let kem = (0..n as u8)
+            .map(|i| dev_validator_kem_keypair(i).public)
+            .collect::<Vec<_>>();
+        ValidatorSetKeys::new(dsa, kem)
+    }
+
+    #[test]
+    fn a_registry_can_have_any_size_from_one_to_the_maximum_that_fits() {
+        for n in [1usize, 4, 7, 13] {
+            let set = dev_registry(n);
+            assert_eq!(set.len(), n);
+            assert!(set.contains((n - 1) as u8) && !set.contains(n as u8));
+            let mut bytes = Vec::new();
+            set.encode(&mut bytes);
+            let (decoded, used) = ValidatorSetKeys::decode(&bytes).unwrap();
+            assert_eq!((decoded, used), (set, bytes.len()));
+        }
+    }
+
+    #[test]
+    fn a_file_with_seven_validators_loads_and_round_trips() {
+        let set = dev_registry(7);
+        let dir = std::env::temp_dir().join(format!("qubit-vset7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("validator-set");
+        set.write(&path).unwrap();
+        assert_eq!(ValidatorSetKeys::load(&path).unwrap(), set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_with_a_missing_validator_in_the_middle_is_refused() {
+        let text = std::fs::read_to_string({
+            let dir = std::env::temp_dir().join(format!("qubit-vsetgap-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("validator-set");
+            dev_registry(5).write(&path).unwrap();
+            path
+        })
+        .unwrap();
+        // Drop validator 2 but keep 3 and 4.
+        let gapped: String = text
+            .lines()
+            .filter(|l| !l.starts_with("2 "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let err = ValidatorSetKeys::parse(&gapped).unwrap_err();
+        assert!(err.contains("validator 2 missing"), "got: {err}");
+    }
+
+    #[test]
+    fn a_stored_registry_with_an_absurd_count_is_refused_before_allocating() {
+        let mut bytes = Vec::new();
+        1_000_000u32.encode(&mut bytes);
+        assert!(ValidatorSetKeys::decode(&bytes).is_err());
+        let mut zero = Vec::new();
+        0u32.encode(&mut zero);
+        assert!(ValidatorSetKeys::decode(&zero).is_err());
+    }
+
+    #[test]
+    fn mismatched_key_lists_are_refused() {
+        let set = dev_registry(3);
+        let dsa = vec![set.dsa(0).clone(), set.dsa(1).clone()];
+        let kem = vec![set.kem(0).clone()];
+        assert!(ValidatorSetKeys::try_new(dsa, kem).is_err());
+        assert!(ValidatorSetKeys::try_new(Vec::new(), Vec::new()).is_err());
+    }
 
     #[test]
     fn dev_derived_has_four_distinct_entries() {
