@@ -48,9 +48,6 @@ pub struct StakingParams {
     /// Share of a validator's locked stake burned for double-signing, in
     /// basis points. The key is banned as well.
     pub equivocation_slash_bps: u64,
-    /// Share burned for downtime, in basis points. The validator is jailed
-    /// for one epoch as well.
-    pub downtime_slash_bps: u64,
 }
 
 impl StakingParams {
@@ -65,7 +62,6 @@ impl StakingParams {
         cap_min_validators: 10,
         cap_bps: 2_000,
         equivocation_slash_bps: 500,
-        downtime_slash_bps: 10,
     };
 
     /// The smallest stake a new validator may register with. Never below 1, so
@@ -84,7 +80,6 @@ impl Encode for StakingParams {
         (self.cap_min_validators as u32).encode(out);
         self.cap_bps.encode(out);
         self.equivocation_slash_bps.encode(out);
-        self.downtime_slash_bps.encode(out);
     }
 }
 
@@ -105,8 +100,6 @@ impl Decode for StakingParams {
         off += n;
         let (equivocation_slash_bps, n) = u64::decode(&buf[off..])?;
         off += n;
-        let (downtime_slash_bps, n) = u64::decode(&buf[off..])?;
-        off += n;
         let params = StakingParams {
             unbonding_blocks,
             min_bond_divisor,
@@ -115,7 +108,6 @@ impl Decode for StakingParams {
             cap_min_validators: cap_min_validators as usize,
             cap_bps,
             equivocation_slash_bps,
-            downtime_slash_bps,
         };
         params.validate()?;
         Ok((params, off))
@@ -132,8 +124,7 @@ impl StakingParams {
             && self.max_active <= crate::validator::MAX_VALIDATORS
             && self.cap_min_validators >= 1
             && (1..=10_000).contains(&self.cap_bps)
-            && self.equivocation_slash_bps <= 10_000
-            && self.downtime_slash_bps <= 10_000;
+            && self.equivocation_slash_bps <= 10_000;
         if ok {
             Ok(())
         } else {

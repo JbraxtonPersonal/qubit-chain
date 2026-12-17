@@ -363,13 +363,13 @@ commit it did not sign while a member of the active set. A block's commit is
 read against the set that signed it, and it is counted only if that is also the
 set in force for the block carrying it; the single commit that straddles an
 epoch boundary belongs to two windows and is counted in neither. At the epoch
-boundary, before the next set is chosen, every member of the finished epoch that
-missed more than half of the epoch's blocks has 0.1% of its stake burned
-(bonded and unbonding, like double-signing) and is jailed until one epoch
-later, so it is already out of the next set. Then every counter goes back to
-zero. The window is one fixed epoch, not a rolling one, because that is exact
-and cheap to check on every node. A validator that is down for half of two
-adjacent epochs is not caught. This is a known gap, accepted for version 2.
+boundary every counter goes back to zero. **Downtime is counted but not punished
+in version 2.** The commit a proposer includes decides who looks absent, and a
+penalty would give proposers a lever against honest validators. A penalty needs
+proof of absence that no proposer can shape, and waits for one. Until then a
+validator that is offline simply earns nothing for those blocks. The window is
+one fixed epoch, not a rolling one, because that is exact and cheap to check on
+every node.
 
 Burned coins leave the supply for good, which is why the minimum bond, a
 fraction of supply, follows it down.

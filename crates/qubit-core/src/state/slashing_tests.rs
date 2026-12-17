@@ -1,5 +1,5 @@
-//! Punishment under staking: double-signing is punished by key, downtime by
-//! counting each epoch's missed commits on the registry entry.
+//! Punishment under staking: double-signing is punished by key; downtime is
+//! only counted (per epoch, on the registry entry) and costs nothing.
 
 use super::*;
 use crate::consensus_signing::vote_signing_bytes;
@@ -207,10 +207,9 @@ fn run_epoch(sm: &mut StateMachine, absent: &[usize], absent_for: u64) {
 }
 
 #[test]
-fn missing_most_of_an_epoch_costs_a_tenth_of_a_percent_and_a_jail_term() {
+fn missing_most_of_an_epoch_costs_nothing_but_is_counted() {
     let (mut sm, kps) = state_with_real_keys(3);
     let key = kps[0].public.0;
-    // The seat of kps[0]: keys are ordered, find it.
     sm.settle_staking(EPOCH, V2).unwrap();
     let seat = sm
         .active_set_at(EPOCH + 1)
@@ -220,20 +219,17 @@ fn missing_most_of_an_epoch_costs_a_tenth_of_a_percent_and_a_jail_term() {
     let mut sm = state_with_real_keys(3).0;
     run_epoch(&mut sm, &[seat], EPOCH - 1);
 
+    // A proposer shapes which votes a certificate shows, so absence is not
+    // proof enough to burn stake or remove a seat.
     let entry = sm.registry().get(&key).unwrap();
-    assert_eq!(entry.bonded, STAKE - STAKE / 1000, "0.1% burned");
-    assert_eq!(entry.status, ValidatorStatus::Jailed);
-    assert_eq!(entry.jailed_until, 2 * EPOCH + EPOCH, "one epoch of jail");
-    assert!(!entry.banned);
+    assert_eq!(entry.bonded, STAKE, "nothing burned");
+    assert_ne!(entry.status, ValidatorStatus::Jailed);
     assert!(sm
         .active_set_at(2 * EPOCH + 1)
         .unwrap()
         .position_of(&key)
-        .is_none());
+        .is_some());
     assert_eq!(entry.missed_blocks, 0, "a fresh window starts");
-    for other in &kps[1..] {
-        assert_eq!(sm.registry().get(&other.public.0).unwrap().bonded, STAKE);
-    }
 }
 
 #[test]

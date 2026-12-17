@@ -1,6 +1,6 @@
 # Open validator set: accepted rules (steps 1 to 5a built, not yet reachable from the node)
 
-Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) step 2 (the epoch boundary that computes the active set, the join limit, the 20% cap and the kept set history) and step 3 (per-height validator views so certificates and the previous block's commit are read against the set that signed them, the consensus engine reading its quorum, skip threshold and seat from those views, and a stake-weighted proposer) and step 5a (activation: the handover that turns the fixed genesis validators into the first registry and active set, staking numbers committed in the state root v4 and snapshot v8, and a four-engine test that runs straight through the switch) and step 4 (punishment by registry key: double-signing evidence that carries the signer's key, the 5% burn and ban reaching unbonding stake too, and per-epoch downtime counting with the 0.1% burn and a one-epoch jail) are built and tested but not active, because the software still refuses protocol version 2. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
+Status: draft written 17 Dec 2026; accepted by the founder the same day. Build progress: step 1 (the registry, the tagged transaction format and the Bond, BeginUnbond and Unjail transactions, state root v3) step 2 (the epoch boundary that computes the active set, the join limit, the 20% cap and the kept set history) and step 3 (per-height validator views so certificates and the previous block's commit are read against the set that signed them, the consensus engine reading its quorum, skip threshold and seat from those views, and a stake-weighted proposer) and step 5a (activation: the handover that turns the fixed genesis validators into the first registry and active set, staking numbers committed in the state root v4 and snapshot v8, and a four-engine test that runs straight through the switch) and step 4 (punishment by registry key: double-signing evidence that carries the signer's key, the 5% burn and ban reaching unbonding stake too, and per-epoch downtime counting, which is recorded but costs nothing) are built and tested but not active, because the software still refuses protocol version 2. It becomes protocol version 2, activating at a height the network agrees on, so version 1 keeps running unchanged until then.
 
 ## What changes
 
@@ -12,7 +12,7 @@ Today the validator set is fixed at genesis and every validator has an equal sha
 | --- | --- |
 | Pending | Has bonded at least the minimum but is not yet in the active set |
 | Active | In the top 100 by stake at the current epoch; votes, proposes and earns |
-| Jailed | Removed for downtime; stake stays bonded and slashable; can rejoin by asking |
+| Jailed | Removed by a jail term (none issued for downtime in version 2); stake stays bonded and slashable; can rejoin by asking |
 | Unbonding | Asked to leave; out of the set from the next epoch; stake locked for 21 days |
 | Banned | Signed two conflicting votes; this key can never validate again |
 
@@ -43,7 +43,7 @@ At each boundary:
 
 **Equivocation (two conflicting votes at the same height and round): 5% of bonded stake slashed, key banned forever.** The remaining 95% comes back after unbonding. Slashed coins are burned.
 
-**Downtime: 0.1% slashed and jailed.** Downtime means missing more than half the blocks of an epoch (a fixed window, not a rolling one, so it is exact and cheap to check; the epoch length is set from the real block time). A jailed validator can ask to rejoin after one epoch.
+**Downtime: counted, not punished (decided 17 Dec 2026).** The counter is per epoch and goes into the state root. A proposer chooses which votes a certificate shows, so absence is not strong proof, and a penalty would let a proposer hurt honest validators. The penalty (0.1% burned plus a one-epoch jail for missing more than half an epoch) comes back once absence can be proven in a way no proposer can shape.
 
 **Delegation: not in version 2.** Validators bond their own coins. Letting others delegate to a validator (and share rewards and slashing) is a separate feature with its own rules, and it is easier to design once the base set works.
 
