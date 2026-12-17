@@ -8,6 +8,7 @@ pub(crate) const MAX_ROUND_LOOKAHEAD: u32 = 64;
 impl ConsensusEngine {
     pub fn start_height(&mut self, height: u64) -> Vec<ConsensusEvent> {
         self.height = height;
+        self.ahead.clear();
         self.enter_round(0)
     }
 
@@ -64,8 +65,33 @@ impl ConsensusEngine {
         round <= self.round.saturating_add(MAX_ROUND_LOOKAHEAD)
     }
 
+    /// Remember that `validator` is at `round`, which is ahead of us. Returns
+    /// the round to move to once [`SKIP_THRESHOLD`] distinct validators are
+    /// ahead: the highest round that many of them have reached, so at least one
+    /// honest validator is already there.
+    pub(crate) fn note_validator_ahead(
+        &mut self,
+        validator: ValidatorId,
+        round: u32,
+    ) -> Option<u32> {
+        let seen = self.ahead.entry(validator).or_insert(round);
+        *seen = (*seen).max(round);
+        let mut rounds: Vec<u32> = self
+            .ahead
+            .values()
+            .copied()
+            .filter(|r| *r > self.round)
+            .collect();
+        if rounds.len() < SKIP_THRESHOLD {
+            return None;
+        }
+        rounds.sort_unstable_by(|a, b| b.cmp(a));
+        Some(rounds[SKIP_THRESHOLD - 1])
+    }
+
     pub(crate) fn enter_round(&mut self, round: u32) -> Vec<ConsensusEvent> {
         self.round = round;
+        self.ahead.retain(|_, r| *r > round);
         self.step = ConsensusStep::Propose;
         self.proposal = None;
         self.prevotes.clear();

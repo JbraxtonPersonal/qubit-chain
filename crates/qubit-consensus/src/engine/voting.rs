@@ -25,7 +25,11 @@ impl ConsensusEngine {
             if !self.round_is_reachable(signed.vote.round) {
                 return Vec::new();
             }
-            let mut events = self.enter_round(signed.vote.round);
+            let Some(target) = self.note_validator_ahead(signed.vote.validator, signed.vote.round)
+            else {
+                return Vec::new();
+            };
+            let mut events = self.enter_round(target);
             events.extend(self.handle_vote(signed));
             return events;
         }

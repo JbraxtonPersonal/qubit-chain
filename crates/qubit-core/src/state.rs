@@ -163,6 +163,10 @@ impl StateMachine {
         let proposal_hash = block.proposal_hash();
         let mut seen = [false; VALIDATOR_COUNT];
         let mut derived_mask = 0u8;
+        // A quorum only means something within one round: precommits cast in
+        // different rounds were never a single decision, so they cannot be
+        // pooled into one certificate.
+        let mut cert_round: Option<u32> = None;
 
         for signed in &block.commit_precommits {
             let vote = &signed.vote;
@@ -180,6 +184,15 @@ impl StateMachine {
                 return Err(CoreError::InvalidCommitCertificate(
                     "precommit is not for this block's proposal hash".into(),
                 ));
+            }
+            match cert_round {
+                None => cert_round = Some(vote.round),
+                Some(round) if round != vote.round => {
+                    return Err(CoreError::InvalidCommitCertificate(
+                        "certificate mixes precommits from different rounds".into(),
+                    ));
+                }
+                Some(_) => {}
             }
             if !is_valid_validator(vote.validator) {
                 return Err(CoreError::InvalidValidator { id: vote.validator });

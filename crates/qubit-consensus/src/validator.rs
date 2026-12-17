@@ -10,6 +10,11 @@ pub use qubit_core::validator::{ValidatorId, VALIDATOR_COUNT};
 /// Minimum votes required for quorum (>2/3 of 4 validators = 3).
 pub const QUORUM: usize = 3;
 
+/// Distinct validators that must be ahead of us before we skip to their round:
+/// more than one third of the validators, so at least one of them is honest.
+/// A single validator's word is never enough to move a node.
+pub const SKIP_THRESHOLD: usize = VALIDATOR_COUNT / 3 + 1;
+
 #[derive(Clone, Debug)]
 pub struct ValidatorSet;
 

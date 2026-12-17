@@ -178,7 +178,6 @@ fn with_certificate(sim: &Sim, block: &Block, votes: &[(usize, u32)]) -> Block {
 /// A certificate must be one round's quorum. This one stitches together
 /// precommits cast in rounds 0, 3 and 7, which no single round ever produced.
 #[test]
-#[ignore = "D6: certificate verification does not check that precommits share a round"]
 fn certificate_mixing_rounds_is_rejected() {
     let helper = Sim::new(1, quiet());
     let tampered = with_certificate(&helper, &first_block(), &[(0, 0), (2, 3), (3, 7)]);
@@ -212,7 +211,6 @@ fn block_identity_does_not_depend_on_certificate_subset() {
 /// One validator's message for a far-future round must not move a node. The
 /// skip rule needs more than one third of the voting weight (2 of 4 here).
 #[test]
-#[ignore = "D9: a single authenticated validator can pull a node into a later round"]
 fn one_validator_cannot_pull_a_node_into_a_later_round() {
     let mut sim = Sim::new(1, quiet());
     sim.byz.insert(1);

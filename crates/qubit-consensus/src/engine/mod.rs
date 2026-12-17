@@ -53,7 +53,9 @@ pub(crate) use qubit_core::ValidatorSetKeys;
 
 pub(crate) use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
 pub(crate) use crate::signing;
-pub(crate) use crate::validator::{ValidatorId, ValidatorSet, QUORUM, VALIDATOR_COUNT};
+pub(crate) use crate::validator::{
+    ValidatorId, ValidatorSet, QUORUM, SKIP_THRESHOLD, VALIDATOR_COUNT,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsensusStep {
@@ -136,6 +138,9 @@ pub struct ConsensusEngine {
     /// What this validator has already signed, per slot. Unlike
     /// `signed_prevotes`/`signed_precommits` this survives round re-entry.
     vote_slots: HashMap<qubit_core::VoteSlot, [u8; 32]>,
+    /// Highest later round each validator has been seen at, this height. Only
+    /// when [`SKIP_THRESHOLD`] distinct validators are ahead do we follow them.
+    ahead: HashMap<ValidatorId, u32>,
     vote_journal: Option<Box<dyn VoteJournal>>,
 }
 
@@ -179,6 +184,7 @@ impl ConsensusEngine {
             pending_evidence_hashes: HashSet::new(),
             halted_insufficient_validators: false,
             vote_slots: HashMap::new(),
+            ahead: HashMap::new(),
             vote_journal: None,
         }
     }

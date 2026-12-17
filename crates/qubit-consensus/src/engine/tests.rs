@@ -642,12 +642,78 @@ fn validator_catches_up_to_higher_round() {
         })
         .expect("ahead should broadcast prevote");
 
+    // One validator ahead is not enough to move us...
     lagging.handle_message(ConsensusMessage::Vote(vote));
     assert_eq!(
         lagging.round(),
-        3,
-        "lagging validator should jump to peer round"
+        0,
+        "a single validator must not move a node"
     );
+
+    // ...a second distinct validator at the same round is.
+    let second = Vote {
+        vote_type: VoteType::Prevote,
+        height: 1,
+        round: 3,
+        block_hash: [0u8; 32],
+        validator: 2,
+    };
+    let sig = signing::sign_vote(&second, &keys::validator_keypair(2));
+    lagging.handle_message(ConsensusMessage::Vote(SignedVote {
+        vote: second,
+        signature: sig,
+    }));
+    assert_eq!(
+        lagging.round(),
+        3,
+        "lagging validator should jump once two validators are ahead"
+    );
+}
+
+#[test]
+fn the_same_validator_twice_does_not_count_as_two() {
+    let (state, genesis) = dev_genesis();
+    let mut lagging = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    lagging.start_height(1);
+    for round in [3u32, 4, 5] {
+        let vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round,
+            block_hash: [0u8; 32],
+            validator: 1,
+        };
+        let sig = signing::sign_vote(&vote, &keys::validator_keypair(1));
+        lagging.handle_message(ConsensusMessage::Vote(SignedVote {
+            vote,
+            signature: sig,
+        }));
+    }
+    assert_eq!(lagging.round(), 0);
+}
+
+#[test]
+fn skip_target_is_the_round_two_validators_have_reached() {
+    let (state, genesis) = dev_genesis();
+    let mut lagging = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    lagging.start_height(1);
+    // Validator 1 is at round 9, validator 2 only at round 4: the highest round
+    // that two validators have reached is 4, so we go there, not to 9.
+    for (validator, round) in [(1u8, 9u32), (2u8, 4u32)] {
+        let vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round,
+            block_hash: [0u8; 32],
+            validator,
+        };
+        let sig = signing::sign_vote(&vote, &keys::validator_keypair(validator));
+        lagging.handle_message(ConsensusMessage::Vote(SignedVote {
+            vote,
+            signature: sig,
+        }));
+    }
+    assert_eq!(lagging.round(), 4);
 }
 
 fn signed_prevote_at_round(round: u32) -> (ConsensusEngine, SignedVote) {
@@ -1348,18 +1414,20 @@ fn nil_precommitted_validator_follows_network_round_jump() {
     );
 
     // Network has already moved on: a higher-round vote arrives.
-    let ahead_vote = Vote {
-        vote_type: VoteType::Prevote,
-        height: 1,
-        round: 2,
-        block_hash: nil,
-        validator: 1,
-    };
-    let ahead_sig = signing::sign_vote(&ahead_vote, &keys::validator_keypair(1));
-    let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
-        vote: ahead_vote,
-        signature: ahead_sig,
-    }));
+    for peer in [1u8, 2u8] {
+        let ahead_vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 1,
+            round: 2,
+            block_hash: nil,
+            validator: peer,
+        };
+        let ahead_sig = signing::sign_vote(&ahead_vote, &keys::validator_keypair(peer));
+        let _ = victim.handle_message(ConsensusMessage::Vote(SignedVote {
+            vote: ahead_vote,
+            signature: ahead_sig,
+        }));
+    }
 
     // Must follow network round advancement (not stall waiting on local round-0 quorum).
     assert_eq!(victim.round(), 2, "victim should jump to network round");
