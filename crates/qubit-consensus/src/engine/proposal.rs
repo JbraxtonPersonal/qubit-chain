@@ -22,18 +22,13 @@ impl ConsensusEngine {
             return Vec::new();
         }
         // Authenticate before anything changes (see `handle_vote`).
-        if ValidatorSet::proposer_among(
-            self.state.validator_count(),
-            proposal.height,
-            proposal.round,
-        ) != proposal.proposer
-        {
+        if self.proposer_for(proposal.height, proposal.round) != proposal.proposer {
             return Vec::new();
         }
         if !self.is_participating(proposal.proposer) {
             return Vec::new();
         }
-        if !proposal.verify(self.state.chain_id(), &self.validator_set) {
+        if !proposal.verify(self.state.chain_id(), &self.view) {
             return Vec::new();
         }
         if proposal.round > self.round {
@@ -55,10 +50,7 @@ impl ConsensusEngine {
             return Vec::new();
         }
         for evidence in &proposal.block.evidence {
-            if evidence
-                .verify(self.state.chain_id(), &self.validator_set)
-                .is_err()
-            {
+            if evidence.verify(self.state.chain_id(), &self.view).is_err() {
                 return Vec::new();
             }
         }
@@ -118,7 +110,7 @@ impl ConsensusEngine {
         // Safety invariant: one signed prevote per height/round, enforced at the
         // signing boundary so every caller (timeouts, proposals, round entry)
         // shares the same rule.
-        if self.signed_prevotes.contains_key(&self.validator) {
+        if !self.is_member || self.signed_prevotes.contains_key(&self.validator) {
             return Vec::new();
         }
         self.round_waiting_ticks = 0;
@@ -156,7 +148,7 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn cast_precommit(&mut self, block_hash: [u8; 32]) -> Vec<ConsensusEvent> {
-        if self.signed_precommits.contains_key(&self.validator) {
+        if !self.is_member || self.signed_precommits.contains_key(&self.validator) {
             return Vec::new();
         }
         self.round_waiting_ticks = 0;

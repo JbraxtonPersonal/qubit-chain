@@ -308,7 +308,12 @@ is the fixed genesis set weighed by current bonds, exactly as before. A block's
 commit certificate is read at the block's own height, and the previous block's
 commit (carried in the next block) at the previous block's height, so a
 certificate stays valid after the set changes. This closes the reviewer's R3-04.
-Quorum and skip thresholds are computed from the same view. Equivocation
+Quorum and skip thresholds are computed from the same view. The engine finds
+its own seat in the view by public key at the start of every height; a node
+that is not in the epoch's set follows the chain but does not vote or propose,
+and a late precommit for the previous block is read against the previous
+block's set. Presence information recorded against one epoch's numbers is
+dropped when the set changes. Equivocation
 evidence and downtime counting still work by genesis validator number and are
 refused or left alone under staking until step 4 moves them to registry keys.
 

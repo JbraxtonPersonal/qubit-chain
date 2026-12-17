@@ -1,6 +1,5 @@
 use qubit_core::codec::Encode;
-use qubit_core::validator_keys::verify_validator_signature;
-use qubit_core::validator_set::ValidatorSetKeys;
+use qubit_core::view::SigningKeys;
 use qubit_core::Vote;
 use qubit_crypto::{DsaKeypair, DSA_SIG_LEN};
 
@@ -51,11 +50,11 @@ pub fn sign_proposal(
 
 pub fn verify_vote(
     chain_id: &[u8; 32],
-    set: &ValidatorSetKeys,
+    set: &impl SigningKeys,
     vote: &Vote,
     signature: &[u8; DSA_SIG_LEN],
 ) -> bool {
-    verify_validator_signature(
+    verify_with(
         set,
         vote.validator,
         &vote_signing_bytes(chain_id, vote),
@@ -63,9 +62,21 @@ pub fn verify_vote(
     )
 }
 
+/// Check `signature` over `message` against the key `set` assigns to `id`. A
+/// number the set does not know has no key and never verifies.
+fn verify_with(
+    set: &impl SigningKeys,
+    id: ValidatorId,
+    message: &[u8],
+    signature: &[u8; DSA_SIG_LEN],
+) -> bool {
+    set.signing_key(id)
+        .is_some_and(|key| key.verify(message, &qubit_crypto::DsaSignature(*signature)))
+}
+
 pub fn verify_proposal(
     chain_id: &[u8; 32],
-    set: &ValidatorSetKeys,
+    set: &impl SigningKeys,
     signed: &SignedProposal,
 ) -> bool {
     // The signer is whoever proposes this round. The block's own `proposer`
@@ -73,8 +84,8 @@ pub fn verify_proposal(
     // re-proposes the block it is locked on, so it only has to be a real
     // validator, not the signer.
     signed.block.header.height == signed.height
-        && set.contains(signed.block.header.proposer)
-        && verify_validator_signature(
+        && set.signing_key(signed.block.header.proposer).is_some()
+        && verify_with(
             set,
             signed.proposer,
             &proposal_signing_bytes(
@@ -91,7 +102,8 @@ pub fn verify_proposal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qubit_core::validator_keys::validator_keypair;
+    use qubit_core::validator_keys::{validator_keypair, verify_validator_signature};
+    use qubit_core::ValidatorSetKeys;
     use qubit_core::VoteType;
 
     const CHAIN_A: [u8; 32] = [0xAA; 32];

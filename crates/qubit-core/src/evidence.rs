@@ -7,7 +7,7 @@ use crate::consensus_signing::verify_signed_vote;
 use crate::consensus_vote::{SignedVote, VoteType};
 use crate::error::CoreError;
 use crate::validator::ValidatorId;
-use crate::ValidatorSetKeys;
+use crate::SigningKeys;
 
 /// Phase-1 cap on evidence items per block to bound block growth from spam.
 ///
@@ -31,7 +31,7 @@ impl EquivocationEvidence {
     }
 
     /// Independent verification: both signatures valid and votes truly conflict.
-    pub fn verify(&self, chain_id: &[u8; 32], set: &ValidatorSetKeys) -> Result<(), CoreError> {
+    pub fn verify(&self, chain_id: &[u8; 32], set: &impl SigningKeys) -> Result<(), CoreError> {
         if !verify_signed_vote(chain_id, set, &self.vote_a.vote, &self.vote_a.signature) {
             return Err(CoreError::InvalidEvidence(
                 "equivocation vote_a signature invalid".into(),
@@ -50,7 +50,7 @@ impl EquivocationEvidence {
                 "equivocation votes must be from same validator".into(),
             ));
         }
-        if !set.contains(a.validator) {
+        if set.signing_key(a.validator).is_none() {
             return Err(CoreError::InvalidValidator { id: a.validator });
         }
         if a.vote_type != b.vote_type {
@@ -103,6 +103,7 @@ mod tests {
     use crate::consensus_signing::vote_signing_bytes;
     use crate::consensus_vote::Vote;
     use crate::validator_keys::validator_keypair;
+    use crate::validator_set::ValidatorSetKeys;
 
     fn signed(vote: Vote) -> SignedVote {
         let sig = validator_keypair(vote.validator)

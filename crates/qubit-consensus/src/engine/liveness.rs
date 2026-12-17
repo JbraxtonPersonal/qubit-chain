@@ -159,7 +159,7 @@ impl ConsensusEngine {
 
         if self.precommit_quorum_for(nil) >= quorum {
             let next = self.round + 1;
-            if next < self.state.validator_count() as u32 * 10 {
+            if next < self.view.len() as u32 * 10 {
                 return self.enter_round(next);
             }
             return Vec::new();
@@ -171,7 +171,7 @@ impl ConsensusEngine {
 
         if self.irreconcilable_precommit_split(quorum) {
             let next = self.round + 1;
-            if next < self.state.validator_count() as u32 * 10 {
+            if next < self.view.len() as u32 * 10 {
                 tracing::warn!(
                     height = self.height,
                     round = self.round,
@@ -251,13 +251,14 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn participating_count(&self) -> usize {
-        (0..self.state.validator_count() as u8)
+        self.view
+            .ids()
             .filter(|&id| self.is_participating(id))
             .count()
     }
 
     pub(crate) fn min_active_floor(&self) -> usize {
-        min_active_validator_floor(self.state.validator_count())
+        min_active_validator_floor(self.view.len())
     }
 
     pub(crate) fn has_min_active_validators(&self) -> bool {
@@ -272,7 +273,7 @@ impl ConsensusEngine {
         if !self.has_min_active_validators() {
             return Amount::MAX;
         }
-        self.state.quorum_power()
+        self.view.quorum_power()
     }
 
     /// The same threshold as a head count, for status displays only.
@@ -291,7 +292,7 @@ impl ConsensusEngine {
         if self.absent_validators.contains(&id) {
             return false;
         }
-        self.state.validator_active(id).unwrap_or(false)
+        self.view.power(id) > 0
     }
 
     pub(crate) fn refresh_halt_state(&mut self) {

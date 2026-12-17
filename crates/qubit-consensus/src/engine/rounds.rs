@@ -72,6 +72,7 @@ impl ConsensusEngine {
             self.valid_block_hash = None;
         }
         self.height = height;
+        self.refresh_view();
         if self.locked_block_hash.is_none() {
             self.restore_lock_from_journal(height);
         }
@@ -166,11 +167,11 @@ impl ConsensusEngine {
             .ahead
             .iter()
             .filter(|(_, r)| **r > self.round)
-            .map(|(v, r)| (*r, self.state.voting_power(*v)))
+            .map(|(v, r)| (*r, self.view.power(*v)))
             .collect();
         // Walk from the highest round down, adding weight until it is enough.
         ahead.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        let needed = self.state.skip_power();
+        let needed = self.view.skip_power();
         let mut weight: Amount = 0;
         for (round, power) in ahead {
             weight = weight.saturating_add(power);
@@ -225,7 +226,7 @@ impl ConsensusEngine {
         let proposer = self.proposer_now();
         if !self.is_participating(proposer) {
             let next = self.round.saturating_add(1);
-            if next < self.state.validator_count() as u32 * 10 {
+            if next < self.view.len() as u32 * 10 {
                 return self.enter_round_fresh(next);
             }
         }
@@ -235,7 +236,7 @@ impl ConsensusEngine {
             round: self.round,
         }];
 
-        if proposer == self.validator {
+        if self.is_member && proposer == self.validator {
             if let Some(block) = self.build_proposal_block() {
                 let signed = self.sign_proposal(block.clone());
                 self.proposal = Some(block);

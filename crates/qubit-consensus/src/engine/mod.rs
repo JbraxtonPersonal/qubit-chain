@@ -27,6 +27,8 @@ mod mempool;
 mod proposal;
 mod rounds;
 use rounds::FutureMessages;
+#[cfg(test)]
+mod view_tests;
 mod voting;
 
 #[cfg(test)]
@@ -48,10 +50,12 @@ pub(crate) use qubit_core::snapshot::ChainSnapshot;
 pub(crate) use qubit_core::state::StateMachine;
 pub(crate) use qubit_core::transaction::SignedTransaction;
 
+pub(crate) use qubit_core::protocol::STAKING_VERSION;
 pub(crate) use qubit_core::validator::min_active_validator_floor;
 pub(crate) use qubit_core::validator_keys as keys;
 pub(crate) use qubit_core::Amount;
 pub(crate) use qubit_core::ValidatorSetKeys;
+pub(crate) use qubit_core::ValidatorView;
 
 pub(crate) use crate::message::{ConsensusMessage, SignedProposal, SignedVote, Vote, VoteType};
 pub(crate) use crate::signing;
@@ -113,6 +117,14 @@ pub struct ConsensusEngine {
     pub validator: ValidatorId,
     signing_key: DsaKeypair,
     validator_set: ValidatorSetKeys,
+    /// The validators of the current height, as votes are read against them.
+    /// Replaced at every height, because under staking the set changes by epoch.
+    view: ValidatorView,
+    /// Whether this node holds a seat at the current height. Always true before
+    /// staking; afterwards a node that has not been picked into the set follows
+    /// the chain without voting or proposing.
+    is_member: bool,
+    own_key: [u8; qubit_crypto::DSA_PUBKEY_LEN],
     height: u64,
     round: u32,
     step: ConsensusStep,
@@ -175,10 +187,15 @@ impl ConsensusEngine {
         validator_set: ValidatorSetKeys,
     ) -> Self {
         assert!(state.is_validator(validator));
+        let view = state.view_at(0);
+        let own_key = signing_key.public.0;
         Self {
             validator,
             signing_key,
             validator_set,
+            view,
+            is_member: true,
+            own_key,
             height: 0,
             round: 0,
             step: ConsensusStep::Propose,
@@ -347,14 +364,48 @@ impl ConsensusEngine {
         self.validator
     }
 
+    /// Whether this node has a seat among the validators of the current height.
+    pub fn is_member(&self) -> bool {
+        self.is_member
+    }
+
+    /// Load the validators of the current height and find this node's seat in
+    /// them by its public key. Before staking the configured validator number
+    /// is authoritative, as it always was.
+    pub(crate) fn refresh_view(&mut self) {
+        let view = self.state.view_at(self.height);
+        if self.state.protocol_version_at(self.height) >= STAKING_VERSION {
+            match view.position_of(&self.own_key) {
+                Some(id) => {
+                    self.validator = id;
+                    self.is_member = true;
+                }
+                None => self.is_member = false,
+            }
+            if view != self.view {
+                // Validator numbers mean something different in a new epoch, so
+                // what was recorded against the old numbers must not carry over.
+                self.absent_validators.clear();
+            }
+        } else {
+            self.is_member = true;
+        }
+        self.view = view;
+    }
+
     /// True when this validator should be actively proposing for the current round.
     pub fn is_current_proposer(&self) -> bool {
-        self.proposer_now() == self.validator
+        self.is_member && self.proposer_now() == self.validator
     }
 
     /// The validator that should propose at the current height and round.
     pub(crate) fn proposer_now(&self) -> ValidatorId {
-        ValidatorSet::proposer_among(self.state.validator_count(), self.height, self.round)
+        self.proposer_for(self.height, self.round)
+    }
+
+    /// Who proposes at `height` and `round`, among the current view.
+    pub(crate) fn proposer_for(&self, height: u64, round: u32) -> ValidatorId {
+        ValidatorSet::proposer_among(self.view.len(), height, round)
     }
 
     /// Snapshot for integration-test diagnostics.

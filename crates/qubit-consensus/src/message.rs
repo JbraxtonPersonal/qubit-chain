@@ -18,7 +18,7 @@ pub struct SignedProposal {
 }
 
 impl SignedProposal {
-    pub fn verify(&self, chain_id: &[u8; 32], set: &qubit_core::ValidatorSetKeys) -> bool {
+    pub fn verify(&self, chain_id: &[u8; 32], set: &impl qubit_core::SigningKeys) -> bool {
         signing::verify_proposal(chain_id, set, self)
     }
 }

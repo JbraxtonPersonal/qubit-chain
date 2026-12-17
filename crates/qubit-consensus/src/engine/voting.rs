@@ -13,6 +13,18 @@ impl ConsensusEngine {
         let Some(first) = self.last_commit.first() else {
             return;
         };
+        // The vote belongs to the previous block, so it is read against that
+        // block's validators. Usually they are this height's too; across an
+        // epoch boundary they are a different set with different numbers, and
+        // our own presence tracking (kept in the new numbers) says nothing
+        // about them.
+        let previous = self.state.view_at(self.finalized_height);
+        let same_set = previous == self.view;
+        let eligible = if same_set {
+            self.view.contains(vote.validator) && self.is_participating(vote.validator)
+        } else {
+            previous.power(vote.validator) > 0
+        };
         if vote.vote_type != VoteType::Precommit
             || vote.height != self.finalized_height
             || vote.block_hash != self.last_finalized_hash
@@ -21,14 +33,8 @@ impl ConsensusEngine {
                 .last_commit
                 .iter()
                 .any(|s| s.vote.validator == vote.validator)
-            || !self.state.is_validator(vote.validator)
-            || !self.is_participating(vote.validator)
-            || !signing::verify_vote(
-                self.state.chain_id(),
-                &self.validator_set,
-                vote,
-                &signed.signature,
-            )
+            || !eligible
+            || !signing::verify_vote(self.state.chain_id(), &previous, vote, &signed.signature)
         {
             return;
         }
@@ -49,7 +55,7 @@ impl ConsensusEngine {
         }
         // Authenticate before anything changes: a forged or ineligible message
         // must not be able to move the round or make us sign anything.
-        if !self.state.is_validator(signed.vote.validator) {
+        if !self.view.contains(signed.vote.validator) {
             return Vec::new();
         }
         if !self.is_participating(signed.vote.validator) {
@@ -57,7 +63,7 @@ impl ConsensusEngine {
         }
         if !signing::verify_vote(
             self.state.chain_id(),
-            &self.validator_set,
+            &self.view,
             &signed.vote,
             &signed.signature,
         ) {
@@ -130,10 +136,7 @@ impl ConsensusEngine {
 
     pub(crate) fn queue_equivocation_evidence(&mut self, vote_a: SignedVote, vote_b: SignedVote) {
         let evidence = EquivocationEvidence { vote_a, vote_b };
-        if evidence
-            .verify(self.state.chain_id(), &self.validator_set)
-            .is_err()
-        {
+        if evidence.verify(self.state.chain_id(), &self.view).is_err() {
             return;
         }
         tracing::warn!(
@@ -215,9 +218,9 @@ impl ConsensusEngine {
         &self,
         proposal_hash: [u8; 32],
     ) -> (qubit_core::ValidatorBitmap, Vec<SignedVote>) {
-        let mut mask = qubit_core::ValidatorBitmap::empty(self.state.validator_count());
+        let mut mask = qubit_core::ValidatorBitmap::empty(self.view.len());
         let mut certificate = Vec::new();
-        for vid in self.state.validator_ids() {
+        for vid in self.view.ids() {
             if let Some(signed) = self.signed_precommits.get(&vid) {
                 if signed.vote.block_hash == proposal_hash && self.is_participating(vid) {
                     mask.set(vid as usize);
@@ -256,7 +259,7 @@ impl ConsensusEngine {
         self.prevotes
             .values()
             .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
-            .map(|v| self.state.voting_power(v.validator))
+            .map(|v| self.view.power(v.validator))
             .fold(0, Amount::saturating_add)
     }
 
@@ -273,7 +276,7 @@ impl ConsensusEngine {
         self.state
             .validator_ids()
             .filter(|id| self.is_participating(*id) && !votes.contains_key(id))
-            .map(|id| self.state.voting_power(id))
+            .map(|id| self.view.power(id))
             .fold(0, Amount::saturating_add)
     }
 
@@ -309,7 +312,7 @@ impl ConsensusEngine {
         self.precommits
             .values()
             .filter(|v| v.block_hash == hash && self.is_participating(v.validator))
-            .map(|v| self.state.voting_power(v.validator))
+            .map(|v| self.view.power(v.validator))
             .fold(0, Amount::saturating_add)
     }
 }
