@@ -2074,10 +2074,12 @@ fn a_journaled_vote_is_reused_after_re_syncing_to_its_height() {
 #[test]
 fn an_engine_halts_at_a_protocol_version_it_does_not_implement() {
     use qubit_core::protocol::{ProtocolSchedule, SUPPORTED_PROTOCOL_VERSION};
-    let (state, genesis) = qubit_core::dev_genesis();
+    let (state, _) = qubit_core::dev_genesis();
     let schedule =
         ProtocolSchedule::new(vec![(0, 1), (3, SUPPORTED_PROTOCOL_VERSION + 1)]).unwrap();
     let state = state.with_protocol_schedule(schedule);
+    // The schedule is part of state, so genesis has to commit to it.
+    let genesis = qubit_core::genesis_block(&state);
     let mut engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
 
     // Below the activation height the engine runs as usual.
@@ -2161,13 +2163,17 @@ fn queued_evidence_survives_building_a_proposal() {
 #[test]
 fn catch_up_refuses_a_block_from_a_version_this_build_lacks() {
     use qubit_core::protocol::{ProtocolSchedule, SUPPORTED_PROTOCOL_VERSION};
-    let (state, genesis) = dev_genesis();
+    let (state, _) = dev_genesis();
     // A fully valid version 1 block; only the schedule says it is the wrong rules.
-    let block = honest_finalized_block(&state, &genesis);
     let schedule =
         ProtocolSchedule::new(vec![(0, 1), (1, SUPPORTED_PROTOCOL_VERSION + 1)]).unwrap();
-    let mut node =
-        ConsensusEngine::with_dev_genesis(3, state.with_protocol_schedule(schedule), &genesis);
+    // Built by a node on the default rules, but linked to the checking node's
+    // own genesis so the only thing wrong with it is its version.
+    let scheduled = state.clone().with_protocol_schedule(schedule);
+    let node_genesis = qubit_core::genesis_block(&scheduled);
+    let block = honest_finalized_block(&state, &node_genesis);
+    let state = scheduled;
+    let mut node = ConsensusEngine::with_dev_genesis(3, state, &node_genesis);
 
     assert!(node.catch_up_block(block).is_empty());
     assert_eq!(

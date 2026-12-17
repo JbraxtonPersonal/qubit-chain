@@ -334,10 +334,15 @@ fn scenario_a_single_crash_resumes_from_disk() {
         disk_h >= before_height,
         "disk height must be >= pre-crash height"
     );
-    assert_eq!(
-        disk_root, before_root,
-        "disk state_root must equal pre-crash root"
-    );
+    // The root commits to absence counters, which move with whose vote made
+    // each certificate, so empty blocks no longer keep it fixed. Compare it
+    // only when the heights match; balances are checked either way.
+    if disk_h == before_height {
+        assert_eq!(
+            disk_root, before_root,
+            "disk state_root must equal pre-crash root"
+        );
+    }
     assert_eq!(disk_bal0, exp0);
     assert_eq!(disk_bal1, exp1);
     eprintln!(
@@ -390,7 +395,7 @@ fn scenario_b_full_cluster_crash_resumes_from_disk() {
         let (h, root, b0, b1) =
             read_disk(&base, id).unwrap_or_else(|| panic!("node {id} missing durable state"));
         // Nodes may sit one empty block apart at crash time (height lag); those
-        // blocks don't change state, so root and balances stay exact.
+        // blocks don't move balances, so those stay exact.
         // `before_height` was read from one node over RPC; the others can be a
         // block behind it, and a SIGKILL can also drop a block that was finalized
         // in memory but not yet written. Either way the node re-fetches it, so the
@@ -400,10 +405,13 @@ fn scenario_b_full_cluster_crash_resumes_from_disk() {
             "node {id} disk height {h} is more than 2 behind pre-crash {before_height}"
         );
         assert_ne!(h, 0, "node {id} disk height is genesis — durability FAILED");
-        assert_eq!(
-            root, before_root,
-            "node {id} disk root must equal pre-crash root"
-        );
+        // See scenario A: the root only has to match at the same height.
+        if h == before_height {
+            assert_eq!(
+                root, before_root,
+                "node {id} disk root must equal pre-crash root"
+            );
+        }
         assert_eq!(b0, exp0, "node {id} disk bal0");
         assert_eq!(b1, exp1, "node {id} disk bal1");
     }

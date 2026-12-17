@@ -541,18 +541,47 @@ impl StateMachine {
         Ok(())
     }
 
+    /// A commitment to everything that decides how future blocks execute:
+    /// chain identity, the protocol schedule, the validator keys, each bond
+    /// and absence counter, the evidence already applied, and every account.
+    /// Anything left out could differ between two nodes without their roots
+    /// showing it. Each section is length-prefixed so one cannot be read as
+    /// part of the next, and the version in the domain tag changes whenever
+    /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"qubit-state-root/v2");
+        self.chain_id.encode(&mut buf);
+
+        let activations = self.protocol.activations();
+        (activations.len() as u32).encode(&mut buf);
+        for (height, version) in activations {
+            height.encode(&mut buf);
+            version.encode(&mut buf);
+        }
+
+        self.validator_set.encode(&mut buf);
+        (self.validator_count() as u32).encode(&mut buf);
+        for vid in 0..self.validator_count() {
+            self.validator_bonds[vid].encode(&mut buf);
+            self.consecutive_absent_blocks[vid].encode(&mut buf);
+        }
+
+        // A set has no order of its own, so sort for a stable encoding.
+        let mut evidence: Vec<_> = self.applied_evidence_hashes.iter().collect();
+        evidence.sort();
+        (evidence.len() as u32).encode(&mut buf);
+        for hash in evidence {
+            hash.encode(&mut buf);
+        }
+
         let mut entries: Vec<_> = self.accounts.iter().collect();
         entries.sort_by_key(|(id, _)| id.0);
-        let mut buf = Vec::new();
+        (entries.len() as u32).encode(&mut buf);
         for (id, acct) in entries {
             id.0.encode(&mut buf);
             acct.balance.encode(&mut buf);
             acct.nonce.encode(&mut buf);
-        }
-        for vid in 0..self.validator_count() {
-            (vid as u8).encode(&mut buf);
-            self.validator_bonds[vid].encode(&mut buf);
         }
         hash256(&buf)
     }
@@ -731,6 +760,65 @@ impl StateMachine {
 mod tests {
     use super::*;
     use crate::codec::Decode;
+
+    #[test]
+    fn the_root_changes_with_every_part_of_consensus_state() {
+        let base = StateMachine::new_for_network("qubit-devnet", ValidatorSetKeys::dev_derived());
+        let root = base.state_root();
+        assert_eq!(root, base.state_root());
+
+        let mut absent = base.clone();
+        absent.consecutive_absent_blocks[1] = 1;
+        assert_ne!(absent.state_root(), root, "absence counters");
+
+        let mut evidence = base.clone();
+        evidence.applied_evidence_hashes.insert([7u8; 32]);
+        assert_ne!(evidence.state_root(), root, "applied evidence");
+
+        let mut bond = base.clone();
+        bond.set_validator_bonded_stake(0, 5).unwrap();
+        assert_ne!(bond.state_root(), root, "bonds");
+
+        let mut chain = base.clone();
+        chain.chain_id = [9u8; 32];
+        assert_ne!(chain.state_root(), root, "chain id");
+
+        let mut schedule = base.clone();
+        schedule.protocol = ProtocolSchedule::new(vec![(0, 1), (100, 2)]).unwrap();
+        assert_ne!(schedule.state_root(), root, "protocol schedule");
+
+        let mut keys = base.clone();
+        // Same size, but two validators swap keys.
+        let k = &base.validator_set;
+        keys.validator_set = ValidatorSetKeys::new(
+            vec![
+                k.dsa(1).clone(),
+                k.dsa(0).clone(),
+                k.dsa(2).clone(),
+                k.dsa(3).clone(),
+            ],
+            vec![
+                k.kem(0).clone(),
+                k.kem(1).clone(),
+                k.kem(2).clone(),
+                k.kem(3).clone(),
+            ],
+        );
+        assert_ne!(keys.state_root(), root, "validator keys");
+    }
+
+    #[test]
+    fn evidence_order_does_not_change_the_root() {
+        let mut a = StateMachine::new(ValidatorSetKeys::dev_derived());
+        let mut b = a.clone();
+        for h in [[1u8; 32], [2u8; 32], [3u8; 32]] {
+            a.applied_evidence_hashes.insert(h);
+        }
+        for h in [[3u8; 32], [1u8; 32], [2u8; 32]] {
+            b.applied_evidence_hashes.insert(h);
+        }
+        assert_eq!(a.state_root(), b.state_root());
+    }
 
     #[test]
     fn full_size_set_has_power_for_every_validator() {

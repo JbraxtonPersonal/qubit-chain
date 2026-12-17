@@ -57,8 +57,16 @@ pub fn genesis_with_accounts(
         state.insert_account(*addr, Account::new(*balance));
     }
 
+    let block = genesis_block(&state);
+    (state, block)
+}
+
+/// The height-0 block committing to `state` exactly as it is, including its
+/// protocol schedule and chain identity. Use it again after changing the
+/// state of a freshly built genesis, so the block still matches it.
+pub fn genesis_block(state: &StateMachine) -> Block {
     let state_root = state.state_root();
-    let block = Block {
+    Block {
         header: BlockHeader {
             protocol_version: 1,
             height: 0,
@@ -72,9 +80,7 @@ pub fn genesis_with_accounts(
         last_commit_precommits: Vec::new(),
         commit_participants: ValidatorBitmap::default(),
         commit_precommits: Vec::new(),
-    };
-
-    (state, block)
+    }
 }
 
 #[cfg(test)]

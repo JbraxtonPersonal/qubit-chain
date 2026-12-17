@@ -234,3 +234,12 @@ Limits today:
 - Lists decoded from the wire (transactions, votes, evidence, accounts) refuse
   a declared length larger than the bytes remaining, and reserve at most 1024
   slots up front, so a lying length cannot force a large allocation.
+
+### State root (v2)
+
+The state root is a hash over a versioned domain tag (`qubit-state-root/v2`),
+the chain id, the protocol schedule, the validator key registry, every bond and
+absence counter, the applied evidence hashes (sorted) and every account, each
+section length-prefixed. Local data such as the mempool is not part of it. A
+test changes each part in turn and checks that the root moves. Snapshot schema
+is now v6; older data directories are refused.
