@@ -1,0 +1,163 @@
+# Consensus protocol specification (draft)
+
+Status: draft for review, December 2026. This describes the protocol Qubit should implement. It is not implemented, not model-checked and not independently reviewed. Where it describes today's code, that was read directly from the repository at commit `ec9c368`, not run.
+
+Related: `temp/CHATGPT_ARCHITECTURE_SECURITY_AUDIT_2026-12-16.md` (findings QC-03 and QC-06 are the reason this document exists), `QBT_LAUNCH_PLAN.md`.
+
+## 1. Why a specification first
+
+The current engine is described in its own header as a "simplified Tendermint-style" state machine. It has grown by fixing stalls one at a time (an alternate precommit path here, an irreconcilable-split round advance there). Each fix was reasonable, but together they have no single statement of what must always be true, so nobody can say whether two validators can finalize different blocks at the same height.
+
+The audit raised that question and it cannot be answered by reading the patches. The way out is to write down a known-correct protocol, make the code match it, and test the code against it. This document is the first step: the protocol, the invariants, and how we will check them.
+
+The base protocol is Tendermint as described in Buchman, Kwon and Milosevic, "The latest gossip on BFT consensus" (2018, arXiv 1807.04938). I am citing that from memory; check the reference before quoting it. We adopt its algorithm rather than invent a variant, because a published protocol with a safety proof is far cheaper to get right than a new one.
+
+## 2. Where the code differs from a sound protocol
+
+Each item is something I verified in the source. "Provisional" means I have not built an attack and the severity depends on reachability.
+
+| # | What the code does | Where | Problem |
+|---|---|---|---|
+| D1 | Quorum is computed from the number of validators this node currently considers reachable (`participating_count`, `effective_quorum`). | `engine/liveness.rs` | Two honest nodes can disagree on quorum because they see different networks. Quorum must come from agreed state, never from local connectivity. |
+| D2 | Locks are recorded (`locked_round`, `locked_block_hash`) but `cast_prevote` always votes for the current proposal and never consults them. | `engine/finalize.rs`, `engine/proposal.rs` | The lock is what makes a committed block stick across rounds. Without it, safety across rounds is unproven. |
+| D3 | `ensure_own_precommit` precommits a block if we prevoted it, with no prevote quorum seen. A late proposal can also be precommitted. | `engine/voting.rs`, `engine/proposal.rs` | A precommit must follow a quorum of prevotes for the same value in the same round. |
+| D4 | `enter_round` clears the vote maps and signed-vote maps. Locks and last signed votes are not persisted. | `engine/rounds.rs` | After a restart a validator can sign something that contradicts what it signed before the crash. |
+| D5 | Only the round's proposer builds the commit certificate and broadcasts the finalized block. Other nodes that hold a quorum of precommits return early. | `engine/finalize.rs::try_commit` | If that proposer fails after quorum, the others do not finalize on their own. |
+| D6 | Commit certificate verification checks height, block hash, signatures and distinct validators, but not that the precommits are from the same round. | `qubit-core/src/state.rs::verify_commit_certificate` | Provisional. Precommits for one block cast in different rounds could be combined into a certificate no single round produced. Safety needs a quorum in one round. |
+| D7 | `block.hash()`, which is used as the next block's `prev_hash`, includes `commit_participants` and the certificate. | `qubit-core/src/block.rs` | Two nodes holding different valid certificate subsets for the same proposal compute different chain hashes. |
+| D8 | Timeouts are fixed tick counts (about 2 s per tick, 4 or 12 ticks of grace). They do not grow with the round number. | `engine/liveness.rs` | Liveness under partial synchrony needs timeouts that eventually exceed the real network delay. |
+| D9 | A single authenticated message for a higher round moves a node there. (Authentication-before-change and a 64-round bound were added in `4b5f775`.) | `engine/voting.rs`, `engine/proposal.rs` | The rule should require messages from more than one third of the voting weight. |
+| D10 | Votes are signed over a domain tag, height, round, type and hash, but no chain id. | `qubit-core/src/consensus_signing.rs` | Same cross-network replay issue that transactions had (QC-04). |
+| D11 | Validator count, quorum and proposer rule are constants for 4 validators (`QUORUM = 3`, `(height + round) % 4`). | `qubit-consensus/src/validator.rs` | Not usable for an open validator set. |
+
+## 3. Model and assumptions
+
+- A set of validators, each with a public ML-DSA key and a voting weight. Today weight is 1 each; the open validator set will make it stake.
+- Total weight is `W`. The protocol is safe while the weight of Byzantine validators is less than `W/3`.
+- A message is accepted only if its signature verifies against the validator set in force at that height.
+- Network: partially synchronous. Delays can be arbitrary for a while, but after some unknown time they are bounded. Safety must hold regardless; liveness only after that point.
+- Validators can crash and restart. A restarted validator keeps its disk.
+- The adversary can delay, drop, reorder and duplicate messages and can control up to the Byzantine bound.
+
+Definitions:
+
+- **Quorum:** voting weight greater than `2W/3`.
+- **Skip threshold:** voting weight greater than `W/3` (at least one honest validator).
+- With 4 validators of weight 1: quorum is 3 votes, skip threshold is 2 votes.
+
+The validator set, weights and quorum for height `h` come from chain state at `h - 1`. They never depend on which peers a node can currently reach.
+
+## 4. Messages and signing
+
+All signed bytes are `domain || chain_id || fields`, with the domain different for each message type, so a signature for one purpose or network never verifies for another.
+
+- **Proposal:** `(height, round, block, valid_round)` signed by the round's proposer. `valid_round` is `-1` for a fresh block, or the earlier round in which this block got a prevote quorum.
+- **Prevote:** `(height, round, block_id or nil)`.
+- **Precommit:** `(height, round, block_id or nil)`.
+- **Block id:** the hash of header, transactions and evidence. It must not include any certificate or participation data (fixes D7).
+- **Commit certificate:** more than `2W/3` of precommit signatures for the same `(height, round, block_id)`, stored beside the block, not inside its identity.
+
+The proposer for `(height, round)` is a deterministic function of the validator set, height and round. Today round-robin; with stake, weighted by stake with a fixed-seed schedule agreed on-chain.
+
+## 5. Per-validator state
+
+For the current height a validator keeps: `round`, `step` (propose, prevote, precommit), `locked_value`, `locked_round`, `valid_value`, `valid_round`, plus the set of votes seen for each round.
+
+It also keeps a **signing journal** on disk (section 9). The in-memory state above is rebuilt from it after a restart.
+
+## 6. The rules
+
+These are the Tendermint rules. "Upon" means the condition becomes true on receiving a message or a timeout.
+
+1. **Start of round `r`.** If this validator is the proposer: propose `valid_value` if one exists (with its `valid_round`), otherwise a freshly built block with `valid_round = -1`. Otherwise start the propose timeout.
+2. **Prevote on a proposal.** Upon a proposal with `valid_round = -1` from the round's proposer, while in the propose step: prevote the block if it is valid and (`locked_round = -1` or `locked_value` is that block); otherwise prevote nil.
+3. **Prevote on a re-proposal.** Upon a proposal with `valid_round = vr >= 0` plus a quorum of prevotes for that block in round `vr`, while in the propose step: prevote the block if it is valid and (`locked_round <= vr` or `locked_value` is that block); otherwise prevote nil.
+4. **Prevote timeout.** If the propose timeout expires and we have not prevoted: prevote nil.
+5. **Precommit.** Upon a valid proposal and a quorum of prevotes for it in this round, while in the prevote step: set `locked_value`, `locked_round`, `valid_value`, `valid_round` to this block and round, and precommit it. (If already past the prevote step, update `valid_*` only.)
+6. **Precommit nil.** Upon a quorum of nil prevotes in this round, while in the prevote step: precommit nil.
+7. **Prevote-any timeout.** Upon a quorum of prevotes of any kind in this round (not for one value), start the prevote timeout. When it expires while in the prevote step: precommit nil.
+8. **Commit.** Upon a valid proposal and a quorum of precommits for it in any round of this height: commit the block and start the next height. Any validator that sees this does so itself; no one waits for the proposer.
+9. **Precommit-any timeout.** Upon a quorum of precommits of any kind in this round: start the precommit timeout. When it expires: start round `r + 1`.
+10. **Round skip.** Upon more than the skip threshold of weight from messages for a round `r' > r` of this height: start round `r'`. A single validator's message is never enough.
+
+Two rules matter most for safety: a validator only precommits a block after seeing a prevote quorum for it in that round (rule 5, fixing D3), and it only prevotes a block that conflicts with its lock if it saw a more recent prevote quorum (rule 3, fixing D2).
+
+## 7. Timeouts
+
+`timeout_propose(r) = P + r * dP`, and likewise for prevote and precommit. They grow with the round so that once the network settles, rounds are eventually long enough to finish (fixes D8). Values are configuration, with testnet defaults to be chosen from measurement (see QC-07 on signature size and verification cost). Ticks are replaced by timers; the engine takes an explicit clock so tests can run deterministically.
+
+## 8. Commit certificates and participation
+
+- Any node holding a quorum of precommits for one `(height, round, block_id)` can assemble the certificate and may relay it. A node that receives a valid certificate for the block it is waiting on commits it (rule 8).
+- Verification requires: all precommits in the same round, all for the same block id and height, distinct validators, valid signatures, and total weight above `2W/3` (fixes D6).
+- Participation, used for downtime accounting, is taken from the **previous block's certificate as included in the next block** by its proposer. Because the certificate lives in a block that was itself agreed on, every node derives the same participation. It no longer depends on who assembled which subset (fixes D5 and D7). The next proposer may include any valid certificate; if the quorum differs between valid certificates, the rule is "the one included on chain counts", which is deterministic.
+- Slashing evidence for downtime uses the on-chain record only.
+
+## 9. Durability
+
+Before a validator sends any prevote or precommit it must write the vote to a **signing journal** on disk and sync it. The journal records, per height: the votes signed (round, type, value) and the current lock and valid values.
+
+On restart the validator reloads the journal and:
+
+- never signs a different vote for a `(height, round, type)` it already signed;
+- restores `locked_*` and `valid_*`;
+- if the journal's height is behind finalized state, discards it.
+
+This fixes D4. A journal that cannot be written means the validator must stop signing, not carry on.
+
+Operational note: a validator key running on two machines at once will equivocate. The journal does not prevent that; a remote signer or hardware module would. Out of scope here, but required before real value is at stake.
+
+## 10. Validator set, quorum and absence
+
+- Quorum, skip threshold and proposer schedule are computed from the validator set in state (fixes D1, D11). The engine has no notion of "reachable validators" in quorum maths.
+- The existing `absent_validators` concept moves to the proposer-wait logic only: if the expected proposer is unreachable, we may shorten our own propose timeout. It never changes how many votes make a quorum.
+- If fewer than a quorum of weight is online, the chain stops finalizing. That is the correct behavior of a BFT chain, not a fault to engineer around. The current "halt floor" and automatic resume go away; the chain resumes when enough validators are back.
+- Slashing and bonding rules stay as they are for now; open validator admission is a separate document.
+
+## 11. Evidence and slashing
+
+- **Equivocation:** two signed votes of the same type from one validator for the same height and round with different values. Already implemented; it must be kept.
+- **Amnesia** (precommitting a block, then prevoting a conflicting block in a later round without a justifying prevote quorum) cannot be proven from signed messages alone in Tendermint. It is not slashable under this spec; the signing journal exists to prevent it by honest nodes.
+- Evidence includes the chain id and is verified against the validator set at that height.
+
+## 12. Invariants to check
+
+These are the statements the tests and the model must establish.
+
+1. **Agreement:** no two honest nodes commit different blocks at the same height, if Byzantine weight is below `W/3`.
+2. **Validity:** a committed block was proposed by that round's proposer and passed validity checks.
+3. **Lock safety:** if an honest validator precommits block `B` in round `r`, then in any later round it only prevotes a block other than `B` after seeing a prevote quorum for that block in a round after `r`.
+4. **Single signature:** an honest validator signs at most one prevote and one precommit per `(height, round)`, including across restarts.
+5. **Certificate soundness:** a certificate that verifies is a quorum in one round for one block.
+6. **Determinism:** two nodes applying the same chain compute the same state root, block ids and participation.
+7. **Liveness (after the network settles):** with at least a quorum of honest validators connected, and an honest proposer in some round, a block commits.
+
+## 13. How we will test it
+
+1. **Deterministic simulator.** Run N engines in one process with a virtual clock and a scripted network: delay, drop, reorder, duplicate, partition. A seed makes any failure replayable. The existing in-process tests are a start but deliver messages in a fixed order.
+2. **Byzantine behaviours.** A scripted validator that equivocates, withholds, sends votes for future rounds, replays old rounds, and proposes invalid blocks. Assert Agreement and that honest nodes still progress.
+3. **Crash and restart.** Kill a validator at every point between "decided to sign" and "sent", restart from the journal, assert it never signs a conflicting vote and rejoins.
+4. **Property tests.** Random schedules, checked against invariants 1 to 6 after every step.
+5. **Model checking.** Write the protocol in TLA+ or Quint, with a small validator count, and check Agreement and Lock safety exhaustively for small bounds. I have not done this and it is the step most worth giving to a specialist.
+6. **Regression tests for the audit.** One test per item D1 to D11 above that fails on today's code and passes after.
+
+## 14. Migration
+
+Pre-mainnet, so a clean cut is acceptable: this changes vote and certificate formats, so all validators must upgrade together and the testnet restarts from genesis, or the new rules activate at a coordinated height behind a protocol version. Protocol versioning and activation heights are already needed for later features; this is their first use. Decide which when the work is scheduled.
+
+## 15. Open questions
+
+- Timeout defaults, and the cost of verifying 3,309-byte signatures, which sets a floor on round time (QC-07).
+- Whether to follow Tendermint's "last commit in next block" exactly or keep a separate certificate store.
+- How stake-weighted proposer selection stays deterministic and resists grinding.
+- How validator-set changes take effect at height boundaries, and how the first change interacts with in-flight rounds.
+- Whether to adopt an existing audited Rust implementation of the consensus core instead of maintaining our own. This is worth a real look before we spend weeks on it.
+- Who reviews the finished spec. A model-checked specification plus an outside protocol reviewer is the standard this deserves.
+
+## 16. Order of work
+
+1. Review this document and settle the open questions that change the design.
+2. Build the deterministic simulator and Byzantine scenarios against the current code to see which D items are actually exploitable.
+3. Rewrite the engine rules to section 6, with the journal, chain-id signing, quorum from state and certificate rules above.
+4. Re-run the simulator, add the property tests, and then model-check.
+5. Only then build the open validator set on top.
