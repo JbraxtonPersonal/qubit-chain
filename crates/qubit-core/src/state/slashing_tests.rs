@@ -33,6 +33,18 @@ fn state_with_real_keys(count: usize) -> (StateMachine, Vec<DsaKeypair>) {
     (sm, kps)
 }
 
+/// The same, with the first set formed (it starts at `EPOCH + 1`). Evidence has
+/// to be about a height whose set is on record, so offences below happen at
+/// `OFFENCE` and are applied in a block at `INCLUDED`.
+fn state_with_set(count: usize) -> (StateMachine, Vec<DsaKeypair>) {
+    let (mut sm, kps) = state_with_real_keys(count);
+    sm.settle_staking(EPOCH, V2).unwrap();
+    (sm, kps)
+}
+
+const OFFENCE: u64 = EPOCH + 2;
+const INCLUDED: u64 = EPOCH + 4;
+
 fn double_sign(sm: &StateMachine, kp: &DsaKeypair, height: u64) -> EquivocationEvidence {
     let mk = |hash: u8| {
         let vote = Vote {
@@ -54,12 +66,12 @@ fn double_sign(sm: &StateMachine, kp: &DsaKeypair, height: u64) -> EquivocationE
 
 #[test]
 fn double_signing_burns_five_percent_of_bonded_and_unbonding_stake_and_bans() {
-    let (mut sm, kps) = state_with_real_keys(2);
+    let (mut sm, kps) = state_with_set(2);
     let key = kps[0].public.0;
     sm.registry.begin_unbond(&key, 400_000, 1_000).unwrap();
     let supply = sm.total_supply().unwrap();
 
-    sm.apply_evidence(&[double_sign(&sm, &kps[0], 3)], 5, V2)
+    sm.apply_evidence(&[double_sign(&sm, &kps[0], OFFENCE)], INCLUDED, V2)
         .unwrap();
 
     let entry = sm.registry().get(&key).unwrap();
@@ -79,18 +91,18 @@ fn double_signing_burns_five_percent_of_bonded_and_unbonding_stake_and_bans() {
 
 #[test]
 fn a_key_is_punished_once_however_much_evidence_there_is() {
-    let (mut sm, kps) = state_with_real_keys(1);
-    let first = double_sign(&sm, &kps[0], 3);
-    sm.apply_evidence(std::slice::from_ref(&first), 5, V2)
+    let (mut sm, kps) = state_with_set(1);
+    let first = double_sign(&sm, &kps[0], OFFENCE);
+    sm.apply_evidence(std::slice::from_ref(&first), INCLUDED, V2)
         .unwrap();
     let after_first = sm.registry().get(&kps[0].public.0).unwrap().bonded;
     let used = sm.state_root();
 
     // The same proof again, and a different offence by the now banned key:
     // both refused, so a banned key cannot make the state grow or be cut twice.
-    assert!(sm.apply_evidence(&[first], 5, V2).is_err());
+    assert!(sm.apply_evidence(&[first], INCLUDED, V2).is_err());
     assert!(sm
-        .apply_evidence(&[double_sign(&sm, &kps[0], 4)], 5, V2)
+        .apply_evidence(&[double_sign(&sm, &kps[0], OFFENCE + 1)], INCLUDED, V2)
         .is_err());
     assert_eq!(sm.state_root(), used);
     assert_eq!(
@@ -101,12 +113,12 @@ fn a_key_is_punished_once_however_much_evidence_there_is() {
 
 #[test]
 fn evidence_against_a_key_with_no_stake_is_refused_and_not_remembered() {
-    let (mut sm, _) = state_with_real_keys(1);
+    let (mut sm, _) = state_with_set(1);
     let stranger = dev_validator_keypair(7);
-    let ev = double_sign(&sm, &stranger, 3);
+    let ev = double_sign(&sm, &stranger, OFFENCE);
     let root = sm.state_root();
     assert!(matches!(
-        sm.apply_evidence(std::slice::from_ref(&ev), 5, V2),
+        sm.apply_evidence(std::slice::from_ref(&ev), INCLUDED, V2),
         Err(CoreError::InvalidEvidence(_))
     ));
     assert_eq!(sm.state_root(), root);
@@ -115,49 +127,87 @@ fn evidence_against_a_key_with_no_stake_is_refused_and_not_remembered() {
 
 #[test]
 fn evidence_about_a_height_that_has_not_finished_is_refused() {
-    let (mut sm, kps) = state_with_real_keys(1);
+    let (mut sm, kps) = state_with_set(1);
     // Votes for height 5 cannot be proof inside the block at height 5.
     assert!(sm
-        .apply_evidence(&[double_sign(&sm, &kps[0], 5)], 5, V2)
+        .apply_evidence(&[double_sign(&sm, &kps[0], INCLUDED)], INCLUDED, V2)
         .is_err());
     assert!(sm
-        .apply_evidence(&[double_sign(&sm, &kps[0], 4)], 5, V2)
+        .apply_evidence(&[double_sign(&sm, &kps[0], INCLUDED - 1)], INCLUDED, V2)
         .is_ok());
 }
 
 #[test]
-fn old_evidence_still_works_while_the_stake_is_locked() {
-    let (mut sm, kps) = state_with_real_keys(1);
+fn evidence_still_works_after_the_validator_has_left_the_set_and_is_withdrawing() {
+    let (mut sm, kps) = state_with_set(1);
     let key = kps[0].public.0;
     // It has left the active set and is withdrawing everything.
     sm.registry.begin_unbond(&key, STAKE, 1_000_000).unwrap();
-    let ev = double_sign(&sm, &kps[0], 3);
-    sm.apply_evidence(&[ev], 900_000, V2).unwrap();
+    let ev = double_sign(&sm, &kps[0], OFFENCE);
+    sm.apply_evidence(&[ev], INCLUDED, V2).unwrap();
     let entry = sm.registry().get(&key).unwrap();
     assert_eq!(entry.unbonding[0].amount, STAKE - STAKE / 20);
 }
 
 #[test]
+fn evidence_older_than_the_sets_on_record_is_refused() {
+    let (mut sm, kps) = state_with_set(1);
+    let ev = double_sign(&sm, &kps[0], OFFENCE);
+    // Two more epochs go by; the set the offence happened under is dropped.
+    sm.settle_staking(2 * EPOCH, V2).unwrap();
+    sm.settle_staking(3 * EPOCH, V2).unwrap();
+    let root = sm.state_root();
+    let err = sm
+        .apply_evidence(&[ev.clone()], 3 * EPOCH + 5, V2)
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("too old"), "{err:?}");
+    assert_eq!(sm.state_root(), root);
+    assert!(!sm.evidence_applied(&ev.evidence_hash()));
+}
+
+#[test]
+fn evidence_against_a_key_that_was_not_in_the_set_at_that_height_is_refused() {
+    let (mut sm, _) = state_with_set(2);
+    // Bonds after the set was formed, so it had no seat at OFFENCE.
+    let latecomer = dev_validator_keypair(9);
+    sm.registry
+        .bond(&latecomer.public.0, &[9; KEM_PUBKEY_LEN], STAKE, 1)
+        .unwrap();
+    let ev = double_sign(&sm, &latecomer, OFFENCE);
+    let root = sm.state_root();
+    let err = sm.apply_evidence(&[ev], INCLUDED, V2).unwrap_err();
+    assert!(
+        format!("{err:?}").contains("not in the validator set"),
+        "{err:?}"
+    );
+    assert_eq!(sm.state_root(), root);
+    assert_eq!(
+        sm.registry().get(&latecomer.public.0).unwrap().bonded,
+        STAKE
+    );
+}
+
+#[test]
 fn bad_evidence_is_refused() {
-    let (mut sm, kps) = state_with_real_keys(1);
+    let (mut sm, kps) = state_with_set(1);
     // Signed by one key but claiming another.
-    let mut forged = double_sign(&sm, &kps[0], 3);
+    let mut forged = double_sign(&sm, &kps[0], OFFENCE);
     forged.signer = dev_validator_keypair(5).public.0;
     assert!(matches!(
-        sm.apply_evidence(&[forged], 5, V2),
+        sm.apply_evidence(&[forged], INCLUDED, V2),
         Err(CoreError::InvalidEvidence(_))
     ));
     // Two votes for the same block are not a conflict.
-    let mut same = double_sign(&sm, &kps[0], 3);
+    let mut same = double_sign(&sm, &kps[0], OFFENCE);
     same.vote_b = same.vote_a.clone();
-    assert!(sm.apply_evidence(&[same], 5, V2).is_err());
+    assert!(sm.apply_evidence(&[same], INCLUDED, V2).is_err());
 }
 
 #[test]
 fn a_banned_key_cannot_bond_again_but_can_still_withdraw_what_is_left() {
-    let (mut sm, kps) = state_with_real_keys(1);
+    let (mut sm, kps) = state_with_set(1);
     let key = kps[0].public.0;
-    sm.apply_evidence(&[double_sign(&sm, &kps[0], 3)], 5, V2)
+    sm.apply_evidence(&[double_sign(&sm, &kps[0], OFFENCE)], INCLUDED, V2)
         .unwrap();
     assert!(sm
         .registry
@@ -171,7 +221,7 @@ fn a_banned_key_cannot_bond_again_but_can_still_withdraw_what_is_left() {
 fn a_banned_validator_is_left_out_of_the_next_set() {
     let (mut sm, kps) = state_with_real_keys(3);
     sm.settle_staking(EPOCH, V2).unwrap();
-    sm.apply_evidence(&[double_sign(&sm, &kps[1], 3)], 5, V2)
+    sm.apply_evidence(&[double_sign(&sm, &kps[1], OFFENCE)], INCLUDED, V2)
         .unwrap();
     // It keeps its seat for the rest of the epoch: powers are fixed at the
     // boundary so nobody's weight changes in the middle of a round.

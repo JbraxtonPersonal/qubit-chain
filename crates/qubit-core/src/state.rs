@@ -526,6 +526,29 @@ impl StateMachine {
                 "evidence is about a height that has not finished".into(),
             ));
         }
+        // The key must have been in the active set at the height it is accused
+        // of signing at, and that set must still be on record. Without this a
+        // key that bonded later, or never sat in the set, could be charged for
+        // votes it had no right to cast, and old evidence could be replayed
+        // after the stake it concerns is long gone. The sets kept are the last
+        // `ACTIVE_SET_HISTORY`, so evidence has to arrive within about that many
+        // epochs; the stake it hits is still locked by then, because unbonding
+        // takes far longer than that.
+        match self.active_set_at(evidence.vote_a.vote.height) {
+            None => {
+                return Err(CoreError::InvalidEvidence(
+                    "evidence is too old: the validator set at that height is no longer on record"
+                        .into(),
+                ))
+            }
+            Some(set) if !set.members.iter().any(|m| m.key == evidence.signer) => {
+                return Err(CoreError::InvalidEvidence(
+                    "evidence is against a key that was not in the validator set at that height"
+                        .into(),
+                ))
+            }
+            Some(_) => {}
+        }
         match self.registry.get(&evidence.signer) {
             None => {
                 return Err(CoreError::InvalidEvidence(

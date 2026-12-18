@@ -162,6 +162,11 @@ fn equivocation_under_staking_matches_engine_ground_truth() {
         .with_locked_validators(&locked)
         .unwrap();
 
+    // Evidence is only accepted for a height whose validator set is on record,
+    // so seat the launch set first, as a real chain does in its genesis block.
+    let genesis = qubit_core::genesis::genesis_block(&sm);
+    sm.apply_block(&genesis).unwrap();
+
     let victim = &keys[0];
     let mk = |hash: u8| {
         let vote = Vote {
