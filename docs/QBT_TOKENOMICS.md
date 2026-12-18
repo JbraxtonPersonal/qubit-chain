@@ -26,11 +26,22 @@ The four percentages are decided. The 1 billion total, the vesting lengths and t
 
 ### How each bucket works
 
-**Liquidity pool (40%).** The lock is a rule in the genesis state, not a smart contract, because the contract layer does not exist yet. It releases gradually over about 4 years. Part of it funds trading liquidity (market makers, exchange pairs). Part of it is delegated, by a fixed rule and not by anyone's choice, across independent validators, for example an equal share to each validator that is under the cap. The rule is what stops anyone from picking favorites.
+**Liquidity pool (40%).** The lock is a rule in the genesis state, not a smart contract, because the contract layer does not exist yet. **Release (decided 17 Dec 2026):** 5% (20M) is available at launch for the first trading pairs, and the other 380M unlocks evenly every epoch over 4 years, about 95M a year. The pool has no voting weight in version 2. Released coins go to a Foundation-controlled account; until the multisig exists that is a single key held by the founder, and this is disclosed on purpose.
+
+**Delegation (decided 17 Dec 2026, built later):** delegation is not part of version 2, so no part of the pool is delegated yet. When it is built, the rule matches each independent validator's own bonded stake by a fixed multiple, up to the 20% per-validator cap, and only for validators with a minimum track record of uptime. It is not an equal share per validator, because anyone could start many minimum-bond validators and collect a share for each; matching cannot be gained by splitting stake.
 
 **Treasury (25%).** Held by the non-profit Foundation. It is locked and released on a published schedule, with a published yearly spending cap, public grant announcements and a multisig wallet so no single key can move funds. It cannot vote.
 
-**Strategic pool (25%).** A validator and contributor program: independent validators, testnet participants and builders, paid over 2 to 4 years. It is not an investor round. Selling or granting coins to investors waits for securities counsel, and any later investor deal is a separate, counseled arrangement. This pool is also where genesis validator stake comes from.
+**Strategic pool (25%).** A validator and contributor program: independent validators, testnet participants and builders, paid over 2 to 4 years. Split (decided 17 Dec 2026):
+
+| Part | Coins | How it is paid |
+| --- | --- | --- |
+| Validator program | 100M | 10M each to the first ten independent validators, bonded and locked, voting from day one, unlocking linearly over 3 years |
+| Testnet and contributor awards | 75M | Paid after the fact under published criteria, each award vesting over 2 years |
+| Reserve | 75M | Released by Foundation rules over 4 years for later validators and contributors |
+
+The first ten validators must be independent of the founder and are not chosen yet. The coins for the validator program need a kind of stake that is locked but still votes, which founder coins do not have; both are built as one vesting mechanism with different settings.
+ It is not an investor round. Selling or granting coins to investors waits for securities counsel, and any later investor deal is a separate, counseled arrangement. This pool is also where genesis validator stake comes from.
 
 **Founder (10%).** 100M QBT vesting monthly over 4 years, with no cliff (decided). Vesting coins can be staked but carry no voting weight. Staking rewards on them are newly minted coins and are spendable from day one. Only the original 100M stays subject to the vest.
 
@@ -123,7 +134,8 @@ Adding QBG, USDQ or the private coin later takes a network upgrade that outside 
 
 - [x] Non-voting stake earns the full reward rate but does not count toward the bonded-ratio target (decided 17 Dec 2026)
 - [x] Target bonded ratio and rate formula (decided 17 Dec 2026)
-- [ ] Liquidity release schedule and the delegation rule
+- [x] Liquidity release schedule and the delegation rule (decided 17 Dec 2026)
+- [x] Strategic pool split (decided 17 Dec 2026); who the first ten validators are is still open
 - [ ] How testnet participation is measured and rewarded
 - [ ] Securities counsel review of the founder, treasury and strategic holdings
 - [ ] Treasury release schedule, yearly spending cap and multisig signers
