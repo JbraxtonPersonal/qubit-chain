@@ -1,0 +1,49 @@
+# Run a Qubit testnet node
+
+This is the simple path. It covers starting a testnet (the coordinator's steps) and joining one (everyone else's). It is for a testnet only: the coins have no value, the network may be reset at any time, and nothing here has been externally audited.
+
+You need a Linux server with a public IP address and one open TCP port (the gossip port, 9400 in the examples), and the `qubit-node` program. Until the code is public, the coordinator gives you the program; build it yourself with `cargo build --release` once you have the source.
+
+All the commands below go through one script, `scripts/testnet/qubit-testnet.sh`, which keeps your files in `~/.qubit`:
+
+| File | What it is |
+| --- | --- |
+| `validator.key` | Your private key. Never share it or copy it off the server. Back it up privately; nobody can recover it. |
+| `genesis.txt` | The network's launch file, from the coordinator. |
+| `data/` | The node's database. |
+
+## Starting the testnet (coordinator)
+
+A new network needs at least four validators in its launch file. Four is the smallest set that keeps running if one fails. If you run all four yourself, say so when you recruit: until others bond real stake, you control the network.
+
+1. On each of the four servers, run `qubit-testnet.sh init`. It prints one public line and a short fingerprint. Collect the four lines into one folder as `v0.pub` to `v3.pub`, and confirm each fingerprint by reading it back to whoever made it.
+2. Write an owners file with the five owner addresses (liquidity, treasury, founder, awards, reserve), one per line like `founder <64 hex characters>`. Get each address from that owner's own wallet.
+3. Build the launch file: `scripts/ceremony/assemble-genesis.sh qubit-testnet-1 owners.txt pubdir genesis.txt qubit-node`. It prints the chain id, genesis block and state root. Publish those three values somewhere everyone can see them.
+4. Put `genesis.txt` at `~/.qubit/genesis.txt` on all four servers and start them. Each server has its own number (0 to 3, the order of the lines in the launch file) and lists all four as peers:
+
+   `qubit-testnet.sh start 0 0.0.0.0:9400 0@IP0:9400,1@IP1:9400,2@IP2:9400,3@IP3:9400`
+
+   The four servers' public addresses are the seed addresses the network is joined through. Keep them stable.
+
+The first 1M coins split evenly across the four validators as their opening stake. The other 99M of the validator program starts in the founder address, ready to bond or hand out.
+
+## Joining the testnet (everyone else)
+
+1. Run `qubit-testnet.sh init`. Send the coordinator your account address, not your key. (The public line is only needed to be in the launch file, which joiners are not.)
+2. Put the coordinator's `genesis.txt` at `~/.qubit/genesis.txt`. Run `qubit-node genesis check ~/.qubit/genesis.txt` and make sure the chain id matches the one the coordinator published.
+3. Start the node as a follower. Pick a number that nobody else uses, starting from the number of genesis validators (5, 6, 7 and so on), and use the coordinator's seed addresses:
+
+   `qubit-testnet.sh start 5 0.0.0.0:9400 0@IP0:9400,1@IP1:9400,2@IP2:9400,3@IP3:9400 --join`
+
+   It downloads the chain and follows it. It does not vote yet.
+4. Ask the coordinator to send you coins. Check with `qubit-testnet.sh balance <seed-rpc>`.
+5. Lock coins as stake: `qubit-testnet.sh bond 12000 <seed-rpc>`. Each coin is a whole number here; the script adds the zeros. The minimum is a little over 10,000 coins (0.001% of supply, and it creeps up as coins are minted), so bond a bit more than 10,000.
+6. At the next epoch (a fixed number of blocks) your key is seated and your node starts voting. Check with `qubit-testnet.sh status <seed-rpc>`: it should say `active`.
+
+Withdrawing stake takes the unbonding period, 21 days on the real settings.
+
+## What is not here yet
+
+- A public seed server, a block explorer and a faucet. Until they exist the coordinator sends coins by hand.
+- Software updates: a rule change needs everyone to upgrade by an agreed block height, and the process for announcing one is not written.
+- Backups and monitoring beyond the node's own health endpoint and logs.
