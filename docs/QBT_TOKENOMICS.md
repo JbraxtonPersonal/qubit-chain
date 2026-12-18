@@ -30,7 +30,7 @@ The four percentages are decided. The 1 billion total, the vesting lengths and t
 
 **Delegation (decided 17 Dec 2026, built later):** delegation is not part of version 2, so no part of the pool is delegated yet. When it is built, the rule matches each independent validator's own bonded stake by a fixed multiple, up to the 20% per-validator cap, and only for validators with a minimum track record of uptime. It is not an equal share per validator, because anyone could start many minimum-bond validators and collect a share for each; matching cannot be gained by splitting stake.
 
-**Treasury (25%).** Held by the non-profit Foundation. It is locked and released on a published schedule, with a published yearly spending cap, public grant announcements and a multisig wallet so no single key can move funds. It cannot vote.
+**Treasury (25%).** Held by the non-profit Foundation. It is locked and released on a published schedule, with a published yearly spending cap, public grant announcements and a multisig wallet so no single key can move funds. It cannot vote while it is locked. Once coins are released they are ordinary coins and the code does not stop them being bonded, so the promise that the treasury does not vote rests on the Foundation's published policy and multisig custody, not on a rule in the chain.
 
 **Strategic pool (25%).** A validator and contributor program: independent validators, testnet participants and builders, paid over 2 to 4 years. Split (decided 17 Dec 2026):
 
@@ -94,7 +94,7 @@ Qubit tolerates up to one third of voting weight being faulty or offline. A grou
 **Rules in code (proposed):**
 
 - No single validator may carry more than 20% of voting weight.
-- Treasury coins never vote.
+- Treasury coins never vote while locked. After release they are ordinary coins; keeping them out of the validator set is a matter of Foundation policy and multisig custody, which the docs say plainly.
 - Vesting founder coins never vote. Once vested, they follow the same rules and cap as any other coins.
 - Quorum is two thirds of voting weight, not of validator count.
 
