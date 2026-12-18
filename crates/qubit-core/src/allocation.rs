@@ -74,10 +74,29 @@ pub fn launch_grants(owners: &LaunchOwners, start_height: u64) -> Vec<Grant> {
     ]
 }
 
-/// The validator program: the 100M split evenly among the first validators,
-/// each bonded from the first block, voting in full, and unable to withdraw
-/// until the lock lifts evenly over 3 years. The few base units left over by
-/// the division go to the first validator, so the total is exact.
+/// What the genesis validators start with, in total: 1M coins bonded and
+/// voting from the first block, split evenly. Enough to start the chain, small
+/// enough that nobody holds a controlling share on day one. More stake goes
+/// in as validators join and as the founder bonds from the pool below.
+pub const GENESIS_STAKE_TOTAL: Amount = 1_000_000 * COIN;
+
+/// The least any genesis validator is seated with: the minimum bond at the
+/// launch supply (0.001%, 10,000 coins). With many genesis validators the
+/// total seed rises above `GENESIS_STAKE_TOTAL` so that every seat is
+/// eligible.
+pub const GENESIS_STAKE_FLOOR: Amount = LAUNCH_SUPPLY / 100_000;
+
+/// A validator's opening stake. Ordinary bonded stake: it votes in full and
+/// can be withdrawn through the normal unbonding period, with no extra lock.
+#[derive(Clone, Copy, Debug)]
+pub struct GenesisStake {
+    pub key: crate::registry::ValidatorKey,
+    pub kem_key: [u8; qubit_crypto::KEM_PUBKEY_LEN],
+    pub amount: Amount,
+}
+
+/// The opening stakes: `GENESIS_STAKE_TOTAL` split evenly (never below the
+/// floor), any leftover base units going to the first validator.
 ///
 /// Panics on an empty list: a network with no validators cannot start.
 pub fn launch_validators(
@@ -85,29 +104,35 @@ pub fn launch_validators(
         crate::registry::ValidatorKey,
         [u8; qubit_crypto::KEM_PUBKEY_LEN],
     )],
-    start_height: u64,
-) -> Vec<LockedValidator> {
+) -> Vec<GenesisStake> {
     assert!(!validators.is_empty(), "a network needs validators");
     let count = validators.len() as Amount;
-    let share = VALIDATOR_PROGRAM / count;
-    let remainder = VALIDATOR_PROGRAM - share * count;
+    let share = (GENESIS_STAKE_TOTAL / count).max(GENESIS_STAKE_FLOOR);
+    let remainder = if share * count <= GENESIS_STAKE_TOTAL {
+        GENESIS_STAKE_TOTAL - share * count
+    } else {
+        0
+    };
     validators
         .iter()
         .enumerate()
-        .map(|(i, (key, kem_key))| {
-            let amount = if i == 0 { share + remainder } else { share };
-            LockedValidator {
-                key: *key,
-                kem_key: *kem_key,
-                amount,
-                vest: StakeVest {
-                    total: amount,
-                    start_height,
-                    duration_blocks: 3 * MintParams::MAINLINE.blocks_per_year,
-                },
-            }
+        .map(|(i, (key, kem_key))| GenesisStake {
+            key: *key,
+            kem_key: *kem_key,
+            amount: if i == 0 { share + remainder } else { share },
         })
         .collect()
+}
+
+/// The rest of the 100M validator program: everything not seated at genesis,
+/// as ordinary coins in the founder's account from the first block. The
+/// founder bonds them when and as much as they choose, or hands them to the
+/// validators they recruit. Nothing here is locked, so the coins vote only
+/// once they are bonded.
+pub fn launch_pool_grant(owner: Address, seeded: Amount, start_height: u64) -> Grant {
+    let pool = VALIDATOR_PROGRAM - seeded;
+    // Everything opens at once; one block is the shortest schedule allowed.
+    Grant::new(owner, pool, pool, start_height, 1, false)
 }
 
 #[cfg(test)]
@@ -201,15 +226,34 @@ mod tests {
     }
 
     #[test]
-    fn the_validator_program_is_split_exactly_with_nothing_left_over() {
+    fn the_opening_stakes_and_the_pool_add_up_to_the_validator_program() {
         for count in [1usize, 3, 7, 10] {
             let validators: Vec<_> = ten_validators().into_iter().take(count).collect();
-            let locked = launch_validators(&validators, 0);
-            let sum: Amount = locked.iter().map(|v| v.amount).sum();
-            assert_eq!(sum, VALIDATOR_PROGRAM, "{count} validators");
+            let stakes = launch_validators(&validators);
+            let seeded: Amount = stakes.iter().map(|v| v.amount).sum();
+            assert_eq!(seeded, GENESIS_STAKE_TOTAL, "{count} validators");
+            let pool = launch_pool_grant(Address([3; 32]), seeded, 1);
+            assert_eq!(pool.total + seeded, VALIDATOR_PROGRAM);
+            pool.validate().unwrap();
         }
-        let ten = launch_validators(&ten_validators(), 0);
-        assert!(ten.iter().all(|v| v.amount == 10_000_000 * COIN));
+        let ten = launch_validators(&ten_validators());
+        assert!(ten.iter().all(|v| v.amount == 100_000 * COIN));
+    }
+
+    #[test]
+    fn with_many_validators_every_seat_still_meets_the_minimum_bond() {
+        let many: Vec<_> = (0..200u8)
+            .map(|n| {
+                (
+                    [n; qubit_crypto::DSA_PUBKEY_LEN],
+                    [n; qubit_crypto::KEM_PUBKEY_LEN],
+                )
+            })
+            .collect();
+        let stakes = launch_validators(&many);
+        assert!(stakes.iter().all(|v| v.amount >= GENESIS_STAKE_FLOOR));
+        let seeded: Amount = stakes.iter().map(|v| v.amount).sum();
+        assert!(seeded < VALIDATOR_PROGRAM);
     }
 
     /// The whole launch together: every coin accounted for, the first ten
@@ -222,11 +266,15 @@ mod tests {
         use crate::StateMachine;
 
         let validators = ten_validators();
+        let stakes = launch_validators(&validators);
+        let seeded: Amount = stakes.iter().map(|v| v.amount).sum();
+        let mut grants = launch_grants(&owners(), 1);
+        grants.push(launch_pool_grant(owners().founder, seeded, 1));
         let mut state = StateMachine::new(ValidatorSetKeys::dev_derived())
             .with_protocol_schedule(ProtocolSchedule::new(vec![(0, STAKING_VERSION)]).unwrap())
-            .with_grants(launch_grants(&owners(), 1))
+            .with_grants(grants)
             .unwrap()
-            .with_locked_validators(&launch_validators(&validators, 1))
+            .with_genesis_stakes(&stakes)
             .unwrap();
         assert_eq!(state.total_supply(), Some(LAUNCH_SUPPLY));
 
@@ -234,7 +282,7 @@ mod tests {
         state.settle_staking_for_test(epoch, STAKING_VERSION);
         let set = state.active_sets().last().unwrap();
         assert_eq!(set.members.len(), 10);
-        assert!(set.members.iter().all(|m| m.power == 10_000_000 * COIN));
+        assert!(set.members.iter().all(|m| m.power == 100_000 * COIN));
 
         state.settle_staking_for_test(2 * epoch, STAKING_VERSION);
         let balance = |a: Address| state.account(&a).map_or(0, |acc| acc.balance);
@@ -251,9 +299,12 @@ mod tests {
             state.total_supply().unwrap() > LAUNCH_SUPPLY,
             "issuance minted coins"
         );
-        // The founder's share of issuance is one tenth of the locked stake
-        // against ten validators and the treasury: 100M of 600M staked.
-        let founder_pays = balance(owners().founder) - state.grants()[2].released;
+        // The founder's locked 100M against the treasury's 250M: rewards
+        // follow the locked coins. (The pool and the seeded stake add to the
+        // founder's balance through the pool grant, which is not in
+        // `grants()[2]`, so that grant's own releases are what is removed.)
+        let founder_pays =
+            balance(owners().founder) - state.grants()[2].released - state.grants()[5].released;
         let treasury_pays = balance(owners().treasury) - state.grants()[1].released;
         assert!(
             founder_pays * 5 / 2 >= treasury_pays * 99 / 100

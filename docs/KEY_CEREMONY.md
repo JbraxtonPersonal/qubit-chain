@@ -23,11 +23,13 @@ that validator.
 
 Do not begin until all of these are true:
 
-- [ ] Exactly ten independent validators have agreed to take part. The program's
-      100M coins are split evenly across whoever is listed in the file, so ten
-      validators get 10M each. Five would get 20M each, which is not the
-      decision. Do not launch with a different number without deciding the new
-      split first.
+- [ ] The validators have agreed to take part (at least four; ten independent
+      ones for a real network). Genesis seats each with a small opening stake:
+      1M coins in total, split evenly, so ten validators get 100,000 each and
+      four get 250,000 each. The other 99M of the 100M validator program goes
+      to the founder address as ordinary coins, to be bonded or handed to
+      validators later. Changing the opening total is a decision, not a
+      ceremony detail.
 - [ ] Each validator has a Linux server for the validator. See "Why Linux".
 - [ ] The five owner addresses exist and are decided: liquidity, treasury,
       founder, awards, reserve. Each owner makes their own wallet on their own

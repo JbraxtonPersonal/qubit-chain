@@ -194,6 +194,21 @@ impl StateMachine {
         Ok(self)
     }
 
+    /// Seat validators with ordinary bonded stake at genesis. Only for building
+    /// genesis. The amounts are chosen by the launch rules, so no minimum is
+    /// checked here.
+    pub fn with_genesis_stakes(
+        mut self,
+        stakes: &[crate::allocation::GenesisStake],
+    ) -> Result<Self, CoreError> {
+        for stake in stakes {
+            self.registry
+                .bond(&stake.key, &stake.kem_key, stake.amount, 0)?;
+        }
+        self.total_supply().ok_or(CoreError::Overflow)?;
+        Ok(self)
+    }
+
     /// The staking numbers this chain runs on.
     pub fn staking_params(&self) -> &StakingParams {
         &self.staking

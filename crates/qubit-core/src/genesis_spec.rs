@@ -21,7 +21,9 @@
 //! ```
 
 use crate::account::Address;
-use crate::allocation::{launch_grants, launch_validators, LaunchOwners, LAUNCH_SUPPLY};
+use crate::allocation::{
+    launch_grants, launch_pool_grant, launch_validators, LaunchOwners, LAUNCH_SUPPLY,
+};
 use crate::block::Block;
 use crate::codec::Encode;
 use crate::genesis::{dev_accounts, genesis_block};
@@ -237,15 +239,19 @@ impl GenesisSpec {
                 )
             })
             .collect();
+        let stakes = launch_validators(&keys);
+        let seeded: crate::account::Amount = stakes.iter().map(|v| v.amount).sum();
+        let mut grants = launch_grants(&self.owners, 1);
+        grants.push(launch_pool_grant(self.owners.founder, seeded, 1));
         let schedule =
             ProtocolSchedule::new(vec![(0, STAKING_VERSION)]).map_err(|e| format!("{e:?}"))?;
         let chain_id = launch_chain_id(self, &schedule, &crate::registry::StakingParams::default());
         let state = StateMachine::new_for_network(&self.network, self.validators.clone())
             .with_chain_id(chain_id)
             .with_protocol_schedule(schedule)
-            .with_grants(launch_grants(&self.owners, 1))
+            .with_grants(grants)
             .map_err(|e| format!("grants: {e:?}"))?
-            .with_locked_validators(&launch_validators(&keys, 1))
+            .with_genesis_stakes(&stakes)
             .map_err(|e| format!("validators: {e:?}"))?;
         if state.total_supply() != Some(LAUNCH_SUPPLY) {
             return Err("the launch allocation does not add up to the decided supply".into());
