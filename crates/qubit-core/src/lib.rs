@@ -32,7 +32,7 @@ pub use bitmap::ValidatorBitmap;
 pub use block::{Block, BlockHeader, GenesisConfig};
 pub use codec::{Decode, Encode};
 pub use consensus_signing::{verify_signed_vote, vote_signing_bytes};
-pub use consensus_vote::{SignedVote, Vote, VoteRecord, VoteSlot, VoteType};
+pub use consensus_vote::{ProposalRecord, SignedVote, Vote, VoteRecord, VoteSlot, VoteType};
 pub use error::CoreError;
 pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
 pub use fees::FeeParams;

@@ -92,11 +92,19 @@ impl Default for NetConfig {
 /// A validator's saved votes, shared between the engine and the simulator so a
 /// restart can reload them, as the node reloads its on-disk journal.
 #[derive(Clone, Default)]
-pub(super) struct SimJournal(Arc<Mutex<Vec<qubit_core::VoteRecord>>>);
+pub(super) struct SimJournal(
+    Arc<Mutex<Vec<qubit_core::VoteRecord>>>,
+    Arc<Mutex<Vec<qubit_core::ProposalRecord>>>,
+);
 
 impl VoteJournal for SimJournal {
     fn record(&mut self, record: &qubit_core::VoteRecord) -> Result<(), String> {
         self.0.lock().unwrap().push(*record);
+        Ok(())
+    }
+
+    fn record_proposal(&mut self, record: &qubit_core::ProposalRecord) -> Result<(), String> {
+        self.1.lock().unwrap().push(*record);
         Ok(())
     }
 }
@@ -470,6 +478,7 @@ impl Sim {
             engine = engine.as_outsider();
         }
         engine.restore_vote_records(self.journals[i].0.lock().unwrap().iter().copied());
+        engine.restore_proposal_records(self.journals[i].1.lock().unwrap().iter().copied());
         engine.set_vote_journal(Box::new(self.journals[i].clone()));
         self.engines[i] = engine;
         let events = self.engines[i].start_height(next);

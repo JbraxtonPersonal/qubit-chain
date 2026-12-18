@@ -12,13 +12,16 @@
 //! a [`VoteJournal`] and the engine refuses to sign when the journal refuses.
 
 use super::*;
-use qubit_core::{VoteRecord, VoteSlot};
+use qubit_core::{ProposalRecord, VoteRecord, VoteSlot};
 
 /// Durable storage for signing decisions, implemented by the node.
 pub trait VoteJournal: Send {
     /// Make `record` survive a crash before returning `Ok`. The vote is only
     /// signed and sent after this succeeds.
     fn record(&mut self, record: &VoteRecord) -> Result<(), String>;
+
+    /// Same for the block a proposer is about to sign a proposal for.
+    fn record_proposal(&mut self, record: &ProposalRecord) -> Result<(), String>;
 }
 
 impl ConsensusEngine {
@@ -37,6 +40,58 @@ impl ConsensusEngine {
             }
         }
         self.restore_lock_from_journal(self.finalized_height + 1);
+    }
+
+    /// Reload proposals signed before a restart.
+    pub fn restore_proposal_records(&mut self, records: impl IntoIterator<Item = ProposalRecord>) {
+        for record in records {
+            if record.height > self.finalized_height {
+                self.proposal_slots
+                    .insert((record.height, record.round), record.block_hash);
+            }
+        }
+    }
+
+    /// Whether this node may sign anything at the current height. One place
+    /// for the rule that a validator without a seat, or one that does not
+    /// implement the rules in force at this height, stays silent: a signature
+    /// made under rules it does not understand could be one it must not give.
+    pub(crate) fn may_sign(&self) -> bool {
+        self.is_member && self.state.supports_height(self.height)
+    }
+
+    /// The proposal counterpart of [`Self::commit_to_vote`]: at most one block
+    /// is ever signed for a `(height, round)`. Returns `false` when the
+    /// proposal must not be signed, either because a different block was
+    /// already signed for this round (a restarted proposer that rebuilt its
+    /// block differently must stay silent, and timeouts move the round on) or
+    /// because it could not be saved.
+    pub(crate) fn commit_to_proposal(&mut self, block_hash: [u8; 32]) -> bool {
+        if !self.may_sign() {
+            return false;
+        }
+        let key = (self.height, self.round);
+        if let Some(existing) = self.proposal_slots.get(&key) {
+            return *existing == block_hash;
+        }
+        let record = ProposalRecord {
+            height: self.height,
+            round: self.round,
+            block_hash,
+        };
+        if let Some(journal) = self.vote_journal.as_mut() {
+            if let Err(error) = journal.record_proposal(&record) {
+                tracing::error!(
+                    height = self.height,
+                    round = self.round,
+                    %error,
+                    "PROPOSAL JOURNAL ERROR: refusing to sign because the proposal could not be saved"
+                );
+                return false;
+            }
+        }
+        self.proposal_slots.insert(key, block_hash);
+        true
     }
 
     /// Rebuild the lock for `height` from the signing decisions we hold.
@@ -74,6 +129,9 @@ impl ConsensusEngine {
         vote_type: VoteType,
         wanted: [u8; 32],
     ) -> Option<[u8; 32]> {
+        if !self.may_sign() {
+            return None;
+        }
         let slot = VoteSlot {
             height: self.height,
             round: self.round,
@@ -105,5 +163,7 @@ impl ConsensusEngine {
     pub(crate) fn prune_vote_slots(&mut self) {
         let finalized = self.finalized_height;
         self.vote_slots.retain(|slot, _| slot.height > finalized);
+        self.proposal_slots
+            .retain(|(height, _), _| *height > finalized);
     }
 }

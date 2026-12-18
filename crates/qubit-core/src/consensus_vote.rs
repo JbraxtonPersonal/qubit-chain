@@ -73,6 +73,43 @@ pub struct VoteRecord {
     pub block_hash: [u8; 32],
 }
 
+/// What a proposer committed to for a round: the one block it signed a
+/// proposal for. Kept like a vote record, for the same reason: a restart must
+/// not let it sign a different proposal for a round it already proposed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProposalRecord {
+    pub height: u64,
+    pub round: u32,
+    pub block_hash: [u8; 32],
+}
+
+impl ProposalRecord {
+    /// Journal key. Shares the vote key layout (height, then round, then a
+    /// kind byte) with kind 2, which no vote type uses, so the same pruning by
+    /// height covers both.
+    pub fn key(height: u64, round: u32) -> u128 {
+        (u128::from(height) << 40) | (u128::from(round) << 8) | PROPOSAL_KIND
+    }
+
+    pub fn from_key(key: u128, block_hash: [u8; 32]) -> Option<Self> {
+        if key & 0xff != PROPOSAL_KIND {
+            return None;
+        }
+        Some(Self {
+            height: u64::try_from(key >> 40).ok()?,
+            round: ((key >> 8) & 0xffff_ffff) as u32,
+            block_hash,
+        })
+    }
+
+    /// Whether a journal key is a proposal's rather than a vote's.
+    pub fn is_proposal_key(key: u128) -> bool {
+        key & 0xff == PROPOSAL_KIND
+    }
+}
+
+const PROPOSAL_KIND: u128 = 2;
+
 /// Unsigned vote payload — must be ML-DSA signed before broadcast or inclusion in evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Vote {

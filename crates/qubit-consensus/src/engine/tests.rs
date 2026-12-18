@@ -1798,6 +1798,10 @@ impl VoteJournal for FailingJournal {
     fn record(&mut self, _: &qubit_core::VoteRecord) -> Result<(), String> {
         Err("disk full".into())
     }
+
+    fn record_proposal(&mut self, _: &qubit_core::ProposalRecord) -> Result<(), String> {
+        Err("disk full".into())
+    }
 }
 
 fn fresh_engine(validator: ValidatorId) -> ConsensusEngine {
@@ -1815,6 +1819,63 @@ fn engine_refuses_to_sign_when_the_journal_cannot_save() {
 
     assert!(collect_broadcasts(events).is_empty());
     assert!(engine.prevotes.is_empty(), "recorded a vote it never saved");
+}
+
+#[test]
+fn a_proposal_is_journaled_and_a_different_block_for_the_round_is_refused() {
+    let mut engine = fresh_engine(0);
+    engine.start_height(1);
+    let (h, r) = (engine.height, engine.round);
+    assert!(engine.commit_to_proposal([1; 32]));
+    assert!(
+        engine.commit_to_proposal([1; 32]),
+        "the same block again is fine"
+    );
+    assert!(!engine.commit_to_proposal([2; 32]), "a second block is not");
+    // A restart keeps the decision.
+    let mut restarted = fresh_engine(0);
+    restarted.start_height(1);
+    restarted.restore_proposal_records([qubit_core::ProposalRecord {
+        height: h,
+        round: r,
+        block_hash: [1; 32],
+    }]);
+    assert!(!restarted.commit_to_proposal([2; 32]));
+    assert!(restarted.commit_to_proposal([1; 32]));
+}
+
+#[test]
+fn engine_refuses_to_sign_a_proposal_when_the_journal_cannot_save() {
+    let mut engine = fresh_engine(0);
+    engine.set_vote_journal(Box::new(FailingJournal));
+    engine.start_height(1);
+    let block = engine.build_proposal_block().expect("a block to propose");
+    assert!(engine.sign_proposal(block).is_none());
+}
+
+#[test]
+fn nothing_is_signed_at_a_height_whose_rules_this_build_does_not_have() {
+    use qubit_core::protocol::{ProtocolSchedule, SUPPORTED_PROTOCOL_VERSION};
+    let (state, _) = qubit_core::dev_genesis();
+    let schedule =
+        ProtocolSchedule::new(vec![(0, 1), (3, SUPPORTED_PROTOCOL_VERSION + 1)]).unwrap();
+    let state = state.with_protocol_schedule(schedule);
+    let genesis = qubit_core::genesis_block(&state);
+    let mut engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    engine.start_height(2);
+    assert!(engine.commit_to_vote(VoteType::Prevote, [1; 32]).is_some());
+    assert!(engine.commit_to_proposal([1; 32]));
+
+    // Move the engine to the unsupported height without the normal entry path,
+    // which also stays quiet, to show the gate on its own.
+    engine.height = 3;
+    engine.round = 0;
+    assert!(engine.commit_to_vote(VoteType::Prevote, [2; 32]).is_none());
+    assert!(engine
+        .commit_to_vote(VoteType::Precommit, [2; 32])
+        .is_none());
+    assert!(!engine.commit_to_proposal([2; 32]));
+    assert!(engine.rebroadcast_pending().is_empty());
 }
 
 #[test]

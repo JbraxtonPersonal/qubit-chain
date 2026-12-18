@@ -71,6 +71,10 @@ impl VoteJournal for StoreJournal {
     fn record(&mut self, record: &VoteRecord) -> Result<(), String> {
         self.0.record_vote(record).map_err(|e| e.to_string())
     }
+
+    fn record_proposal(&mut self, record: &qubit_core::ProposalRecord) -> Result<(), String> {
+        self.0.record_proposal(record).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

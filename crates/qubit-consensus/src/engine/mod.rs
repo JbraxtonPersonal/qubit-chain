@@ -165,6 +165,8 @@ pub struct ConsensusEngine {
     /// What this validator has already signed, per slot. Unlike
     /// `signed_prevotes`/`signed_precommits` this survives round re-entry.
     vote_slots: HashMap<qubit_core::VoteSlot, [u8; 32]>,
+    /// The one block this validator signed a proposal for, per `(height, round)`.
+    proposal_slots: HashMap<(u64, u32), [u8; 32]>,
     /// Highest later round each validator has been seen at, this height. Only
     /// when they hold more than a third of the voting power do we follow them.
     ahead: HashMap<ValidatorId, u32>,
@@ -235,6 +237,7 @@ impl ConsensusEngine {
             pending_evidence_hashes: HashSet::new(),
             halted_insufficient_validators: false,
             vote_slots: HashMap::new(),
+            proposal_slots: HashMap::new(),
             ahead: HashMap::new(),
             future: FutureMessages::default(),
             last_commit: Vec::new(),

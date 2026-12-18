@@ -23,7 +23,7 @@ use std::path::Path;
 
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
-use qubit_core::{CoreError, ValidatorSetKeys, VoteRecord, VoteSlot};
+use qubit_core::{CoreError, ProposalRecord, ValidatorSetKeys, VoteRecord, VoteSlot};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -246,6 +246,66 @@ impl ChainStore {
         Ok(())
     }
 
+    /// Durably record the block this validator is about to sign a proposal
+    /// for. Same guarantee as `record_vote`: one proposal per round, ever.
+    pub fn record_proposal(&self, record: &ProposalRecord) -> Result<(), StorageError> {
+        let write = self.db.begin_write().map_err(db_err!("begin write txn"))?;
+        {
+            let mut journal = write
+                .open_table(VOTE_JOURNAL_TABLE)
+                .map_err(db_err!("open vote journal table"))?;
+            let key = ProposalRecord::key(record.height, record.round);
+            if let Some(existing) = journal.get(key).map_err(db_err!("read proposal record"))? {
+                if existing.value() == record.block_hash.as_slice() {
+                    return Ok(());
+                }
+                return Err(StorageError::Conflict(
+                    "a different proposal is already recorded for this round".into(),
+                ));
+            }
+            journal
+                .insert(key, record.block_hash.as_slice())
+                .map_err(db_err!("insert proposal record"))?;
+        }
+        write.commit().map_err(db_err!("commit proposal record"))?;
+        Ok(())
+    }
+
+    /// Every journaled proposal at `min_height` or later.
+    pub fn load_proposal_records(
+        &self,
+        min_height: u64,
+    ) -> Result<Vec<ProposalRecord>, StorageError> {
+        let read = self.db.begin_read().map_err(db_err!("begin read txn"))?;
+        let journal = read
+            .open_table(VOTE_JOURNAL_TABLE)
+            .map_err(db_err!("open vote journal table"))?;
+        let start = if min_height == 0 {
+            0
+        } else {
+            VoteSlot::last_key_of_height(min_height.saturating_sub(1)) + 1
+        };
+        let mut records = Vec::new();
+        for entry in journal
+            .range(start..)
+            .map_err(db_err!("scan vote journal"))?
+        {
+            let (key, value) = entry.map_err(db_err!("read vote journal"))?;
+            if !ProposalRecord::is_proposal_key(key.value()) {
+                continue;
+            }
+            let block_hash: [u8; 32] = value.value().try_into().map_err(|_| {
+                StorageError::InconsistentStore("vote journal has a malformed hash".into())
+            })?;
+            records.push(
+                ProposalRecord::from_key(key.value(), block_hash).ok_or_else(|| {
+                    StorageError::InconsistentStore("vote journal has an unreadable key".into())
+                })?,
+            );
+        }
+        Ok(records)
+    }
+
     /// Every journaled vote at `min_height` or later, used to rebuild the
     /// engine's memory of what it already signed after a restart.
     pub fn load_vote_records(&self, min_height: u64) -> Result<Vec<VoteRecord>, StorageError> {
@@ -261,6 +321,9 @@ impl ChainStore {
             .map_err(db_err!("scan vote journal"))?
         {
             let (key, value) = entry.map_err(db_err!("read vote journal"))?;
+            if ProposalRecord::is_proposal_key(key.value()) {
+                continue;
+            }
             let slot = VoteSlot::from_key(key.value()).ok_or_else(|| {
                 StorageError::InconsistentStore("vote journal has an unreadable key".into())
             })?;
@@ -428,6 +491,42 @@ mod tests {
             Vec::new(),
         );
         (genesis, snap)
+    }
+
+    fn proposal(height: u64, round: u32, byte: u8) -> ProposalRecord {
+        ProposalRecord {
+            height,
+            round,
+            block_hash: [byte; 32],
+        }
+    }
+
+    #[test]
+    fn proposals_are_kept_once_per_round_and_stay_out_of_the_vote_list() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open(tmp.path()).unwrap();
+        store.record_proposal(&proposal(4, 0, 1)).unwrap();
+        store.record_proposal(&proposal(4, 0, 1)).unwrap();
+        assert!(matches!(
+            store.record_proposal(&proposal(4, 0, 2)),
+            Err(StorageError::Conflict(_))
+        ));
+        store.record_proposal(&proposal(4, 1, 2)).unwrap();
+        store.record_proposal(&proposal(5, 0, 3)).unwrap();
+        store
+            .record_vote(&vote(4, 0, qubit_core::VoteType::Prevote, 1))
+            .unwrap();
+
+        assert_eq!(
+            store.load_proposal_records(4).unwrap(),
+            vec![proposal(4, 0, 1), proposal(4, 1, 2), proposal(5, 0, 3)]
+        );
+        assert_eq!(
+            store.load_proposal_records(5).unwrap(),
+            vec![proposal(5, 0, 3)]
+        );
+        // The vote list is unchanged by proposals sharing the table.
+        assert_eq!(store.load_vote_records(0).unwrap().len(), 1);
     }
 
     fn vote(height: u64, round: u32, vote_type: qubit_core::VoteType, byte: u8) -> VoteRecord {

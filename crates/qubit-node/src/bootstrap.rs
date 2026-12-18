@@ -102,6 +102,10 @@ pub fn bootstrap_engine(
                 .load_vote_records(height + 1)
                 .map_err(|e| format!("load vote journal: {e}"))?;
             engine.restore_vote_records(saved);
+            let proposals = store
+                .load_proposal_records(height + 1)
+                .map_err(|e| format!("load proposal journal: {e}"))?;
+            engine.restore_proposal_records(proposals);
             engine.set_last_commit(tip_commit);
             engine.set_vote_journal(Box::new(StoreJournal(Arc::clone(&store))));
             Ok(Bootstrapped {

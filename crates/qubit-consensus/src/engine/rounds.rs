@@ -124,12 +124,19 @@ impl ConsensusEngine {
             return Vec::new();
         }
         let mut events = Vec::new();
+        if !self.may_sign() {
+            return events;
+        }
         if let Some(block) = &self.proposal {
-            // Only the round's proposer may send the proposal on.
+            // Only the round's proposer may send the proposal on, and only the
+            // block it signed before: the journal refuses any other.
             if self.proposer_now() == self.validator {
-                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
-                    self.sign_proposal(block.clone()),
-                )));
+                let journaled = self.proposal_slots.get(&(self.height, self.round));
+                if journaled == Some(&block.proposal_hash()) {
+                    events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
+                        self.sign_proposal_bytes(block.clone()),
+                    )));
+                }
             }
         }
         // Repeat exactly what this validator decided to sign for the live
@@ -252,20 +259,33 @@ impl ConsensusEngine {
 
         if self.is_member && proposer == self.validator {
             if let Some(block) = self.build_proposal_block() {
-                let signed = self.sign_proposal(block.clone());
-                self.proposal = Some(block);
-                self.step = ConsensusStep::Prevote;
-                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
-                    signed,
-                )));
-                events.extend(self.cast_prevote());
+                // Journaled before signing; if this round already has a
+                // different signed proposal (we restarted and rebuilt the
+                // block differently), stay silent and let the round time out.
+                if let Some(signed) = self.sign_proposal(block.clone()) {
+                    self.proposal = Some(block);
+                    self.step = ConsensusStep::Prevote;
+                    events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
+                        signed,
+                    )));
+                    events.extend(self.cast_prevote());
+                }
             }
         }
 
         events
     }
 
-    pub(crate) fn sign_proposal(&self, block: Block) -> SignedProposal {
+    pub(crate) fn sign_proposal(&mut self, block: Block) -> Option<SignedProposal> {
+        if !self.commit_to_proposal(block.proposal_hash()) {
+            return None;
+        }
+        Some(self.sign_proposal_bytes(block))
+    }
+
+    /// Signs without consulting the journal. Only for repeating a proposal the
+    /// journal already holds.
+    pub(super) fn sign_proposal_bytes(&self, block: Block) -> SignedProposal {
         let proposer = self.validator;
         let signature = signing::sign_proposal(
             self.state.chain_id(),

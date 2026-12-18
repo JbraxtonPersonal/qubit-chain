@@ -136,8 +136,9 @@ impl Attacker {
                     return;
                 };
                 alt.header.timestamp = alt.header.timestamp.wrapping_add(1);
-                let first = engine.sign_proposal(engine.proposal.clone().unwrap());
-                let second = engine.sign_proposal(alt);
+                // An attacker has no journal to obey, so it signs both directly.
+                let first = engine.sign_proposal_bytes(engine.proposal.clone().unwrap());
+                let second = engine.sign_proposal_bytes(alt);
                 for (n, &to) in honest.iter().enumerate() {
                     let p = if n < half {
                         first.clone()
