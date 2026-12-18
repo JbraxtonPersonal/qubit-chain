@@ -16,9 +16,23 @@ const RPC_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Guard against absurd/malicious length prefixes on inbound frames.
 const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
 
+/// How long a reply may take once connected. Without it a peer that accepts
+/// the connection and then says nothing would hold the caller forever, and the
+/// caller is the thread that keeps this node syncing. Short under test so the
+/// silent-peer test does not wait ten seconds.
+#[cfg(not(test))]
+const RPC_CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const RPC_CLIENT_IO_TIMEOUT: Duration = Duration::from_millis(500);
+
 pub(crate) fn tcp_connect(addr: SocketAddr) -> Result<TcpStream, String> {
-    TcpStream::connect_timeout(&addr, RPC_CONNECT_TIMEOUT)
-        .map_err(|e| format!("connect {addr}: {e}"))
+    let stream = TcpStream::connect_timeout(&addr, RPC_CONNECT_TIMEOUT)
+        .map_err(|e| format!("connect {addr}: {e}"))?;
+    stream
+        .set_read_timeout(Some(RPC_CLIENT_IO_TIMEOUT))
+        .and_then(|_| stream.set_write_timeout(Some(RPC_CLIENT_IO_TIMEOUT)))
+        .map_err(|e| format!("timeouts {addr}: {e}"))?;
+    Ok(stream)
 }
 
 pub(crate) fn read_frame(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
@@ -61,7 +75,39 @@ pub(crate) fn rpc_call(rpc: SocketAddr, req: &RpcRequest) -> Result<Vec<u8>, Str
 }
 
 /// Decode an [`RpcResponse::Error`] frame (tag byte 2) into its message string.
+///
+/// The length comes from the peer, so it is checked against what actually
+/// arrived; a lie gets a generic message, not a panic.
 pub(crate) fn decode_error(resp: &[u8]) -> String {
-    let (len, off) = u32::decode(&resp[1..]).unwrap_or((0, 0));
-    String::from_utf8_lossy(&resp[1 + off..1 + off + len as usize]).into_owned()
+    let Some((len, off)) = resp.get(1..).and_then(|body| u32::decode(body).ok()) else {
+        return "malformed error response".into();
+    };
+    let start = 1 + off;
+    match start
+        .checked_add(len as usize)
+        .and_then(|end| resp.get(start..end))
+    {
+        Some(text) => String::from_utf8_lossy(text).into_owned(),
+        None => "malformed error response".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_frame_that_lies_about_its_length_is_not_a_panic() {
+        // Tag 2, then a length of four billion with no text behind it.
+        let mut lying = vec![2u8];
+        lying.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_error(&lying), "malformed error response");
+        assert_eq!(decode_error(&[2u8]), "malformed error response");
+        assert_eq!(decode_error(&[]), "malformed error response");
+
+        let mut honest = vec![2u8];
+        honest.extend_from_slice(&5u32.to_le_bytes());
+        honest.extend_from_slice(b"nope!");
+        assert_eq!(decode_error(&honest), "nope!");
+    }
 }

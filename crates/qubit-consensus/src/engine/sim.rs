@@ -312,8 +312,7 @@ impl Sim {
             let Some(block) = self.blocks.get(&next).cloned() else {
                 return;
             };
-            // The runtime's sync path applies via `catch_up_block`, which
-            // does not defer to a local proposal the way gossip does.
+            // The runtime's sync path applies via `catch_up_block`.
             let events = self.engines[i].catch_up_block(block);
             let advanced = self.engines[i].finalized_height() >= next;
             self.route(i, events);

@@ -438,6 +438,32 @@ set fails at startup with a clear error. An end-to-end test (`validator_count`)
 runs seven node processes: they finalize, agree on a state root, keep going with
 two stopped, and stop with three stopped.
 
+### Catching up
+
+A node learns of finalized blocks two ways: gossip, as each node that
+finalizes relays the block, and sync, where a node that is behind pulls ranges
+of blocks from its peers over RPC. Both end in the same checks. A block is
+applied only if it links to the node's head, carries a valid supermajority
+commit certificate, passes evidence and transaction checks, and reproduces its
+state root. So no peer can make a node adopt a bad block, and peers are only
+ever a question of liveness.
+
+Review findings, fixed:
+
+- The sync client trusted two lengths a peer sends. A batch reply claiming four
+  billion blocks made the client reserve memory for all of them and abort the
+  node; an error reply with a false text length made it panic. The batch count
+  is now checked against what was asked for (never more, and the reservation
+  follows the ask), and error text is read with bounds checks.
+- A peer that accepted a connection and then sent nothing held the caller
+  forever, and the caller is the maintenance thread that keeps the node
+  syncing. Client connections now time out on read and write.
+- A node holding its own proposal refused a gossiped finalized block that
+  differed from it, even though the block carried a valid certificate, and
+  waited for sync to hand it the same block. It now adopts the certified block;
+  the certificate is what makes it final, not agreement with the local
+  proposal. A block with a broken certificate is still refused.
+
 ### Attack simulation
 
 `engine/sim_byzantine.rs` runs the real engine against a randomized attacker

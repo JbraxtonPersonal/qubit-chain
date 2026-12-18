@@ -326,3 +326,54 @@ fn ten_validators_survive_three_failures() {
         "stalled with three of ten down"
     );
 }
+
+/// A node that was shown a different proposal than the one the network
+/// decided on still takes the decided block when it arrives by gossip, since
+/// the block carries its own proof (a supermajority commit certificate).
+#[test]
+fn a_certified_block_over_gossip_beats_a_different_local_proposal() {
+    let mut network = Sim::new(21, quiet());
+    network.start();
+    assert!(network.run_while(300_000, |s| s.min_finalized_height() >= 1));
+    let decided = network.blocks.get(&1).expect("height 1 finalized").clone();
+
+    // A separate node at height 1 holding a proposal of its own.
+    let mut lone = Sim::new(22, quiet());
+    let engine = &mut lone.engines[3];
+    let _ = engine.start_height(1);
+    let mut other = decided.clone();
+    other.header.timestamp += 1;
+    other.commit_precommits.clear();
+    engine.proposal = Some(other);
+    assert_ne!(
+        engine.proposal.as_ref().unwrap().proposal_hash(),
+        decided.proposal_hash()
+    );
+
+    let events = engine.try_apply_gossip_finalized(decided.clone());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ConsensusEvent::Finalized { height: 1, .. })),
+        "the certified block was not taken"
+    );
+    assert_eq!(engine.finalized_height(), 1);
+    assert_eq!(engine.last_finalized_hash(), decided.hash());
+}
+
+/// The same path must still refuse a block whose certificate is forged.
+#[test]
+fn a_gossiped_block_with_a_broken_certificate_is_still_refused() {
+    let mut network = Sim::new(23, quiet());
+    network.start();
+    assert!(network.run_while(300_000, |s| s.min_finalized_height() >= 1));
+    let mut forged = network.blocks.get(&1).unwrap().clone();
+    forged.commit_precommits.clear();
+
+    let mut lone = Sim::new(24, quiet());
+    let engine = &mut lone.engines[3];
+    let _ = engine.start_height(1);
+    let events = engine.try_apply_gossip_finalized(forged);
+    assert!(events.is_empty());
+    assert_eq!(engine.finalized_height(), 0);
+}

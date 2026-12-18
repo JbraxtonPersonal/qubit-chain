@@ -103,13 +103,18 @@ impl ConsensusEngine {
             );
             return Vec::new();
         }
+        // A different local proposal is no reason to refuse: the block carries
+        // a supermajority commit certificate, checked in `apply_block`, which
+        // is proof that this block is the one the network decided. This node
+        // may simply have been shown another proposal first, or be in a later
+        // round. Refusing it would only leave the node waiting for the slower
+        // sync path to hand it the same block.
         if let Some(local) = &self.proposal {
             if local.proposal_hash() != block.proposal_hash() {
-                tracing::warn!(
+                tracing::debug!(
                     height = block.header.height,
-                    "gossip: rejected finalized block: proposal hash mismatch"
+                    "gossip: finalized block differs from our local proposal; adopting it"
                 );
-                return Vec::new();
             }
         }
         self.commit_finalized_block(block)

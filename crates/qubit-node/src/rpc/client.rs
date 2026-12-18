@@ -42,13 +42,7 @@ pub fn rpc_get_account(rpc: SocketAddr, addr: Address) -> Result<(Amount, u64), 
                 u64::decode(&resp_payload[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok((balance, nonce))
         }
-        Some(2) => {
-            let (len, off) =
-                u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
-            let msg = String::from_utf8_lossy(&resp_payload[1 + off..1 + off + len as usize])
-                .into_owned();
-            Err(msg)
-        }
+        Some(2) => Err(decode_error(&resp_payload)),
         _ => Err("unexpected rpc response".into()),
     }
 }
@@ -72,13 +66,7 @@ pub fn rpc_get_balance(rpc: SocketAddr, addr: Address) -> Result<Amount, String>
                 Amount::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok(bal)
         }
-        Some(2) => {
-            let (len, off) =
-                u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
-            let msg = String::from_utf8_lossy(&resp_payload[1 + off..1 + off + len as usize])
-                .into_owned();
-            Err(msg)
-        }
+        Some(2) => Err(decode_error(&resp_payload)),
         _ => Err("unexpected rpc response".into()),
     }
 }
@@ -160,13 +148,7 @@ pub fn rpc_submit_tx(rpc: SocketAddr, tx: &SignedTransaction) -> Result<(), Stri
     let resp_payload = read_frame(&mut stream).map_err(|e| format!("read: {e}"))?;
     match resp_payload.first() {
         Some(1) => Ok(()),
-        Some(2) => {
-            let (len, off) =
-                u32::decode(&resp_payload[1..]).map_err(|e| format!("decode: {e:?}"))?;
-            let msg = String::from_utf8_lossy(&resp_payload[1 + off..1 + off + len as usize])
-                .into_owned();
-            Err(msg)
-        }
+        Some(2) => Err(decode_error(&resp_payload)),
         _ => Err("unexpected rpc response".into()),
     }
 }
@@ -222,6 +204,12 @@ pub fn rpc_get_block_range(rpc: SocketAddr, start: u64, count: u16) -> Result<Ve
         Some(10) => {
             let (len, mut off) = u32::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
             off += 1; // account for tag byte
+                      // The count is the peer's word. A peer may send fewer blocks than
+                      // asked for but never more, and the reservation follows what was
+                      // asked, not what is claimed, so a lie cannot ask for gigabytes.
+            if len as usize > count as usize {
+                return Err(format!("peer sent {len} blocks, asked for {count}"));
+            }
             let mut blocks = Vec::with_capacity(len as usize);
             for _ in 0..len {
                 let (block, n) =
@@ -484,5 +472,83 @@ pub fn rpc_get_stake(rpc: SocketAddr, key: ValidatorKey) -> Result<Option<StakeI
         }
         Some(2) => Err(decode_error(&resp)),
         _ => Err("unexpected rpc response".into()),
+    }
+}
+
+#[cfg(test)]
+mod hostile_peer_tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    /// A fake peer: accepts one connection, reads the request, then runs `act`
+    /// on the stream. Returns the address to call.
+    fn peer(act: impl FnOnce(std::net::TcpStream) + Send + 'static) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut len = [0u8; 4];
+                let _ = stream.read_exact(&mut len);
+                let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
+                let _ = stream.read_exact(&mut body);
+                act(stream);
+            }
+        });
+        addr
+    }
+
+    fn frame(payload: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn a_batch_claiming_billions_of_blocks_is_refused_without_allocating() {
+        let mut payload = vec![10u8];
+        payload.extend_from_slice(&u32::MAX.to_le_bytes());
+        let addr = peer(move |mut s| {
+            let _ = s.write_all(&frame(&payload));
+        });
+        let err = rpc_get_block_range(addr, 1, 64).unwrap_err();
+        assert!(err.contains("asked for 64"), "{err}");
+    }
+
+    #[test]
+    fn a_batch_larger_than_asked_for_is_refused() {
+        let mut payload = vec![10u8];
+        payload.extend_from_slice(&65u32.to_le_bytes());
+        let addr = peer(move |mut s| {
+            let _ = s.write_all(&frame(&payload));
+        });
+        assert!(rpc_get_block_range(addr, 1, 64).is_err());
+    }
+
+    #[test]
+    fn a_peer_that_never_answers_cannot_hold_the_caller() {
+        let addr = peer(|stream| {
+            // Keep the connection open and say nothing.
+            thread::sleep(Duration::from_secs(5));
+            drop(stream);
+        });
+        let started = Instant::now();
+        assert!(rpc_get_block_range(addr, 1, 64).is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn an_error_reply_with_a_false_length_comes_back_as_an_error() {
+        let mut payload = vec![2u8];
+        payload.extend_from_slice(&u32::MAX.to_le_bytes());
+        let addr = peer(move |mut s| {
+            let _ = s.write_all(&frame(&payload));
+        });
+        assert!(rpc_get_block_range(addr, 1, 64).is_err());
     }
 }
