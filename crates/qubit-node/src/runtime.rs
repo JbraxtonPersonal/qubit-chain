@@ -284,7 +284,7 @@ impl NodeRuntime {
                         validator = vid,
                         failures = *misses,
                         threshold = ABSENCE_FAILURE_THRESHOLD,
-                        "marking validator absent due to gossip disconnection"
+                        "validator has no direct connection to this node (monitoring only; its votes still count)"
                     );
                     events.extend(self.consensus.lock().unwrap().mark_validator_absent(vid));
                 }

@@ -5,9 +5,6 @@ use super::*;
 impl ConsensusEngine {
     pub fn handle_message(&mut self, msg: ConsensusMessage) -> Vec<ConsensusEvent> {
         self.refresh_halt_state();
-        if self.halted_insufficient_validators {
-            return Vec::new();
-        }
         match msg {
             ConsensusMessage::Proposal(proposal) => self.handle_proposal(proposal),
             ConsensusMessage::Vote(vote) => self.handle_vote(vote),

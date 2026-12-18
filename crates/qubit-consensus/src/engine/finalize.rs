@@ -28,10 +28,6 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn try_commit(&mut self) -> Vec<ConsensusEvent> {
-        self.refresh_halt_state();
-        if self.halted_insufficient_validators {
-            return Vec::new();
-        }
         let quorum = self.effective_quorum();
         if self.step != ConsensusStep::Precommit && self.step != ConsensusStep::Commit {
             return Vec::new();
@@ -61,8 +57,9 @@ impl ConsensusEngine {
         }
 
         if self.precommit_quorum_for([0u8; 32]) >= quorum {
-            let next = self.round + 1;
-            if next < self.view.len() as u32 * 10 {
+            // No ceiling on how many rounds a height may take: with one,
+            // enough failed rounds would stop the chain for good.
+            if let Some(next) = self.round.checked_add(1) {
                 return self.enter_round(next);
             }
         }

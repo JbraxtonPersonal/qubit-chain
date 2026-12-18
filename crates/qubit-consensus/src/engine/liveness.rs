@@ -1,5 +1,11 @@
-//! Liveness: periodic ticking, step timeouts, validator presence, and the
-//! active-validator halt floor plus the participation-derived quorum helpers.
+//! Liveness: periodic ticking and step timeouts, plus the monitoring view of
+//! which validators this node can currently reach.
+//!
+//! Reachability is local and differs from node to node (a validator can be
+//! reachable through a relay and not by a direct connection), so it never
+//! decides anything the protocol depends on: not which votes count, not the
+//! quorum, not when a round or height starts. Those depend only on the agreed
+//! state. Reachability is kept for operators and peer repair.
 
 use super::*;
 
@@ -7,9 +13,6 @@ impl ConsensusEngine {
     /// Called periodically (~2s) from the node main loop.
     pub fn periodic_tick(&mut self) -> Vec<ConsensusEvent> {
         self.refresh_halt_state();
-        if self.halted_insufficient_validators {
-            return Vec::new();
-        }
 
         if self.step == ConsensusStep::Propose && self.proposal.is_some() {
             self.step = ConsensusStep::Prevote;
@@ -158,11 +161,13 @@ impl ConsensusEngine {
         }
 
         if self.precommit_quorum_for(nil) >= quorum {
-            let next = self.round + 1;
-            if next < self.view.len() as u32 * 10 {
-                return self.enter_round(next);
-            }
-            return Vec::new();
+            // A round that ended in a nil quorum is always followed by another.
+            // Capping the number of rounds would turn a long bad patch into a
+            // permanent stop.
+            return match self.round.checked_add(1) {
+                Some(next) => self.enter_round(next),
+                None => Vec::new(),
+            };
         }
 
         if !self.precommits.contains_key(&self.validator) {
@@ -170,8 +175,7 @@ impl ConsensusEngine {
         }
 
         if self.irreconcilable_precommit_split(quorum) {
-            let next = self.round + 1;
-            if next < self.view.len() as u32 * 10 {
+            if let Some(next) = self.round.checked_add(1) {
                 tracing::warn!(
                     height = self.height,
                     round = self.round,
@@ -209,51 +213,42 @@ impl ConsensusEngine {
         top_block < quorum && nil_count < quorum
     }
 
-    /// Mark a validator unreachable; purge its votes so dead peers cannot fake quorum.
+    /// Record that this node cannot currently reach a validator. This is for
+    /// monitoring only: the validator's votes still count, the quorum does not
+    /// change and no round starts. Whether a validator is really gone is
+    /// decided by whether its votes arrive, not by this node's connections.
     pub fn mark_validator_absent(&mut self, id: ValidatorId) -> Vec<ConsensusEvent> {
         if !self.absent_validators.insert(id) {
             return Vec::new();
         }
-        self.prevotes.remove(&id);
-        self.precommits.remove(&id);
         self.refresh_halt_state();
         tracing::info!(
             validator = id,
-            active = self.participating_count(),
+            reachable = self.reachable_count(),
             floor = self.min_active_floor(),
-            "validator marked absent"
+            "validator not reachable from this node"
         );
-        if self.proposer_now() == id {
-            return self.enter_round(self.round + 1);
-        }
         Vec::new()
     }
 
     pub fn mark_validator_present(&mut self, id: ValidatorId) -> Vec<ConsensusEvent> {
-        let was_halted = self.halted_insufficient_validators;
-        if !self.absent_validators.remove(&id) {
-            self.refresh_halt_state();
-            return Vec::new();
+        if self.absent_validators.remove(&id) {
+            tracing::info!(
+                validator = id,
+                reachable = self.reachable_count(),
+                floor = self.min_active_floor(),
+                "validator reachable from this node again"
+            );
         }
         self.refresh_halt_state();
-        tracing::info!(
-            validator = id,
-            active = self.participating_count(),
-            floor = self.min_active_floor(),
-            "validator marked present"
-        );
-        if was_halted && !self.halted_insufficient_validators {
-            // Phase-1 recovery policy: resume automatically once validator floor
-            // is restored, restarting from the next live height.
-            return self.start_height(self.finalized_height + 1);
-        }
         Vec::new()
     }
 
-    pub(crate) fn participating_count(&self) -> usize {
+    /// How many validators this node can reach right now. A monitoring number.
+    pub(crate) fn reachable_count(&self) -> usize {
         self.view
             .ids()
-            .filter(|&id| self.is_participating(id))
+            .filter(|&id| self.is_participating(id) && !self.absent_validators.contains(&id))
             .count()
     }
 
@@ -261,8 +256,10 @@ impl ConsensusEngine {
         min_active_validator_floor(self.view.len())
     }
 
+    /// Whether this node can reach enough validators to expect progress. A
+    /// status display only; it never gates a vote or a commit.
     pub(crate) fn has_min_active_validators(&self) -> bool {
-        self.participating_count() >= self.min_active_floor()
+        self.reachable_count() >= self.min_active_floor()
     }
 
     /// Voting power a vote must reach to count as a quorum: strictly more than
@@ -270,33 +267,28 @@ impl ConsensusEngine {
     /// state alone, never on which validators this node currently believes are
     /// reachable, so every node computes the same number.
     pub(crate) fn effective_quorum(&self) -> Amount {
-        if !self.has_min_active_validators() {
-            return Amount::MAX;
-        }
         self.view.quorum_power()
     }
 
     /// The same threshold as a head count, for status displays only.
     pub(crate) fn effective_quorum_count(&self) -> usize {
-        if !self.has_min_active_validators() {
-            return usize::MAX / 2;
-        }
-        let n = self.participating_count();
+        let n = self.reachable_count();
         if n == 0 {
             return 1;
         }
         ((2 * n) / 3 + 1).min(n)
     }
 
+    /// Whether a validator has voting power in the current view. This is the
+    /// only thing that decides whether its votes and proposals count.
     pub(crate) fn is_participating(&self, id: ValidatorId) -> bool {
-        if self.absent_validators.contains(&id) {
-            return false;
-        }
         self.view.power(id) > 0
     }
 
+    /// Update the monitoring flag that says this node cannot reach enough
+    /// validators. Nothing in consensus reads it.
     pub(crate) fn refresh_halt_state(&mut self) {
-        let active = self.participating_count();
+        let active = self.reachable_count();
         let floor = self.min_active_floor();
         let should_halt = active < floor;
         if should_halt != self.halted_insufficient_validators {
@@ -305,10 +297,14 @@ impl ConsensusEngine {
                 tracing::warn!(
                     active,
                     floor,
-                    "consensus HALT: insufficient active validators"
+                    "REACHABILITY LOW: this node reaches fewer validators than the floor (monitoring only; consensus is unaffected)"
                 );
             } else {
-                tracing::info!(active, floor, "consensus RESUME: validator floor restored");
+                tracing::info!(
+                    active,
+                    floor,
+                    "REACHABILITY RESTORED: this node reaches the floor again"
+                );
             }
         }
     }

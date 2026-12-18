@@ -377,3 +377,81 @@ fn a_gossiped_block_with_a_broken_certificate_is_still_refused() {
     assert!(events.is_empty());
     assert_eq!(engine.finalized_height(), 0);
 }
+
+// --- Presence is for monitoring, never for consensus ------------------------
+
+/// A validator can be reachable through a relay while a node has no direct
+/// connection to it. Every node here wrongly believes some other validator is
+/// gone, each a different one. Nobody has actually failed, so the chain must
+/// keep finalizing and every node must agree.
+#[test]
+fn wrong_and_different_beliefs_about_who_is_absent_do_not_stall_the_chain() {
+    for seed in 1..=3 {
+        let mut sim = Sim::new(seed, quiet());
+        sim.start();
+        for i in 0..4usize {
+            // Node i believes node (i + 1) % 4 is absent. Repeated, as the
+            // node's own probe repeats it every few seconds.
+            sim.engines[i].mark_validator_absent(((i + 1) % 4) as u8);
+        }
+        let reached = sim.run_while(600_000, |s| s.min_finalized_height() >= 6);
+        sim.assert_safe();
+        assert!(
+            reached,
+            "seed {seed}: beliefs about absence stalled the chain at height {}",
+            sim.min_finalized_height()
+        );
+    }
+}
+
+/// Absence beliefs must not drop votes that were really received: a node that
+/// believes two validators are gone still counts their votes toward quorum, and
+/// still sees the same quorum number as everyone else.
+#[test]
+fn absence_beliefs_do_not_change_the_quorum_or_discard_votes() {
+    let (state, genesis) = qubit_core::dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    let before = e.effective_quorum();
+    e.mark_validator_absent(1);
+    e.mark_validator_absent(2);
+    e.mark_validator_absent(3);
+    assert_eq!(
+        e.effective_quorum(),
+        before,
+        "quorum follows the agreed state"
+    );
+    for id in 0..4u8 {
+        assert!(e.is_participating(id), "validator {id} still counts");
+    }
+    // The monitoring view still reports what this node can reach.
+    assert_eq!(e.debug_view().absent_count, 3);
+}
+
+/// There is no ceiling on rounds: after more failed rounds than the old limit
+/// of ten per validator, a nil precommit quorum still moves the height on.
+#[test]
+fn a_height_keeps_advancing_past_the_old_round_ceiling() {
+    use qubit_core::consensus_vote::{Vote, VoteType};
+    let (state, genesis) = qubit_core::dev_genesis();
+    let mut e = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    let start = e.height;
+    // Four validators: the old ceiling was round 40.
+    let far = 45u32;
+    e.enter_round(far);
+    assert_eq!(e.round, far);
+    for id in 0..3u8 {
+        e.precommits.insert(
+            id,
+            Vote {
+                vote_type: VoteType::Precommit,
+                height: start,
+                round: far,
+                block_hash: [0u8; 32],
+                validator: id,
+            },
+        );
+    }
+    e.step = ConsensusStep::Precommit;
+    e.try_commit();
+    assert_eq!(e.round, far + 1, "the next round starts after a nil quorum");
+}

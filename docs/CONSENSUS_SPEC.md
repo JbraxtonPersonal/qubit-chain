@@ -521,3 +521,17 @@ The set changes every epoch, so nothing a node reports is keyed by seat.
 ## Starting a network
 
 A node with no stored state starts only from a genesis file (`--genesis`), which begins under staking at height 0. Without one it refuses to start, so a real node can never create a fixed-validator chain of its own. `--dev-keys` is the one exception and is for tests only. The older fixed-set rules still exist in the code for the dev harness and old stores, and are removed in a later step.
+
+## Reachability is monitoring only (done 18 Dec 2026)
+
+What a node can reach on its network no longer affects consensus at all. The "absent" and "halt floor" ideas from the early engine are now only a status display (`REACHABILITY LOW` in the logs, `halted` in health):
+
+- A vote counts if the validator has voting power in the agreed set, whether or not this node has a direct connection to it. A validator reachable only through a relay is a full participant.
+- The quorum is more than two thirds of the agreed power, always.
+- Nothing stops voting, committing or starting a height because of reachability, and a node that comes back into contact does not restart a height.
+- A proposer that never shows up costs one normal propose timeout. The old shortcut that skipped a proposer this node could not reach is gone, because each node's guess differs.
+- There is no ceiling on the number of rounds at one height. The old ceiling (ten per validator) turned a long run of failed rounds into a permanent stop. A peer can still pull a node only 64 rounds ahead of its own.
+
+Tested with every node holding a different wrong belief about who is gone (it kept finalizing; the old code stopped at height 0) and with a height continuing past round 40 on four validators.
+
+Not done yet from the same review: proof-carrying lock recovery (proposals that show the two thirds of prevotes that justify moving off a lock), a signed-proposal journal, and a single gate that refuses to sign for a version this build does not support.

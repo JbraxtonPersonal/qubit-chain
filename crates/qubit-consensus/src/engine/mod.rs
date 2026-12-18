@@ -470,7 +470,7 @@ impl ConsensusEngine {
         let block_precommits = proposal_hash
             .map(|h| self.precommit_count_for(h))
             .unwrap_or(0);
-        let active_count = self.participating_count();
+        let active_count = self.reachable_count();
         let min_active_floor = self.min_active_floor();
         let quorum_display = if self.has_min_active_validators() {
             self.effective_quorum_count()

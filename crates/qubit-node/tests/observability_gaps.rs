@@ -114,7 +114,7 @@ fn health_log_carries_quorum_floor_and_absent_through_degradation() {
         log_health_snapshot(&h);
         eprintln!("\n--- STEP 1 (3 active, 1 absent) ---\n{h:?}");
 
-        // Step 2: second absent — active drops below floor=3, halt fires.
+        // Step 2: second unreachable — reachable drops below the floor, the monitoring flag fires.
         consensus.lock().unwrap().mark_validator_absent(2);
         let h = snapshot(&consensus, &registry);
         log_health_snapshot(&h);
@@ -141,7 +141,7 @@ fn health_log_carries_quorum_floor_and_absent_through_degradation() {
         "step 1 must show one absent validator"
     );
     assert!(
-        logs.contains("validator marked absent"),
+        logs.contains("validator not reachable from this node"),
         "absent transitions must be logged"
     );
 
@@ -152,7 +152,7 @@ fn health_log_carries_quorum_floor_and_absent_through_degradation() {
         "step 2 must show halt with two absent"
     );
     assert!(
-        logs.contains("consensus HALT"),
+        logs.contains("REACHABILITY LOW"),
         "halt transition must be logged"
     );
     // When halted, debug_view reports quorum=0 (not participating); the log must

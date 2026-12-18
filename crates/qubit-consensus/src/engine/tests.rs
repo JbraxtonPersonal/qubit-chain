@@ -858,7 +858,6 @@ fn three_validators_continue_when_one_absent() {
 /// In-process regression for absent-validator transfer; full coverage is in
 /// `qubit-node` integration test `validator_failure`.
 #[test]
-#[ignore = "covered by validator_failure e2e; in-process harness desyncs on mark absent"]
 fn four_validators_finalize_after_one_marked_absent() {
     let (state, genesis) = dev_genesis();
     let mut engines: Vec<_> = (0..3)

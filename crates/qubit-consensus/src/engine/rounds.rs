@@ -240,8 +240,7 @@ impl ConsensusEngine {
 
         let proposer = self.proposer_now();
         if !self.is_participating(proposer) {
-            let next = self.round.saturating_add(1);
-            if next < self.view.len() as u32 * 10 {
+            if let Some(next) = self.round.checked_add(1) {
                 return self.enter_round_fresh(next);
             }
         }
