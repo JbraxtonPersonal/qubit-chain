@@ -133,30 +133,40 @@ impl StateMachine {
             let Some(entry) = self.registry.get(&m.key) else {
                 continue;
             };
+            // Paid on the power the member held through the epoch, not on what
+            // it holds now: a top-up in the last block did not secure anything,
+            // and stake above the cap never voted. Never more than is bonded,
+            // since stake on its way out no longer backs the chain.
+            let stake = m.power.min(entry.bonded);
             let paid = !entry.banned && entry.status != ValidatorStatus::Jailed;
-            if paid && entry.bonded > 0 {
-                stakes.push((Address::from_public_key(&m.key), entry.bonded));
-                voting = voting
-                    .checked_add(entry.bonded)
-                    .ok_or(CoreError::Overflow)?;
+            if paid && stake > 0 {
+                stakes.push((Address::from_public_key(&m.key), stake));
+                voting = voting.checked_add(stake).ok_or(CoreError::Overflow)?;
             }
         }
         if voting == 0 {
             return Ok(());
         }
         let mut total = voting;
-        for g in self.grants.iter().filter(|g| g.earns_rewards) {
+        let mut locked_grants: Amount = 0;
+        for g in &self.grants {
             let locked = g.locked();
-            if locked > 0 {
+            locked_grants = locked_grants
+                .checked_add(locked)
+                .ok_or(CoreError::Overflow)?;
+            if g.earns_rewards && locked > 0 {
                 stakes.push((g.owner, locked));
                 total = total.checked_add(locked).ok_or(CoreError::Overflow)?;
             }
         }
         let supply = self.total_supply().ok_or(CoreError::Overflow)?;
+        // The supply that could vote: everything not locked in a grant. It is
+        // never below the voting stake itself.
+        let eligible = supply.saturating_sub(locked_grants).max(voting);
         let minted = self
             .staking
             .mint
-            .epoch_mint(voting, supply, height, self.staking.epoch_blocks)
+            .epoch_mint(voting, eligible, supply, height, self.staking.epoch_blocks)
             .ok_or(CoreError::Overflow)?;
         for (address, stake) in stakes {
             let share = mul_div_floor(minted, stake, total).ok_or(CoreError::Overflow)?;

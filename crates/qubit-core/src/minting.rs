@@ -76,36 +76,45 @@ impl MintParams {
         target.min(u128::from(self.target_end_bps)) as u64
     }
 
-    /// Yearly issuance in parts per billion of supply, given how much is
-    /// bonded. Never outside the floor and the ceiling.
-    pub fn issuance_ppb(&self, bonded: Amount, supply: Amount, height: u64) -> u128 {
+    /// Yearly issuance in parts per billion of supply, given how much voting
+    /// stake is bonded out of the supply that could vote (`eligible`). Never
+    /// outside the floor and the ceiling.
+    pub fn issuance_ppb(&self, bonded: Amount, eligible: Amount, height: u64) -> u128 {
         let min = u128::from(self.issuance_min_bps) * PPB_PER_BPS;
         let max = u128::from(self.issuance_max_bps) * PPB_PER_BPS;
         let target = u128::from(self.target_bps(height));
-        // bonded / supply >= target / 10_000, written without dividing.
-        if supply == 0 || bonded.saturating_mul(BPS) >= supply.saturating_mul(target) {
-            return if supply == 0 { max } else { min };
+        // bonded / eligible >= target / 10_000, written without dividing.
+        if eligible == 0 || bonded.saturating_mul(BPS) >= eligible.saturating_mul(target) {
+            return if eligible == 0 { max } else { min };
         }
         // Below the target the rate falls from the ceiling in proportion to
-        // how much of the target is met: max - (max - min) * bonded / (supply * target).
+        // how much of the target is met: max - (max - min) * bonded / (eligible * target).
         let drop = mul_div_floor(
             (max - min) as Amount,
             bonded.saturating_mul(BPS),
-            supply.saturating_mul(target),
+            eligible.saturating_mul(target),
         )
         .unwrap_or(max - min);
         max - drop.min(max - min)
     }
 
     /// Coins minted for one epoch of `epoch_blocks` blocks. Rounds down.
+    ///
+    /// `bonded` is the voting stake that was paid for the epoch and `eligible`
+    /// is the supply that could have voted: everything except coins still
+    /// locked in non-voting grants. The rate follows `bonded / eligible`,
+    /// because that ratio says how much of the voting-capable supply secures the
+    /// chain. The yearly amount is the rate times the whole `supply`, so the
+    /// coins created are a share of everything that exists.
     pub fn epoch_mint(
         &self,
         bonded: Amount,
+        eligible: Amount,
         supply: Amount,
         height: u64,
         epoch_blocks: u64,
     ) -> Option<Amount> {
-        let rate = self.issuance_ppb(bonded, supply, height);
+        let rate = self.issuance_ppb(bonded, eligible, height);
         let per_year = mul_div_floor(supply, rate, PPB)?;
         mul_div_floor(
             per_year,
@@ -243,7 +252,7 @@ mod tests {
     #[test]
     fn a_year_of_epochs_mints_the_yearly_rate_of_supply() {
         let epoch = 1_000u64;
-        let one = P.epoch_mint(0, SUPPLY, 0, epoch).unwrap();
+        let one = P.epoch_mint(0, SUPPLY, SUPPLY, 0, epoch).unwrap();
         let epochs = P.blocks_per_year / epoch;
         let year = one * u128::from(epochs);
         let five_percent = SUPPLY / 20;
@@ -253,8 +262,32 @@ mod tests {
     }
 
     #[test]
+    fn the_rate_follows_the_supply_that_can_vote_and_the_amount_follows_all_of_it() {
+        // 100 bonded of 1,000 (scaled up so rounding does not hide anything).
+        // If only 120 of the 1,000 coins could vote, the bonded share is above
+        // the target and the rate is at its floor. If all 1,000 counted, 10%
+        // bonded is well under the target and the rate is higher.
+        let unit = 1_000_000_000_000_000u128;
+        let (bonded, capable_supply, supply) = (100 * unit, 120 * unit, 1_000 * unit);
+        let epoch = 1_000u64;
+        let capable = P
+            .epoch_mint(bonded, capable_supply, supply, 0, epoch)
+            .unwrap();
+        let whole = P.epoch_mint(bonded, supply, supply, 0, epoch).unwrap();
+        assert!(capable < whole, "{capable} should be under {whole}");
+        // At the floor the yearly amount is 3% of the whole supply, however
+        // few of the coins could vote.
+        let year = capable * u128::from(P.blocks_per_year / epoch);
+        let three_percent = supply * 3 / 100;
+        assert!(
+            year <= three_percent && three_percent - year < 10_000,
+            "{year}"
+        );
+    }
+
+    #[test]
     fn an_empty_chain_mints_nothing() {
-        assert_eq!(P.epoch_mint(0, 0, 0, 1_000), Some(0));
+        assert_eq!(P.epoch_mint(0, 0, 0, 0, 1_000), Some(0));
     }
 
     #[test]
