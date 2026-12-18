@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod active_set;
+pub mod allocation;
 pub mod bitmap;
 pub mod block;
 pub mod codec;
@@ -21,6 +22,7 @@ pub mod transaction;
 pub mod validator;
 pub mod validator_keys;
 pub mod validator_set;
+pub mod vesting;
 pub mod view;
 
 pub use account::{Account, AccountId, Address, Amount, ADDRESS_LEN};
@@ -54,4 +56,5 @@ pub use validator_keys::{
     validator_kem_public_key, validator_keypair, validator_public_key, verify_validator_signature,
 };
 pub use validator_set::ValidatorSetKeys;
+pub use vesting::{Grant, LockedValidator, StakeVest};
 pub use view::{SigningKeys, ValidatorView};

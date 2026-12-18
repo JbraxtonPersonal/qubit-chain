@@ -35,6 +35,8 @@ pub struct StateSnapshot {
     pub staking: StakingParams,
     /// The fee each transaction burns in the next block.
     pub base_fee: Amount,
+    /// Locked allocations and how much of each has been released.
+    pub grants: Vec<crate::vesting::Grant>,
 }
 
 impl Encode for StateSnapshot {
@@ -71,6 +73,7 @@ impl Encode for StateSnapshot {
         }
         self.staking.encode(out);
         self.base_fee.encode(out);
+        crate::vesting::encode_grants(&self.grants, out);
     }
 }
 
@@ -167,6 +170,8 @@ impl Decode for StateSnapshot {
         off += n;
         let (base_fee, n) = Amount::decode(&buf[off..])?;
         off += n;
+        let (grants, n) = crate::vesting::decode_grants(&buf[off..])?;
+        off += n;
 
         Ok((
             StateSnapshot {
@@ -180,6 +185,7 @@ impl Decode for StateSnapshot {
                 active_sets,
                 staking,
                 base_fee,
+                grants,
             },
             off,
         ))
@@ -233,6 +239,10 @@ mod tests {
                 r
             },
             base_fee: 77,
+            grants: vec![crate::vesting::Grant {
+                released: 3,
+                ..crate::vesting::Grant::new(Address([8u8; 32]), 50, 5, 10, 20, true)
+            }],
             staking: StakingParams {
                 epoch_blocks: 77,
                 ..StakingParams::MAINLINE

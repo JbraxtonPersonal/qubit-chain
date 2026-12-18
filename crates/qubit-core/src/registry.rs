@@ -22,6 +22,7 @@ use crate::codec::{checked_list_len, Decode, Encode};
 use crate::error::CoreError;
 use crate::fees::FeeParams;
 use crate::minting::MintParams;
+use crate::vesting::StakeVest;
 
 /// A validator's identity: its ML-DSA public key.
 pub type ValidatorKey = [u8; DSA_PUBKEY_LEN];
@@ -192,6 +193,11 @@ pub enum StakingError {
         have: Amount,
         asked: Amount,
     },
+    /// The rest of the bond is under a lock that has not lifted yet.
+    StillLocked {
+        withdrawable: Amount,
+        asked: Amount,
+    },
     TooManyUnbondings,
     NotJailed,
     JailNotOver {
@@ -222,6 +228,9 @@ pub struct RegistryEntry {
     pub missed_blocks: u32,
     /// Kept in order of release height, at most one entry per height.
     pub unbonding: Vec<UnbondingEntry>,
+    /// A lock on part of the bond that lifts on a schedule. Set only at
+    /// genesis, for stake that votes while it cannot yet be withdrawn.
+    pub vest: Option<StakeVest>,
 }
 
 impl RegistryEntry {
@@ -272,6 +281,34 @@ impl Registry {
         self.entries
             .values()
             .try_fold(0 as Amount, |acc, e| acc.checked_add(e.locked()?))
+    }
+
+    /// Register a validator at genesis whose stake votes from the start but
+    /// cannot be withdrawn until `vest` lifts. The key must be new.
+    pub fn bond_locked(
+        &mut self,
+        key: &ValidatorKey,
+        kem_key: &[u8; KEM_PUBKEY_LEN],
+        amount: Amount,
+        vest: StakeVest,
+    ) -> Result<(), CoreError> {
+        vest.validate()?;
+        if self.entries.contains_key(key) {
+            return Err(StakingError::KeyMismatch.into());
+        }
+        self.bond(key, kem_key, amount, 1)?;
+        self.entries.get_mut(key).expect("just bonded").vest = Some(vest);
+        Ok(())
+    }
+
+    /// How much of a validator's bond can be withdrawn at `height`: all of it,
+    /// less whatever is still under a lock. Slashing can leave the locked part
+    /// larger than the bond, in which case nothing can be withdrawn.
+    pub fn withdrawable(&self, key: &ValidatorKey, height: u64) -> Amount {
+        self.entries.get(key).map_or(0, |e| {
+            let locked = e.vest.map_or(0, |v| v.locked_at(height));
+            e.bonded.saturating_sub(locked)
+        })
     }
 
     /// Whether `bond` would succeed, without changing anything.
@@ -336,6 +373,7 @@ impl Registry {
                         banned: false,
                         missed_blocks: 0,
                         unbonding: Vec::new(),
+                        vest: None,
                     },
                 );
             }
@@ -583,6 +621,13 @@ impl Encode for RegistryEntry {
             u.amount.encode(out);
             u.release_height.encode(out);
         }
+        match &self.vest {
+            None => 0u8.encode(out),
+            Some(v) => {
+                1u8.encode(out);
+                v.encode(out);
+            }
+        }
     }
 }
 
@@ -627,6 +672,17 @@ impl Decode for RegistryEntry {
                 release_height,
             });
         }
+        let (has_vest, n) = u8::decode(&buf[off..])?;
+        off += n;
+        let vest = match has_vest {
+            0 => None,
+            1 => {
+                let (v, n) = StakeVest::decode(&buf[off..])?;
+                off += n;
+                Some(v)
+            }
+            _ => return Err(CoreError::InvalidEncoding),
+        };
         let entry = RegistryEntry {
             kem_key,
             bonded,
@@ -635,6 +691,7 @@ impl Decode for RegistryEntry {
             banned: banned == 1,
             missed_blocks,
             unbonding,
+            vest,
         };
         // The coins a validator holds have to be a number that fits.
         entry.locked().ok_or(CoreError::InvalidEncoding)?;

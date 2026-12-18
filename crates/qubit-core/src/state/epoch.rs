@@ -6,7 +6,7 @@ use crate::account::{Address, Amount};
 use crate::active_set::{select_active_set, ActiveSet};
 use crate::error::CoreError;
 use crate::minting::mul_div_floor;
-use crate::registry::{ValidatorKey, ValidatorStatus};
+use crate::registry::ValidatorStatus;
 
 /// How many epochs' sets are kept. The current one, and the one before it so
 /// a certificate for a block near the boundary can still be checked against
@@ -109,46 +109,58 @@ impl StateMachine {
         Ok(())
     }
 
-    /// Pay the epoch that just ended: new coins, shared among the validators
-    /// that held seats through it in proportion to what they have bonded.
+    /// Pay the epoch that just ended: new coins, shared in proportion to stake
+    /// among the validators that held seats through it and the locked
+    /// allocations that earn rewards.
     ///
-    /// Rewards go to the validator's account, spendable at once, and are not
+    /// Only voting stake counts toward the bonded target that sets the rate,
+    /// because only voting stake secures the chain. Locked coins that earn
+    /// still share the payout, so they dilute the validators' share a little;
+    /// that is the price of letting founder, treasury and reserve coins take
+    /// part in issuance without any say in consensus.
+    ///
+    /// Everything is paid to an account, spendable at once, and nothing is
     /// bonded automatically. Jailed and banned validators earn nothing, and
-    /// unbonding stake earns nothing: it no longer backs the chain. Only
-    /// the coins actually paid are created, so rounding never mints a
-    /// remainder.
+    /// unbonding stake earns nothing: it no longer backs the chain. Only the
+    /// coins actually paid are created, so rounding never mints a remainder.
     fn mint_epoch_rewards(&mut self, height: u64) -> Result<(), CoreError> {
         let Some(set) = self.active_sets.last() else {
             return Ok(());
         };
-        let stakes: Vec<(ValidatorKey, Amount)> = set
-            .members
-            .iter()
-            .filter_map(|m| {
-                let entry = self.registry.get(&m.key)?;
-                let paid = !entry.banned && entry.status != ValidatorStatus::Jailed;
-                (paid && entry.bonded > 0).then_some((m.key, entry.bonded))
-            })
-            .collect();
-        let bonded = stakes
-            .iter()
-            .try_fold(0 as Amount, |acc, (_, s)| acc.checked_add(*s))
-            .ok_or(CoreError::Overflow)?;
-        if bonded == 0 {
+        let mut stakes: Vec<(Address, Amount)> = Vec::new();
+        let mut voting: Amount = 0;
+        for m in &set.members {
+            let Some(entry) = self.registry.get(&m.key) else {
+                continue;
+            };
+            let paid = !entry.banned && entry.status != ValidatorStatus::Jailed;
+            if paid && entry.bonded > 0 {
+                stakes.push((Address::from_public_key(&m.key), entry.bonded));
+                voting = voting
+                    .checked_add(entry.bonded)
+                    .ok_or(CoreError::Overflow)?;
+            }
+        }
+        if voting == 0 {
             return Ok(());
+        }
+        let mut total = voting;
+        for g in self.grants.iter().filter(|g| g.earns_rewards) {
+            let locked = g.locked();
+            if locked > 0 {
+                stakes.push((g.owner, locked));
+                total = total.checked_add(locked).ok_or(CoreError::Overflow)?;
+            }
         }
         let supply = self.total_supply().ok_or(CoreError::Overflow)?;
         let minted = self
             .staking
             .mint
-            .epoch_mint(bonded, supply, height, self.staking.epoch_blocks)
+            .epoch_mint(voting, supply, height, self.staking.epoch_blocks)
             .ok_or(CoreError::Overflow)?;
-        for (key, stake) in stakes {
-            let share = mul_div_floor(minted, stake, bonded).ok_or(CoreError::Overflow)?;
-            let account = self
-                .accounts
-                .entry(Address::from_public_key(&key))
-                .or_default();
+        for (address, stake) in stakes {
+            let share = mul_div_floor(minted, stake, total).ok_or(CoreError::Overflow)?;
+            let account = self.accounts.entry(address).or_default();
             account.balance = account
                 .balance
                 .checked_add(share)

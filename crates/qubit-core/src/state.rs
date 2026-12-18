@@ -37,6 +37,8 @@ mod slashing_tests;
 #[cfg(test)]
 mod staking_tests;
 #[cfg(test)]
+mod vesting_tests;
+#[cfg(test)]
 mod view_tests;
 
 /// `bps` basis points (hundredths of a percent) of `amount`, rounded down.
@@ -104,6 +106,8 @@ pub struct StateMachine {
     /// staking starts, then follows demand but never falls below the flat
     /// minimum.
     base_fee: Amount,
+    /// Locked allocations from genesis, unlocking on their schedules.
+    grants: Vec<crate::vesting::Grant>,
 }
 
 impl StateMachine {
@@ -130,6 +134,7 @@ impl StateMachine {
             active_sets: Vec::new(),
             staking: StakingParams::default(),
             base_fee: 0,
+            grants: Vec::new(),
         }
     }
 
@@ -148,6 +153,50 @@ impl StateMachine {
     pub fn with_protocol_schedule(mut self, protocol: ProtocolSchedule) -> Self {
         self.protocol = protocol;
         self
+    }
+
+    /// Start the chain with locked allocations. Only for building genesis:
+    /// the grants then unlock on their own schedules, and nothing can add one
+    /// later.
+    pub fn with_grants(mut self, grants: Vec<crate::vesting::Grant>) -> Result<Self, CoreError> {
+        for g in &grants {
+            g.validate()?;
+        }
+        self.grants = grants;
+        // The supply, grants included, must fit.
+        self.total_supply().ok_or(CoreError::Overflow)?;
+        Ok(self)
+    }
+
+    /// Start the chain with validators whose stake votes from the first block
+    /// but cannot be withdrawn until its lock lifts. Only for building genesis.
+    pub fn with_locked_validators(
+        mut self,
+        validators: &[crate::vesting::LockedValidator],
+    ) -> Result<Self, CoreError> {
+        for v in validators {
+            self.registry
+                .bond_locked(&v.key, &v.kem_key, v.amount, v.vest)?;
+        }
+        self.total_supply().ok_or(CoreError::Overflow)?;
+        Ok(self)
+    }
+
+    /// The staking numbers this chain runs on.
+    pub fn staking_params(&self) -> &StakingParams {
+        &self.staking
+    }
+
+    /// Run the end-of-block staking work for `height`, for tests of rules that
+    /// span several blocks without building the blocks.
+    #[cfg(test)]
+    pub fn settle_staking_for_test(&mut self, height: u64, version: u32) {
+        self.settle_staking(height, version).unwrap();
+    }
+
+    /// The locked allocations and how much of each has been released.
+    pub fn grants(&self) -> &[crate::vesting::Grant] {
+        &self.grants
     }
 
     /// Use other staking numbers (tests, or a network with its own).
@@ -204,7 +253,13 @@ impl StateMachine {
         } else {
             accounts
         };
-        bonds.checked_add(self.registry.total_locked()?)
+        let locked_grants = self
+            .grants
+            .iter()
+            .try_fold(0 as Amount, |acc, g| acc.checked_add(g.locked()))?;
+        bonds
+            .checked_add(self.registry.total_locked()?)?
+            .checked_add(locked_grants)
     }
 
     /// The smallest stake a new validator may register with right now.
@@ -821,10 +876,32 @@ impl StateMachine {
                     .check_bond(key, kem_key, *amount, self.min_bond()?)?;
             }
             TxBody::BeginUnbond { amount } => {
+                self.check_withdrawable(key, *amount, ctx.height)?;
                 self.registry
                     .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
             }
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
+        }
+        Ok(())
+    }
+
+    /// Refuse a withdrawal that reaches into stake still under a lock.
+    fn check_withdrawable(
+        &self,
+        key: &[u8; qubit_crypto::DSA_PUBKEY_LEN],
+        amount: Amount,
+        height: u64,
+    ) -> Result<(), CoreError> {
+        let withdrawable = self.registry.withdrawable(key, height);
+        // An unknown key or an amount above the bond is the registry's error
+        // to report, so only a lock is refused here.
+        let held = self.registry.get(key).map_or(0, |e| e.bonded);
+        if amount <= held && amount > withdrawable {
+            return Err(StakingError::StillLocked {
+                withdrawable,
+                asked: amount,
+            }
+            .into());
         }
         Ok(())
     }
@@ -930,8 +1007,27 @@ impl StateMachine {
             return Ok(());
         }
         self.release_matured_stake(height)?;
+        self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
+        }
+        Ok(())
+    }
+
+    /// Move what each grant has unlocked by `height` to its owner's balance.
+    fn release_vested(&mut self, height: u64) -> Result<(), CoreError> {
+        for i in 0..self.grants.len() {
+            let amount = self.grants[i].releasable_at(height);
+            if amount == 0 {
+                continue;
+            }
+            let owner = self.grants[i].owner;
+            let account = self.accounts.entry(owner).or_default();
+            account.balance = account
+                .balance
+                .checked_add(amount)
+                .ok_or(CoreError::Overflow)?;
+            self.grants[i].released += amount;
         }
         Ok(())
     }
@@ -960,7 +1056,7 @@ impl StateMachine {
     /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"qubit-state-root/v6");
+        buf.extend_from_slice(b"qubit-state-root/v7");
         self.chain_id.encode(&mut buf);
 
         let activations = self.protocol.activations();
@@ -972,6 +1068,7 @@ impl StateMachine {
 
         self.staking.encode(&mut buf);
         self.base_fee.encode(&mut buf);
+        crate::vesting::encode_grants(&self.grants, &mut buf);
 
         self.validator_set.encode(&mut buf);
         (self.validator_count() as u32).encode(&mut buf);
@@ -1146,6 +1243,7 @@ impl StateMachine {
             active_sets: self.active_sets.clone(),
             staking: self.staking,
             base_fee: self.base_fee,
+            grants: self.grants.clone(),
         }
     }
 
@@ -1157,6 +1255,9 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        for g in &snapshot.grants {
+            g.validate()?;
+        }
         let count = validator_set.len();
         if snapshot.validator_bonds.len() != count
             || snapshot.consecutive_absent_blocks.len() != count
@@ -1188,6 +1289,7 @@ impl StateMachine {
             active_sets: snapshot.active_sets,
             staking: snapshot.staking,
             base_fee: snapshot.base_fee,
+            grants: snapshot.grants,
         })
     }
 }
