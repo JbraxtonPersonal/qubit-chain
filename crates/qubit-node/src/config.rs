@@ -100,6 +100,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut dev_validators = qubit_core::VALIDATOR_COUNT;
     let mut key_file: Option<PathBuf> = None;
     let mut validator_set: Option<PathBuf> = None;
+    let mut genesis: Option<PathBuf> = None;
     let mut network = NetworkOptions::default();
     let mut join = false;
 
@@ -191,6 +192,11 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 let raw = args.get(i).ok_or("missing --validator-set value")?;
                 validator_set = Some(PathBuf::from(raw));
             }
+            "--genesis" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --genesis value")?;
+                genesis = Some(PathBuf::from(raw));
+            }
             "--join" => {
                 join = true;
             }
@@ -243,8 +249,11 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     }
 
     let key_mode = if dev_keys {
-        if key_file.is_some() || validator_set.is_some() {
-            return Err("--dev-keys cannot be combined with --key-file or --validator-set".into());
+        if key_file.is_some() || validator_set.is_some() || genesis.is_some() {
+            return Err(
+                "--dev-keys cannot be combined with --key-file, --validator-set or --genesis"
+                    .into(),
+            );
         }
         KeyMode::Dev {
             validators: dev_validators,
@@ -253,6 +262,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         KeyMode::File {
             key_file: key_file.unwrap_or_else(default_key_file),
             validator_set: validator_set.unwrap_or_else(default_validator_set_file),
+            genesis,
         }
     };
 
@@ -330,6 +340,7 @@ pub fn print_node_help() {
          --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
+         --genesis         The network's launch file: validators, owners and name. Replaces --validator-set\n  \
          --dev-keys        DEV/CI ONLY: deterministic keys from validator id\n  \
          --join            Not a genesis validator: follow the chain, and vote once the registry seats this key\n  \
          --staking-from    DEV/CI ONLY: height where the open validator set starts (new chains only)\n  \
@@ -337,7 +348,8 @@ pub fn print_node_help() {
          --dev-validators  DEV/CI ONLY: size of the dev validator set with --dev-keys (4-16, default 4)\n\n\
          Key subcommands:\n  \
          key export-pubkey --key-file <path> [--id <N>]\n  \
-         key generate --key-file <path>\n\n\
+         key generate --key-file <path>\n  \
+         genesis check <genesis-file>   Build the launch and print its chain id, block hash and state root\n\n\
          Wallet subcommands:\n  \
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \

@@ -127,12 +127,16 @@ pub fn bootstrap_engine(
             // Only a dev network gets the funded dev accounts: their secret keys
             // are derived from public constants, so on a real network anyone
             // could spend them.
-            let accounts = match key_mode {
-                KeyMode::Dev { .. } => dev_accounts(),
-                KeyMode::File { .. } => Vec::new(),
+            let (state, genesis_block) = match key_mode {
+                KeyMode::File {
+                    genesis: Some(path),
+                    ..
+                } => keys::load_genesis(path)?.build()?,
+                KeyMode::Dev { .. } => {
+                    genesis_on(configured_state(&validator_set, network)?, &dev_accounts())
+                }
+                KeyMode::File { .. } => genesis_on(configured_state(&validator_set, network)?, &[]),
             };
-            let (state, genesis_block) =
-                genesis_on(configured_state(&validator_set, network)?, &accounts);
             let mut engine = ConsensusEngine::with_genesis(
                 engine_seat(validator_id, join),
                 state,
@@ -288,6 +292,7 @@ mod tests {
         let mode = KeyMode::File {
             key_file,
             validator_set: vset_file,
+            genesis: None,
         };
         match bootstrap_engine(0, &data_dir, &mode, &NetworkOptions::default(), false) {
             Err(err) => assert!(
@@ -361,6 +366,7 @@ mod tests {
         let mode = KeyMode::File {
             key_file,
             validator_set: set_file,
+            genesis: None,
         };
         let booted = bootstrap_engine(
             0,

@@ -169,6 +169,13 @@ fn main() {
         }
         return;
     }
+    if args.len() >= 2 && args[1] == "genesis" {
+        if let Err(e) = keys::run_genesis_subcommand() {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() >= 2 && args[1] == "wallet" {
         if let Err(e) = wallet::run_wallet() {
             eprintln!("error: {e}");

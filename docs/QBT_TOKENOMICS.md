@@ -132,6 +132,29 @@ Adding QBG, USDQ or the private coin later takes a network upgrade that outside 
 | USDQ | The contract layer and a licensed issuer |
 | Private coin | A new transaction format, built and reviewed separately |
 
+## Launching from a genesis file
+
+A real network starts from one text file, not from flags or dev accounts. It
+names the network, gives the five owner addresses (liquidity, treasury,
+founder, awards, reserve) and lists the first validators' public keys. The
+amounts, schedules, issuance and fee numbers are not in the file; they are
+protocol rules, so no file can quietly hand anyone a different share.
+
+- `qubit-node genesis check <file>` builds the launch and prints the chain id,
+  genesis block hash and state root. Every operator runs it and compares the
+  output before starting; matching output means matching chain.
+- `qubit-node --genesis <file> --key-file <key> ...` starts a node from it.
+- The file is refused if it has fewer than four validators, repeats a key,
+  uses a public development key or account, or names a zero address.
+- At launch the validator program's 100M is split evenly across the listed
+  validators, bonded and locked with a 3-year linear release, and they vote
+  from block 1. The other grants are created as described above, so total
+  supply is exactly 1,000,000,000.
+
+The key ceremony (each validator generating its own key on its own machine and
+sending only the public line) is still the owner's to run once the first
+independent validators are recruited.
+
 ## Open questions
 
 - [x] Non-voting stake earns the full reward rate but does not count toward the bonded-ratio target (decided 17 Dec 2026)

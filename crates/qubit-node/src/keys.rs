@@ -15,6 +15,9 @@ pub enum KeyMode {
     File {
         key_file: PathBuf,
         validator_set: PathBuf,
+        /// The launch file of a real network. When given, it is the source of
+        /// the validators and of everything the chain starts with.
+        genesis: Option<PathBuf>,
     },
 }
 
@@ -50,6 +53,10 @@ pub fn resolve_material(mode: &KeyMode, validator_id: u8) -> Result<ValidatorKey
 pub fn load_external_set(mode: &KeyMode) -> Result<Option<ValidatorSetKeys>, String> {
     match mode {
         KeyMode::Dev { validators } => Ok(Some(ValidatorSetKeys::dev_derived_n(*validators))),
+        KeyMode::File {
+            genesis: Some(path),
+            ..
+        } => Ok(Some(load_genesis(path)?.validators)),
         KeyMode::File { validator_set, .. } => {
             if validator_set.exists() {
                 ValidatorSetKeys::load(validator_set)
@@ -60,6 +67,31 @@ pub fn load_external_set(mode: &KeyMode) -> Result<Option<ValidatorSetKeys>, Str
             }
         }
     }
+}
+
+/// Read and check a launch file.
+pub fn load_genesis(path: &std::path::Path) -> Result<qubit_core::GenesisSpec, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("genesis file {}: {e}", path.display()))?;
+    qubit_core::GenesisSpec::parse(&text)
+        .map_err(|e| format!("genesis file {}: {e}", path.display()))
+}
+
+/// `genesis check <file>`: build the chain a launch file describes and print
+/// what operators compare to be sure they hold the same one.
+pub fn run_genesis_subcommand() -> Result<(), String> {
+    let args: Vec<String> = env::args().collect();
+    if args.len() != 4 || args[2] != "check" {
+        return Err("usage: qubit-node genesis check <genesis-file>".into());
+    }
+    let summary = load_genesis(std::path::Path::new(&args[3]))?.summary()?;
+    let hex = |b: &[u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    println!("chain id      {}", hex(&summary.chain_id));
+    println!("genesis block {}", hex(&summary.block_hash));
+    println!("state root    {}", hex(&summary.state_root));
+    println!("validators    {}", summary.validators);
+    println!("supply        {}", summary.supply);
+    Ok(())
 }
 
 pub fn run_key_subcommand() -> Result<(), String> {
@@ -197,6 +229,7 @@ mod tests {
         let mode = KeyMode::File {
             key_file: PathBuf::from("does-not-exist.key"),
             validator_set: PathBuf::from("does-not-exist-set"),
+            genesis: None,
         };
         assert!(load_external_set(&mode).unwrap().is_none());
     }

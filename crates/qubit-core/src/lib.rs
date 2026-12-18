@@ -12,6 +12,7 @@ pub mod error;
 pub mod evidence;
 pub mod fees;
 pub mod genesis;
+pub mod genesis_spec;
 pub mod keyfile;
 pub mod minting;
 pub mod protocol;
@@ -39,6 +40,7 @@ pub use genesis::{
     dev_accounts, dev_chain_id, dev_genesis, dev_keypair, genesis, genesis_block, genesis_on,
     genesis_with_accounts, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE,
 };
+pub use genesis_spec::{GenesisSpec, GenesisSummary};
 pub use keyfile::ValidatorKeyMaterial;
 pub use minting::MintParams;
 pub use registry::{Registry, StakingError, StakingParams, ValidatorKey, ValidatorStatus};
