@@ -125,11 +125,23 @@ fn a_new_joiner_waits_for_the_change_limit_across_boundaries() {
 
 #[test]
 fn a_validator_that_unbonds_everything_drops_out_at_the_next_boundary() {
-    let mut sm = state_with(&[(1, 100), (2, 100), (3, 100)]);
+    // Five members, so one leaving still leaves the four the set must keep.
+    let mut sm = state_with(&[(1, 100), (2, 100), (3, 100), (4, 100), (5, 100)]);
     sm.settle_staking(EPOCH, V2).unwrap();
     sm.registry.begin_unbond(&key(2), 100, 5_000).unwrap();
     sm.settle_staking(2 * EPOCH, V2).unwrap();
-    assert_eq!(members(&sm), vec![1, 3]);
+    assert_eq!(members(&sm), vec![1, 3, 4, 5]);
+}
+
+#[test]
+fn the_last_four_validators_cannot_all_leave_while_their_stake_is_locked() {
+    let mut sm = state_with(&[(1, 100), (2, 100), (3, 100)]);
+    sm.settle_staking(EPOCH, V2).unwrap();
+    // Three members is below the floor of four, so the floor is the size it
+    // started at: nobody can leave and take the set under it.
+    sm.registry.begin_unbond(&key(2), 100, 5_000).unwrap();
+    sm.settle_staking(2 * EPOCH, V2).unwrap();
+    assert_eq!(members(&sm), vec![1, 2, 3]);
 }
 
 #[test]

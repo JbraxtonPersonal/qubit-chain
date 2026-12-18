@@ -24,12 +24,29 @@
 //!    holds more than the cap share, once the set is large enough for a cap
 //!    to be possible.
 //!
-//! Power that goes away is not limited, because it cannot be: a member that
-//! unbonds, is slashed, jailed or banned no longer has the stake that gave it
-//! the power, so keeping the power would mean counting coins that are gone.
-//! A top-up is limited, because someone choosing to add stake could otherwise
-//! take most of the voting power in a single epoch, for example one of four
-//! equal members raising its bond tenfold.
+//! Power that leaves is limited the same way, with one exception.
+//!
+//! - A member that is banned or jailed is removed at once. It has misbehaved,
+//!   and its stake is being cut or frozen.
+//! - Every other reduction (a member unbonding, or falling below the minimum
+//!   bond) shares one budget of a third of the previous total per epoch, spent
+//!   in key order, with a partial grant when it runs short. What does not fit
+//!   waits for the next epoch. Without this, a few members leaving together
+//!   would hand most of the power to whoever is left in one step, and the
+//!   whole set could empty out.
+//! - Waiting power is never larger than the stake the member still has locked,
+//!   bonded or on its way back, because both are slashable. Stake that has
+//!   gone entirely backs no power, whatever the budget says.
+//! - The set never shrinks below four members while stake still backs them
+//!   (or below its previous size, if that was smaller). The members kept are
+//!   those with the most backing.
+//! - A top-up is limited too, because someone choosing to add stake could
+//!   otherwise take most of the voting power in a single epoch, for example one
+//!   of four equal members raising its bond tenfold.
+//!
+//! A chain whose validators all leave still stops once their stake has been
+//! withdrawn, since there is no one left to vote. That needs a coordinated
+//! upgrade, not a rule in the set selection.
 
 use std::collections::BTreeMap;
 
@@ -67,6 +84,11 @@ impl ActiveSet {
         self.members.binary_search_by(|m| m.key.cmp(key)).ok()
     }
 }
+
+/// The set is never allowed to shrink below this many members (or below its
+/// previous size, if that was smaller) while stake still backs them. Four is
+/// the smallest set that tolerates one faulty member.
+pub const MIN_VIABLE_MEMBERS: usize = 4;
 
 fn eligible(entry: &RegistryEntry, min_bond: Amount) -> bool {
     !entry.banned && entry.status != ValidatorStatus::Jailed && entry.bonded >= min_bond
@@ -126,22 +148,48 @@ pub fn select_active_set(
     min_bond: Amount,
     params: &StakingParams,
 ) -> ActiveSet {
-    // Who stays: previous members that are still eligible. A smaller stake
-    // takes effect at once; a larger one is handled by the budget below.
-    let mut members: BTreeMap<ValidatorKey, Amount> = BTreeMap::new();
-    for old in previous {
-        if let Some(entry) = registry.get(&old.key) {
-            if eligible(entry, min_bond) {
-                members.insert(old.key, entry.bonded.min(old.power));
-            }
-        }
-    }
-
-    // A third of the power that was in force may be added. With nobody
-    // left to keep continuity with, there is nothing to protect.
+    // A third of the power that was in force may leave, and a third may be
+    // added. Both are measured against what was in force.
     let previous_total = previous
         .iter()
         .fold(0 as Amount, |acc, m| acc.saturating_add(m.power));
+    let mut exit_budget = previous_total / 3;
+
+    // Who stays. Banned, jailed and vanished validators go at once. Everyone
+    // else may be reduced, but only as far as the exit budget allows and never
+    // to less than they still have locked; stake that has gone backs no power.
+    let mut members: BTreeMap<ValidatorKey, Amount> = BTreeMap::new();
+    // Those held back from leaving, as (backing, key, power) for the floor below.
+    let mut leavers: Vec<(Amount, ValidatorKey, Amount)> = Vec::new();
+    for old in previous {
+        let Some(entry) = registry.get(&old.key) else {
+            continue;
+        };
+        if entry.banned || entry.status == ValidatorStatus::Jailed {
+            continue;
+        }
+        let backing = entry.locked().unwrap_or(0);
+        // What the stake supports with nothing holding it back.
+        let backed = old.power.min(backing);
+        let wanted = if eligible(entry, min_bond) {
+            entry.bonded.min(old.power)
+        } else {
+            0
+        };
+        // Power that cannot be kept costs nothing; the rest costs budget.
+        let reduction = backed.saturating_sub(wanted);
+        let grant = reduction.min(exit_budget);
+        exit_budget -= grant;
+        let power = backed - grant;
+        if power > 0 {
+            members.insert(old.key, power);
+        } else if backed > 0 {
+            // Would have left, but still has stake behind it.
+            leavers.push((backed, old.key, backed));
+        }
+    }
+
+    // With nobody left to keep continuity with, there is nothing to protect.
     let mut budget = if members.is_empty() {
         Amount::MAX
     } else {
@@ -201,6 +249,20 @@ pub fn select_active_set(
         }
         budget -= stake;
         members.insert(key, stake);
+    }
+
+    // Never fewer members than the floor while some stake still backs them.
+    // This runs after the joiners, so a leaver is only held back when nobody
+    // has taken its place. The best backed leavers stay, ties broken by key.
+    let floor = previous.len().min(MIN_VIABLE_MEMBERS);
+    if members.len() < floor {
+        leavers.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, key, power) in leavers {
+            if members.len() >= floor {
+                break;
+            }
+            members.insert(key, power);
+        }
     }
 
     let mut powers: Vec<Amount> = members.values().copied().collect();
@@ -523,6 +585,130 @@ mod tests {
         let a = registry_of(&[(1, 10), (2, 20), (3, 30), (4, 40)]);
         let b = registry_of(&[(4, 40), (2, 20), (1, 10), (3, 30)]);
         assert_eq!(pick(&a, &[], 3), pick(&b, &[], 3));
+    }
+
+    #[test]
+    fn leaving_is_limited_to_a_third_of_the_power_per_epoch() {
+        // Six members of 100: 600 in force, so 200 may leave per epoch.
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100), (4, 100), (5, 100), (6, 100)]);
+        let first = pick(&r, &[], 10);
+        // Keys 1, 2 and 3 all ask to leave completely.
+        for n in 1..=3 {
+            r.begin_unbond(&key(n), 100, 99).unwrap();
+        }
+        let second = pick(&r, &first.members, 10);
+        // Key 1 and key 2 use the 200; key 3 keeps its place for now.
+        assert_eq!(keys_of(&second), vec![3, 4, 5, 6]);
+        assert_eq!(second.total_power(), 400);
+        // Key 3 cannot go next: that would leave three members, under the floor
+        // of four, while its stake is still locked.
+        let third = pick(&r, &second.members, 10);
+        assert_eq!(keys_of(&third), vec![3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_partial_exit_is_granted_when_the_budget_runs_short() {
+        // Four of 100: 133 may leave. Keys 1 and 2 leave fully.
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100), (4, 100)]);
+        let first = pick(&r, &[], 10);
+        r.begin_unbond(&key(1), 100, 99).unwrap();
+        r.begin_unbond(&key(2), 100, 99).unwrap();
+        let second = pick(&r, &first.members, 10);
+        // Key 1 would use 100 of the 133 and key 2 the other 33, leaving three
+        // members. The floor of four puts key 1, the best backed leaver, back.
+        assert_eq!(keys_of(&second), vec![1, 2, 3, 4]);
+        assert_eq!(power_of(&second, 2), 67);
+        assert_eq!(power_of(&second, 1), 100);
+        assert!(second.total_power() >= 400 - 133);
+    }
+
+    #[test]
+    fn the_set_does_not_drop_below_four_members_while_stake_backs_them() {
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100), (4, 100)]);
+        let first = pick(&r, &[], 10);
+        for n in 1..=4 {
+            r.begin_unbond(&key(n), 100, 99).unwrap();
+        }
+        let mut set = first;
+        for _ in 0..5 {
+            set = pick(&r, &set.members, 10);
+            assert_eq!(set.members.len(), 4, "still four while the stake is held");
+            assert!(set.total_power() > 0);
+        }
+    }
+
+    #[test]
+    fn power_is_never_kept_beyond_the_stake_that_is_still_locked() {
+        // Key 1's stake is gone completely (unbonded and withdrawn).
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100), (4, 100), (5, 100)]);
+        let first = pick(&r, &[], 10);
+        r.begin_unbond(&key(1), 100, 0).unwrap();
+        r.release_matured(1);
+        assert_eq!(r.get(&key(1)).and_then(|e| e.locked()).unwrap_or(0), 0);
+        let second = pick(&r, &first.members, 10);
+        assert_eq!(
+            power_of(&second, 1),
+            0,
+            "no stake, no power, whatever the budget"
+        );
+        assert_eq!(second.members.len(), 4);
+    }
+
+    #[test]
+    fn a_banned_or_jailed_member_still_goes_at_once_even_past_the_budget() {
+        let mut r = registry_of(&[(1, 100), (2, 100), (3, 100), (4, 100), (5, 100), (6, 100)]);
+        let first = pick(&r, &[], 10);
+        for n in 1..=3 {
+            r.ban(&key(n)).unwrap();
+        }
+        let second = pick(&r, &first.members, 10);
+        assert_eq!(keys_of(&second), vec![4, 5, 6]);
+    }
+
+    #[test]
+    fn no_epoch_with_honest_exits_loses_more_than_a_third_of_the_power() {
+        // Random exits and top-ups over many epochs: the total never falls by
+        // more than a third from one epoch to the next, and never to nothing.
+        let mut rng = 12345u64;
+        let mut next = |m: u64| {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (rng >> 33) % m
+        };
+        for _trial in 0..30 {
+            let stakes: Vec<(u8, Amount)> =
+                (1..=8u8).map(|n| (n, 50 + next(200) as Amount)).collect();
+            let mut r = registry_of(&stakes);
+            let mut set = pick(&r, &[], 20);
+            for _epoch in 0..40 {
+                let who = 1 + next(8) as u8;
+                if next(2) == 0 {
+                    if let Some(e) = r.get(&key(who)) {
+                        let b = e.bonded;
+                        if b > 0 {
+                            let _ = r.begin_unbond(&key(who), 1 + (next(b as u64) as Amount), 999);
+                        }
+                    }
+                } else {
+                    let _ = r.bond(
+                        &key(who),
+                        &[who; KEM_PUBKEY_LEN],
+                        1 + next(150) as Amount,
+                        1,
+                    );
+                }
+                let before = set.total_power();
+                let after = pick(&r, &set.members, 20);
+                assert!(after.members.len() >= 4.min(set.members.len()));
+                assert!(
+                    after.total_power() >= before - before / 3 - 1,
+                    "fell from {before} to {} in one epoch",
+                    after.total_power()
+                );
+                set = after;
+            }
+        }
     }
 
     #[test]
