@@ -135,7 +135,18 @@ pub fn bootstrap_engine(
                 KeyMode::Dev { .. } => {
                     genesis_on(configured_state(&validator_set, network)?, &dev_accounts())
                 }
-                KeyMode::File { .. } => genesis_on(configured_state(&validator_set, network)?, &[]),
+                // A real network begins under staking, from a genesis file every
+                // node loads identically. Without one this node would invent a
+                // fixed-validator chain of its own, which the other nodes could
+                // not join and which cannot punish a double-signer safely.
+                KeyMode::File { .. } => {
+                    return Err(
+                        "this node has no durable state and no --genesis file; a real \
+                         network starts from a genesis file (see `genesis check`). \
+                         --dev-keys is the only way to start without one"
+                            .to_string(),
+                    );
+                }
             };
             let mut engine = ConsensusEngine::with_genesis(
                 engine_seat(validator_id, join),
@@ -304,6 +315,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // Without a genesis file a real node would invent a fixed-validator chain
+    // of its own. It must refuse instead.
+    #[test]
+    fn a_real_node_with_no_state_and_no_genesis_refuses_to_start() {
+        let dir = tmp_dir("nogenesis");
+        let key_file = dir.join("validator.key");
+        let vset_file = dir.join("validator-set");
+        let data_dir = dir.join("data");
+
+        let material = ValidatorKeyMaterial::generate();
+        material.write(&key_file).unwrap();
+        // A set that really contains this node, so only the missing genesis can fail.
+        let dev = ValidatorSetKeys::dev_derived();
+        let mut dsa: Vec<_> = (0..dev.len() as u8).map(|i| dev.dsa(i).clone()).collect();
+        let mut kem: Vec<_> = (0..dev.len() as u8).map(|i| dev.kem(i).clone()).collect();
+        dsa[0] = material.dsa.public.clone();
+        kem[0] = material.kem.public.clone();
+        ValidatorSetKeys::new(dsa, kem).write(&vset_file).unwrap();
+
+        let mode = KeyMode::File {
+            key_file,
+            validator_set: vset_file,
+            genesis: None,
+        };
+        match bootstrap_engine(0, &data_dir, &mode, &NetworkOptions::default(), false) {
+            Err(err) => assert!(err.contains("--genesis"), "unexpected error: {err}"),
+            Ok(_) => panic!("a real node must not invent its own genesis"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // A vote signed before a crash must be on disk, and a restarted node must
     // load it, otherwise it could sign a different vote for the same round.
     #[test]
@@ -363,10 +405,30 @@ mod tests {
         materials[0].write(&key_file).unwrap();
         set.write(&set_file).unwrap();
 
+        // A real network starts from a genesis file: the validators' own keys
+        // plus five owner addresses (none of them a dev account).
+        let genesis_file = dir.join("genesis");
+        let mut text = String::from("network fresh-key-test\n");
+        for (i, name) in ["liquidity", "treasury", "founder", "awards", "reserve"]
+            .iter()
+            .enumerate()
+        {
+            text.push_str(&format!(
+                "owner {name} {}\n",
+                format!("{:02x}", i + 1).repeat(32)
+            ));
+        }
+        for line in std::fs::read_to_string(&set_file).unwrap().lines() {
+            if !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+                text.push_str(&format!("validator {line}\n"));
+            }
+        }
+        std::fs::write(&genesis_file, text).unwrap();
+
         let mode = KeyMode::File {
             key_file,
             validator_set: set_file,
-            genesis: None,
+            genesis: Some(genesis_file),
         };
         let booted = bootstrap_engine(
             0,

@@ -517,3 +517,7 @@ The set changes every epoch, so nothing a node reports is keyed by seat.
 - Counts (active, floor, quorum, absent) are 16 bits wide. A full set of 256 does not fit in 8 bits.
 - Slash events come from the evidence in each finalized block and are checked against the registry: the key must now be banned. A mismatch is logged at WARN as `SLASH MISMATCH`. Downtime is not reported as a slash, because it is only counted.
 - The `GetValidatorBond` RPC takes a seat in the set now in force and answers from the registry.
+
+## Starting a network
+
+A node with no stored state starts only from a genesis file (`--genesis`), which begins under staking at height 0. Without one it refuses to start, so a real node can never create a fixed-validator chain of its own. `--dev-keys` is the one exception and is for tests only. The older fixed-set rules still exist in the code for the dev harness and old stores, and are removed in a later step.
