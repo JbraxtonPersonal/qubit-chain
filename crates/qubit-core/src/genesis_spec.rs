@@ -151,13 +151,20 @@ impl GenesisSpec {
         // The dev keys are public. A real network built on one would let
         // anyone sign as that validator or spend that account.
         let dev_set = ValidatorSetKeys::dev_derived_n(16);
-        for id in 0..n as u8 {
+        // Count with usize and narrow inside the loop: a set of exactly 256 has
+        // ids 0..=255 but `256 as u8` is 0, which would skip every check below.
+        for i in 0..n {
+            let id = i as u8;
             if (0..16u8).any(|d| dev_set.dsa(d) == self.validators.dsa(id)) {
-                return Err(format!("validator {id} uses a public development key"));
+                return Err(format!("validator {i} uses a public development key"));
             }
-            for other in id + 1..n as u8 {
+            for j in i + 1..n {
+                let other = j as u8;
                 if self.validators.dsa(id) == self.validators.dsa(other) {
-                    return Err(format!("validators {id} and {other} share a signing key"));
+                    return Err(format!("validators {i} and {j} share a signing key"));
+                }
+                if self.validators.kem(id) == self.validators.kem(other) {
+                    return Err(format!("validators {i} and {j} share a transport key"));
                 }
             }
         }
@@ -183,8 +190,13 @@ impl GenesisSpec {
     /// The chain this file describes, with its genesis block.
     pub fn build(&self) -> Result<(StateMachine, Block), String> {
         self.check()?;
-        let keys: Vec<_> = (0..self.validators.len() as u8)
-            .map(|id| (self.validators.dsa(id).0, self.validators.kem(id).0))
+        let keys: Vec<_> = (0..self.validators.len())
+            .map(|i| {
+                (
+                    self.validators.dsa(i as u8).0,
+                    self.validators.kem(i as u8).0,
+                )
+            })
             .collect();
         let state = StateMachine::new_for_network(&self.network, self.validators.clone())
             .with_protocol_schedule(
@@ -209,8 +221,8 @@ impl GenesisSpec {
             state_root: block.header.state_root,
             supply: LAUNCH_SUPPLY,
             validators: self.validators.len(),
-            fingerprints: (0..self.validators.len() as u8)
-                .map(|id| key_fingerprint(&self.validators.dsa(id).0))
+            fingerprints: (0..self.validators.len())
+                .map(|i| key_fingerprint(&self.validators.dsa(i as u8).0))
                 .collect(),
         })
     }
@@ -253,6 +265,49 @@ mod tests {
             address(4),
             address(5),
         )
+    }
+
+    #[test]
+    fn every_allowed_size_builds_with_the_exact_supply_including_the_largest() {
+        for n in [4usize, 10, 100, 255, 256] {
+            let spec = GenesisSpec::parse(&file("size-test", &keys(n))).unwrap();
+            let summary = spec.summary().unwrap();
+            assert_eq!(summary.validators, n, "{n} validators");
+            assert_eq!(summary.fingerprints.len(), n);
+            assert_eq!(summary.supply, LAUNCH_SUPPLY);
+            // Every validator is distinct, so every fingerprint is.
+            let mut seen = summary.fingerprints.clone();
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), n);
+        }
+    }
+
+    #[test]
+    fn checks_still_run_on_a_full_set_of_256() {
+        // With a `u8` count, 256 wraps to 0 and the duplicate check never ran.
+        let mut text = keys(255);
+        let first = text
+            .lines()
+            .next()
+            .unwrap()
+            .replace("validator 0", "validator 255");
+        text.push_str(&first);
+        text.push('\n');
+        let err = GenesisSpec::parse(&file("size-test", &text)).unwrap_err();
+        assert!(err.contains("share a signing key"), "{err}");
+    }
+
+    #[test]
+    fn two_validators_may_not_share_a_transport_key() {
+        let a = keys(4);
+        let mut lines: Vec<String> = a.lines().map(str::to_string).collect();
+        let kem_of = |l: &str| l.split("kem=").nth(1).unwrap().to_string();
+        let shared = kem_of(&lines[0]);
+        let head = lines[1].split("kem=").next().unwrap().to_string();
+        lines[1] = format!("{head}kem={shared}");
+        let err = GenesisSpec::parse(&file("size-test", &(lines.join("\n") + "\n"))).unwrap_err();
+        assert!(err.contains("share a transport key"), "{err}");
     }
 
     #[test]
