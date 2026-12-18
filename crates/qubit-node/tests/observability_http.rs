@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qubit_consensus::engine::ConsensusEngine;
-use qubit_core::{DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
+use qubit_core::VALIDATOR_COUNT;
 use qubit_node::observe::http;
 use qubit_node::observe::registry::HealthRegistry;
 
@@ -27,10 +27,7 @@ fn http_get(addr: std::net::SocketAddr, path: &str) -> String {
 fn start_server() -> std::net::SocketAddr {
     let engine = ConsensusEngine::rebuild_from_genesis(0);
     let consensus = Arc::new(Mutex::new(engine));
-    let registry = Arc::new(HealthRegistry::new(vec![
-        DEV_TESTNET_BOND_AMOUNT;
-        VALIDATOR_COUNT
-    ]));
+    let registry = Arc::new(HealthRegistry::new());
     registry.set_peer_counts(3, 3);
 
     // Bind first (keeping the listener) so the concrete address is known and no
@@ -61,6 +58,13 @@ fn metrics_endpoint_serves_prometheus_text() {
         resp.contains("# TYPE"),
         "must be Prometheus exposition format"
     );
+    // Validators are listed by key, one line each, whatever the set size.
+    assert_eq!(
+        resp.matches("qubit_validator_bonded_stake{validator=\"")
+            .count(),
+        VALIDATOR_COUNT
+    );
+    assert!(resp.contains("qubit_is_validator 1"));
 }
 
 #[test]

@@ -239,19 +239,19 @@ pub struct ConsensusDebugView {
     pub nil_prevotes: u32,
     pub block_precommits: u32,
     pub nil_precommits: u32,
-    pub absent_count: u8,
-    pub active_count: u8,
-    pub min_active_floor: u8,
+    pub absent_count: u16,
+    pub active_count: u16,
+    pub min_active_floor: u16,
     pub halted_insufficient_validators: bool,
-    pub quorum: u8,
+    pub quorum: u16,
     pub expected_proposer: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HaltStatusView {
     pub halted_insufficient_validators: bool,
-    pub active_count: u8,
-    pub min_active_floor: u8,
+    pub active_count: u16,
+    pub min_active_floor: u16,
 }
 
 pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, String> {
@@ -297,18 +297,18 @@ pub fn rpc_get_consensus_debug(rpc: SocketAddr) -> Result<ConsensusDebugView, St
                 u32::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (absent_count, n) =
-                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+                u16::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (active_count, n) =
-                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+                u16::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (min_active_floor, n) =
-                u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+                u16::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (halted_insufficient_validators, n) =
                 u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
-            let (quorum, n) = u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (quorum, n) = u16::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
             off += n;
             let (expected_proposer, _) =
                 u8::decode(&resp[off..]).map_err(|e| format!("decode: {e:?}"))?;
@@ -345,9 +345,9 @@ pub fn rpc_get_halt_status(rpc: SocketAddr) -> Result<HaltStatusView, String> {
         Some(9) => {
             let (halted, off) = u8::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let (active_count, off2) =
-                u8::decode(&resp[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
+                u16::decode(&resp[1 + off..]).map_err(|e| format!("decode: {e:?}"))?;
             let (min_active_floor, _) =
-                u8::decode(&resp[1 + off + off2..]).map_err(|e| format!("decode: {e:?}"))?;
+                u16::decode(&resp[1 + off + off2..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok(HaltStatusView {
                 halted_insufficient_validators: halted != 0,
                 active_count,

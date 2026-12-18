@@ -174,8 +174,8 @@ pub(crate) enum RpcResponse {
     NodeHealthResp(NodeHealth),
     HaltStatus {
         halted_insufficient_validators: bool,
-        active_count: u8,
-        min_active_floor: u8,
+        active_count: u16,
+        min_active_floor: u16,
     },
     ConsensusDebug {
         live_height: u64,
@@ -191,11 +191,11 @@ pub(crate) enum RpcResponse {
         nil_prevotes: u32,
         block_precommits: u32,
         nil_precommits: u32,
-        absent_count: u8,
-        active_count: u8,
-        min_active_floor: u8,
+        absent_count: u16,
+        active_count: u16,
+        min_active_floor: u16,
         halted_insufficient_validators: bool,
-        quorum: u8,
+        quorum: u16,
         expected_proposer: u8,
     },
     ChainInfo {

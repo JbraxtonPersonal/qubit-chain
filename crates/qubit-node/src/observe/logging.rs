@@ -32,7 +32,9 @@ pub fn init() {
 pub fn log_health_snapshot(h: &NodeHealth) {
     tracing::info!(
         status = h.status_label(),
-        validator = h.validator_id,
+        // The seat only means something while the node holds one.
+        seat = h.is_member.then_some(h.validator_id),
+        member = h.is_member,
         finalized_height = h.finalized_height,
         live_height = h.live_height,
         round = h.round,

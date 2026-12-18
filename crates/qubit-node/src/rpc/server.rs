@@ -207,8 +207,24 @@ fn handle_client(
         }
         RpcRequest::GetValidatorBond(id) => {
             let engine = consensus.lock().unwrap();
-            let bonded = engine.state().validator_bonded_stake(id).unwrap_or(0);
-            let active = engine.state().validator_active(id).unwrap_or(false);
+            let state = engine.state();
+            // A seat number means the seat in the set that is in force now.
+            // Under staking that set and each member's stake live in the
+            // registry; the fixed list only answers before staking begins.
+            let seated = engine
+                .consensus_participants()
+                .get(id as usize)
+                .and_then(|key| state.registry().get(key));
+            let (bonded, active) = match seated {
+                Some(entry) => (
+                    entry.bonded,
+                    entry.status == qubit_core::registry::ValidatorStatus::Active,
+                ),
+                None => (
+                    state.validator_bonded_stake(id).unwrap_or(0),
+                    state.validator_active(id).unwrap_or(false),
+                ),
+            };
             RpcResponse::ValidatorBond { bonded, active }
         }
         RpcRequest::GetChainInfo => {

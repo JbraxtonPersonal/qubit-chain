@@ -8,12 +8,11 @@
 //! what makes the logs and the endpoint agree by construction rather than each
 //! recomputing peer/sync/slash state independently.
 
-use qubit_core::Amount;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::slashing::{SlashEvent, SlashSummary, SlashWatcher};
+use super::slashing::{SlashEvent, SlashSummary};
 
 /// Observed mean block time on the dev testnet (~2.6s). Used only for stall
 /// detection — not a consensus parameter.
@@ -38,23 +37,25 @@ struct LivenessState {
 }
 
 struct SlashState {
-    watcher: SlashWatcher,
     summary: SlashSummary,
     /// Highest finalized height already fed to the watcher — guards against
     /// double-counting when the same block is observed on more than one path.
     last_height: u64,
 }
 
+impl Default for HealthRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HealthRegistry {
-    /// Create a registry seeded with the bonds already in effect so the slash
-    /// watcher does not report the genesis/resume baseline as slashes.
-    pub fn new(initial_bonds: Vec<Amount>) -> Self {
+    pub fn new() -> Self {
         Self {
             connected_peers: AtomicUsize::new(0),
             known_peers: AtomicUsize::new(0),
             peer_max_height: AtomicU64::new(0),
             slash: Mutex::new(SlashState {
-                watcher: SlashWatcher::new(initial_bonds),
                 summary: SlashSummary::default(),
                 last_height: 0,
             }),
@@ -86,25 +87,16 @@ impl HealthRegistry {
         self.peer_max_height.load(Ordering::Relaxed)
     }
 
-    /// Feed a finalized block's post-state bonds and evidence-named validators to
-    /// the slash watcher, folding any inferred events into the summary. Returns
-    /// the newly inferred events (for structured logging). Idempotent per height:
-    /// a block already observed is ignored so multi-path delivery cannot inflate
-    /// the tally.
-    pub fn record_finalized(
-        &self,
-        height: u64,
-        evidence_validators: &[u8],
-        new_bonds: &[Amount],
-    ) -> Vec<SlashEvent> {
+    /// Fold the slash events found in a finalized block into the tally.
+    /// Idempotent per height: a block already observed is ignored, so delivery
+    /// on more than one path cannot inflate the count. Returns the events that
+    /// were new, for structured logging.
+    pub fn record_finalized(&self, height: u64, events: Vec<SlashEvent>) -> Vec<SlashEvent> {
         let mut state = self.slash.lock().unwrap_or_else(|p| p.into_inner());
         if height <= state.last_height {
             return Vec::new();
         }
         state.last_height = height;
-        let events = state
-            .watcher
-            .observe(height, evidence_validators, new_bonds);
         for ev in &events {
             state.summary.count += 1;
             state.summary.most_recent = Some(*ev);

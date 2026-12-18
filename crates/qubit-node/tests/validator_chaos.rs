@@ -336,7 +336,7 @@ fn chaos_slashed_then_second_outage_halts_cleanly() {
     assert_all_roots_match("after equivocation slash", &all);
 
     // Confirm quorum recomputed with one inactive validator.
-    let quorum_after_slash: Vec<u8> = all
+    let quorum_after_slash: Vec<u16> = all
         .iter()
         .map(|id| rpc_get_consensus_debug(rpc(*id)).unwrap().quorum)
         .collect();

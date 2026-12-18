@@ -110,16 +110,25 @@ pub fn render(h: &NodeHealth) -> String {
         h.slash_count,
     );
 
-    // Per-validator bonded stake + active flag, labeled by validator id.
+    gauge(
+        &mut s,
+        "is_validator",
+        "1 if this node holds a validator seat right now",
+        h.is_member as u64,
+    );
+
+    // Per-validator stake and standing, labeled by the start of its public
+    // key: seat numbers change between epochs, the key does not.
     let _ = writeln!(
         s,
         "# HELP {NS}_validator_bonded_stake Bonded stake per validator"
     );
     let _ = writeln!(s, "# TYPE {NS}_validator_bonded_stake gauge");
-    for (id, v) in h.validators.iter().enumerate() {
+    for v in &h.validators {
         let _ = writeln!(
             s,
-            "{NS}_validator_bonded_stake{{validator=\"{id}\"}} {}",
+            "{NS}_validator_bonded_stake{{validator=\"{}\"}} {}",
+            super::slashing::short_hex(&v.key),
             v.bonded
         );
     }
@@ -128,11 +137,38 @@ pub fn render(h: &NodeHealth) -> String {
         "# HELP {NS}_validator_active 1 if validator is active (bonded above floor)"
     );
     let _ = writeln!(s, "# TYPE {NS}_validator_active gauge");
-    for (id, v) in h.validators.iter().enumerate() {
+    for v in &h.validators {
         let _ = writeln!(
             s,
-            "{NS}_validator_active{{validator=\"{id}\"}} {}",
+            "{NS}_validator_active{{validator=\"{}\"}} {}",
+            super::slashing::short_hex(&v.key),
             v.active as u64
+        );
+    }
+    let _ = writeln!(
+        s,
+        "# HELP {NS}_validator_jailed 1 if the validator is jailed for downtime"
+    );
+    let _ = writeln!(s, "# TYPE {NS}_validator_jailed gauge");
+    for v in &h.validators {
+        let _ = writeln!(
+            s,
+            "{NS}_validator_jailed{{validator=\"{}\"}} {}",
+            super::slashing::short_hex(&v.key),
+            v.jailed as u64
+        );
+    }
+    let _ = writeln!(
+        s,
+        "# HELP {NS}_validator_banned 1 if the validator was banned for equivocation"
+    );
+    let _ = writeln!(s, "# TYPE {NS}_validator_banned gauge");
+    for v in &h.validators {
+        let _ = writeln!(
+            s,
+            "{NS}_validator_banned{{validator=\"{}\"}} {}",
+            super::slashing::short_hex(&v.key),
+            v.banned as u64
         );
     }
 
@@ -148,13 +184,13 @@ fn gauge(s: &mut String, name: &str, help: &str, value: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::observe::slashing::SlashReason;
     use crate::observe::{RecentSlash, ValidatorStatus};
     use qubit_core::VALIDATOR_COUNT;
 
     fn health() -> NodeHealth {
         NodeHealth {
             validator_id: 0,
+            is_member: true,
             finalized_height: 10,
             state_root: [0u8; 32],
             live_height: 11,
@@ -173,13 +209,15 @@ mod tests {
             min_active_floor: 3,
             quorum: 3,
             absent_validators: 0,
-            validators: vec![
-                ValidatorStatus {
+            validators: (0..VALIDATOR_COUNT as u8)
+                .map(|n| ValidatorStatus {
+                    key: [n; 8],
                     bonded: 100_000,
                     active: true,
-                };
-                VALIDATOR_COUNT
-            ],
+                    jailed: n == 1,
+                    banned: n == 3,
+                })
+                .collect(),
             connected_peers: 3,
             known_peers: 3,
             peer_max_height: 12,
@@ -188,8 +226,8 @@ mod tests {
             slash_count: 1,
             recent_slash: Some(RecentSlash {
                 height: 5,
-                validator: 2,
-                reason: SlashReason::Downtime,
+                validator: [2; 8],
+                slash_bps: 500,
                 consistent: true,
             }),
         }
@@ -203,8 +241,13 @@ mod tests {
         assert!(body.contains("qubit_syncing 1"));
         assert!(body.contains("qubit_connected_peers 3"));
         assert!(body.contains("qubit_slash_events_total 1"));
-        assert!(body.contains("qubit_validator_bonded_stake{validator=\"0\"} 100000"));
-        assert!(body.contains("qubit_validator_active{validator=\"2\"} 1"));
+        assert!(
+            body.contains("qubit_validator_bonded_stake{validator=\"0000000000000000\"} 100000")
+        );
+        assert!(body.contains("qubit_validator_active{validator=\"0202020202020202\"} 1"));
+        assert!(body.contains("qubit_validator_jailed{validator=\"0101010101010101\"} 1"));
+        assert!(body.contains("qubit_validator_banned{validator=\"0303030303030303\"} 1"));
+        assert!(body.contains("qubit_is_validator 1"));
         // Every metric must be preceded by a TYPE line (well-formed exposition).
         assert_eq!(
             body.matches("# TYPE").count(),

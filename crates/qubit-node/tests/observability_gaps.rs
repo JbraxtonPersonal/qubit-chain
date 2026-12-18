@@ -12,7 +12,7 @@ use qubit_consensus::signing;
 use qubit_consensus::validator::ValidatorSet;
 use qubit_core::block::{Block, BlockHeader};
 use qubit_core::validator_keys as keys;
-use qubit_core::{dev_genesis, StateMachine, DEV_TESTNET_BOND_AMOUNT, VALIDATOR_COUNT};
+use qubit_core::{dev_genesis, StateMachine, VALIDATOR_COUNT};
 use qubit_node::observe::logging::log_health_snapshot;
 use qubit_node::observe::registry::HealthRegistry;
 use qubit_node::observe::snapshot;
@@ -100,10 +100,7 @@ fn health_log_carries_quorum_floor_and_absent_through_degradation() {
     let (state, genesis) = dev_genesis();
     let engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
     let consensus = Arc::new(Mutex::new(engine));
-    let registry = Arc::new(HealthRegistry::new(vec![
-        DEV_TESTNET_BOND_AMOUNT;
-        VALIDATOR_COUNT
-    ]));
+    let registry = Arc::new(HealthRegistry::new());
 
     let logs = capture_logs(|| {
         // Step 0: full validator set participating.

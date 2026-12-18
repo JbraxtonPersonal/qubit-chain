@@ -27,8 +27,8 @@ use qubit_core::error::CoreError;
 use qubit_core::validator::MAX_VALIDATORS;
 use qubit_core::ValidatorId;
 
+use qubit_core::registry::ValidatorStatus as RegistryStatus;
 use registry::HealthRegistry;
-use slashing::SlashReason;
 
 /// Build the aggregate [`NodeHealth`] from the live engine plus the shared
 /// registry. This is the ONE assembly path used by the status RPC, the metrics
@@ -37,34 +37,63 @@ use slashing::SlashReason;
 pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -> NodeHealth {
     let engine = consensus.lock().unwrap_or_else(|p| p.into_inner());
     let validator_id = engine.validator_id();
+    let is_member = engine.is_member();
     let view = engine.debug_view();
     let (_, state_root) = engine.status();
+    // Who is in the set right now, named by key. Under staking the registry
+    // holds each one's stake and standing; before staking the fixed list does.
+    let state = engine.state();
     let validators: Vec<ValidatorStatus> = engine
-        .state()
-        .validator_ids()
-        .map(|vid| ValidatorStatus {
-            bonded: engine.state().validator_bonded_stake(vid).unwrap_or(0),
-            active: engine.state().validator_active(vid).unwrap_or(false),
+        .consensus_participants()
+        .iter()
+        .take(MAX_VALIDATORS)
+        .enumerate()
+        .map(|(seat, key)| match state.registry().get(key) {
+            Some(entry) => ValidatorStatus {
+                key: slashing::short_key(key),
+                bonded: entry.bonded,
+                active: entry.status == RegistryStatus::Active,
+                jailed: entry.status == RegistryStatus::Jailed,
+                banned: entry.banned,
+            },
+            None => ValidatorStatus {
+                key: slashing::short_key(key),
+                bonded: state.validator_bonded_stake(seat as u8).unwrap_or(0),
+                active: state.validator_active(seat as u8).unwrap_or(false),
+                jailed: false,
+                banned: false,
+            },
         })
         .collect();
     drop(engine);
-    NodeHealth::assemble(validator_id, &view, state_root, validators, registry)
+    NodeHealth::assemble(
+        validator_id,
+        is_member,
+        &view,
+        state_root,
+        validators,
+        registry,
+    )
 }
 
-/// Per-validator bond/active status in a health snapshot.
+/// One member of the current validator set, named by key because seat numbers
+/// only mean something inside one epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValidatorStatus {
+    pub key: slashing::ShortKey,
     pub bonded: Amount,
     pub active: bool,
+    pub jailed: bool,
+    pub banned: bool,
 }
 
-/// The most recent inferred slash, in a form cheap to encode/report.
+/// The most recent slash, in a form cheap to encode/report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecentSlash {
     pub height: u64,
-    pub validator: ValidatorId,
-    pub reason: SlashReason,
-    /// Whether the two independent inference signals agreed (see [`slashing`]).
+    pub validator: slashing::ShortKey,
+    pub slash_bps: u64,
+    /// Whether the registry agreed with the block (see [`slashing`]).
     pub consistent: bool,
 }
 
@@ -72,7 +101,10 @@ pub struct RecentSlash {
 /// synced, slashing/slashed, and seeing peers?"
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeHealth {
+    /// This node's seat in the current epoch. Meaningless unless `is_member`.
     pub validator_id: ValidatorId,
+    /// Whether this node holds a seat right now. A follower does not.
+    pub is_member: bool,
     // Chain / consensus.
     pub finalized_height: u64,
     pub state_root: [u8; 32],
@@ -88,10 +120,10 @@ pub struct NodeHealth {
     pub nil_precommits: u32,
     pub halted: bool,
     pub stalled: bool,
-    pub active_validators: u8,
-    pub min_active_floor: u8,
-    pub quorum: u8,
-    pub absent_validators: u8,
+    pub active_validators: u16,
+    pub min_active_floor: u16,
+    pub quorum: u16,
+    pub absent_validators: u16,
     pub validators: Vec<ValidatorStatus>,
     // Networking.
     pub connected_peers: u32,
@@ -112,6 +144,7 @@ impl NodeHealth {
     /// differently.
     pub fn assemble(
         validator_id: ValidatorId,
+        is_member: bool,
         view: &DebugView,
         state_root: [u8; 32],
         validators: Vec<ValidatorStatus>,
@@ -125,11 +158,12 @@ impl NodeHealth {
         let recent_slash = summary.most_recent.map(|e| RecentSlash {
             height: e.height,
             validator: e.validator,
-            reason: e.reason,
+            slash_bps: e.slash_bps,
             consistent: e.consistent,
         });
         NodeHealth {
             validator_id,
+            is_member,
             finalized_height: view.finalized_height,
             state_root,
             live_height: view.live_height,
@@ -184,25 +218,10 @@ pub(crate) fn step_code(step: ConsensusStep) -> u8 {
     }
 }
 
-fn reason_code(reason: SlashReason) -> u8 {
-    match reason {
-        SlashReason::Equivocation => 0,
-        SlashReason::Downtime => 1,
-        SlashReason::Ambiguous => 2,
-    }
-}
-
-fn reason_from_code(code: u8) -> SlashReason {
-    match code {
-        0 => SlashReason::Equivocation,
-        1 => SlashReason::Downtime,
-        _ => SlashReason::Ambiguous,
-    }
-}
-
 impl Encode for NodeHealth {
     fn encode(&self, out: &mut Vec<u8>) {
         self.validator_id.encode(out);
+        (self.is_member as u8).encode(out);
         self.finalized_height.encode(out);
         self.state_root.encode(out);
         self.live_height.encode(out);
@@ -223,8 +242,10 @@ impl Encode for NodeHealth {
         self.absent_validators.encode(out);
         (self.validators.len() as u32).encode(out);
         for v in &self.validators {
+            v.key.encode(out);
             v.bonded.encode(out);
-            (v.active as u8).encode(out);
+            let flags = v.active as u8 | (v.jailed as u8) << 1 | (v.banned as u8) << 2;
+            flags.encode(out);
         }
         self.connected_peers.encode(out);
         self.known_peers.encode(out);
@@ -238,7 +259,7 @@ impl Encode for NodeHealth {
                 1u8.encode(out);
                 r.height.encode(out);
                 r.validator.encode(out);
-                reason_code(r.reason).encode(out);
+                r.slash_bps.encode(out);
                 (r.consistent as u8).encode(out);
             }
         }
@@ -256,6 +277,7 @@ impl Decode for NodeHealth {
             }};
         }
         let validator_id = take!(u8);
+        let is_member = take!(u8) != 0;
         let finalized_height = take!(u64);
         let state_root = take!([u8; 32]);
         let live_height = take!(u64);
@@ -270,19 +292,26 @@ impl Decode for NodeHealth {
         let nil_precommits = take!(u32);
         let halted = take!(u8) != 0;
         let stalled = take!(u8) != 0;
-        let active_validators = take!(u8);
-        let min_active_floor = take!(u8);
-        let quorum = take!(u8);
-        let absent_validators = take!(u8);
+        let active_validators = take!(u16);
+        let min_active_floor = take!(u16);
+        let quorum = take!(u16);
+        let absent_validators = take!(u16);
         let validator_len = take!(u32) as usize;
         if validator_len > MAX_VALIDATORS {
             return Err(CoreError::InvalidEncoding);
         }
         let mut validators = Vec::with_capacity(validator_len);
         for _ in 0..validator_len {
+            let key = take!([u8; 8]);
             let bonded = take!(Amount);
-            let active = take!(u8) != 0;
-            validators.push(ValidatorStatus { bonded, active });
+            let flags = take!(u8);
+            validators.push(ValidatorStatus {
+                key,
+                bonded,
+                active: flags & 1 != 0,
+                jailed: flags & 2 != 0,
+                banned: flags & 4 != 0,
+            });
         }
         let connected_peers = take!(u32);
         let known_peers = take!(u32);
@@ -294,13 +323,13 @@ impl Decode for NodeHealth {
             0 => None,
             _ => {
                 let height = take!(u64);
-                let validator = take!(u8);
-                let reason = reason_from_code(take!(u8));
+                let validator = take!([u8; 8]);
+                let slash_bps = take!(u64);
                 let consistent = take!(u8) != 0;
                 Some(RecentSlash {
                     height,
                     validator,
-                    reason,
+                    slash_bps,
                     consistent,
                 })
             }
@@ -308,6 +337,7 @@ impl Decode for NodeHealth {
         Ok((
             NodeHealth {
                 validator_id,
+                is_member,
                 finalized_height,
                 state_root,
                 live_height,
@@ -344,9 +374,38 @@ impl Decode for NodeHealth {
 mod tests {
     use super::*;
 
+    fn member(n: u8, bonded: Amount, active: bool) -> ValidatorStatus {
+        ValidatorStatus {
+            key: [n; 8],
+            bonded,
+            active,
+            jailed: false,
+            banned: false,
+        }
+    }
+
+    #[test]
+    fn a_full_validator_set_reports_its_real_counts() {
+        // 256 is the most a set can hold, and does not fit in a byte.
+        let mut h = sample();
+        h.validators = (0..MAX_VALIDATORS)
+            .map(|i| member(i as u8, 1, true))
+            .collect();
+        h.active_validators = 256;
+        h.quorum = 171;
+        h.absent_validators = 256;
+        let mut bytes = Vec::new();
+        h.encode(&mut bytes);
+        let (decoded, _) = NodeHealth::decode(&bytes).unwrap();
+        assert_eq!(decoded.active_validators, 256);
+        assert_eq!(decoded.absent_validators, 256);
+        assert_eq!(decoded, h);
+    }
+
     fn sample() -> NodeHealth {
         NodeHealth {
             validator_id: 2,
+            is_member: true,
             finalized_height: 42,
             state_root: [7u8; 32],
             live_height: 43,
@@ -366,21 +425,15 @@ mod tests {
             quorum: 3,
             absent_validators: 0,
             validators: vec![
+                member(1, 100_000, true),
+                member(2, 75_000, true),
                 ValidatorStatus {
-                    bonded: 100_000,
-                    active: true,
+                    banned: true,
+                    ..member(3, 0, false)
                 },
                 ValidatorStatus {
-                    bonded: 75_000,
-                    active: true,
-                },
-                ValidatorStatus {
-                    bonded: 0,
-                    active: false,
-                },
-                ValidatorStatus {
-                    bonded: 100_000,
-                    active: true,
+                    jailed: true,
+                    ..member(4, 100_000, false)
                 },
             ],
             connected_peers: 3,
@@ -391,8 +444,8 @@ mod tests {
             slash_count: 2,
             recent_slash: Some(RecentSlash {
                 height: 40,
-                validator: 2,
-                reason: SlashReason::Equivocation,
+                validator: [3; 8],
+                slash_bps: 500,
                 consistent: true,
             }),
         }
@@ -411,13 +464,7 @@ mod tests {
     #[test]
     fn health_codec_carries_any_number_of_validators() {
         let mut h = sample();
-        h.validators = vec![
-            ValidatorStatus {
-                bonded: 5,
-                active: true
-            };
-            7
-        ];
+        h.validators = vec![member(9, 5, true); 7];
         let mut bytes = Vec::new();
         h.encode(&mut bytes);
         let (decoded, _) = NodeHealth::decode(&bytes).unwrap();
@@ -478,7 +525,7 @@ mod tests {
         use qubit_consensus::engine::DebugView;
         use qubit_core::VALIDATOR_COUNT;
 
-        let registry = HealthRegistry::new(vec![100_000; VALIDATOR_COUNT]);
+        let registry = HealthRegistry::new();
         let view = DebugView {
             finalized_height: 42,
             live_height: 43,
@@ -500,19 +547,13 @@ mod tests {
             absent_count: 0,
             expected_proposer: 0,
         };
-        let validators = vec![
-            ValidatorStatus {
-                bonded: 100_000,
-                active: true,
-            };
-            VALIDATOR_COUNT
-        ];
-        let h = NodeHealth::assemble(0, &view, [0u8; 32], validators.clone(), &registry);
+        let validators = vec![member(1, 100_000, true); VALIDATOR_COUNT];
+        let h = NodeHealth::assemble(0, true, &view, [0u8; 32], validators.clone(), &registry);
         assert!(!h.stalled, "fresh height observation must not be stalled");
 
         let limit = EXPECTED_BLOCK_INTERVAL.saturating_mul(STALL_TOLERANCE_MULTIPLIER);
         registry.backdate_finalization_for_test(limit + Duration::from_secs(1));
-        let h = NodeHealth::assemble(0, &view, [0u8; 32], validators, &registry);
+        let h = NodeHealth::assemble(0, true, &view, [0u8; 32], validators, &registry);
         assert!(h.stalled, "height unchanged past tolerance must be stalled");
         assert_eq!(h.status_label(), "STALLED");
     }

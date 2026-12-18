@@ -507,3 +507,13 @@ and the same stream always ends in the same root.
   voting weight, and is left out of the bonded ratio.
 - Base fee is burned; the tip goes to the including validator. No hard cap.
 
+
+## What a node reports about validators
+
+The set changes every epoch, so nothing a node reports is keyed by seat.
+
+- Health, logs and metrics name a validator by the first 8 bytes of its public key (16 hex characters). A seat number is only reported while the node is itself a member (`is_member`), because a follower's or outsider's seat means nothing.
+- Stake, active, jailed and banned come from the registry, not from the genesis bond list, which never changes under staking.
+- Counts (active, floor, quorum, absent) are 16 bits wide. A full set of 256 does not fit in 8 bits.
+- Slash events come from the evidence in each finalized block and are checked against the registry: the key must now be banned. A mismatch is logged at WARN as `SLASH MISMATCH`. Downtime is not reported as a slash, because it is only counted.
+- The `GetValidatorBond` RPC takes a seat in the set now in force and answers from the registry.

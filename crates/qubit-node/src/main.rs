@@ -123,14 +123,7 @@ fn run_node() {
     // queueing messages without limit. RPC threads are themselves capped.
     let (outbound_tx, outbound_rx) = mpsc::sync_channel(OUTBOUND_QUEUE_CAPACITY);
 
-    // Seed observability with the bonds already in effect so the slash watcher's
-    // baseline is genesis/resumed state, not a spurious set of "slashes".
-    let initial_bonds: Vec<_> = engine
-        .state()
-        .validator_ids()
-        .map(|id| engine.state().validator_bonded_stake(id).unwrap_or(0))
-        .collect();
-    let registry = Arc::new(HealthRegistry::new(initial_bonds));
+    let registry = Arc::new(HealthRegistry::new());
 
     let consensus = Arc::new(Mutex::new(engine));
 

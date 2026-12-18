@@ -90,11 +90,11 @@ pub struct DebugView {
     pub nil_prevotes: u32,
     pub block_precommits: u32,
     pub nil_precommits: u32,
-    pub absent_count: u8,
-    pub active_count: u8,
-    pub min_active_floor: u8,
+    pub absent_count: u16,
+    pub active_count: u16,
+    pub min_active_floor: u16,
     pub halted_insufficient_validators: bool,
-    pub quorum: u8,
+    pub quorum: u16,
     pub expected_proposer: ValidatorId,
 }
 
@@ -499,11 +499,11 @@ impl ConsensusEngine {
                 .values()
                 .filter(|v| v.block_hash == nil && self.is_participating(v.validator))
                 .count() as u32,
-            absent_count: self.absent_validators.len() as u8,
-            active_count: active_count as u8,
-            min_active_floor: min_active_floor as u8,
+            absent_count: self.absent_validators.len() as u16,
+            active_count: active_count as u16,
+            min_active_floor: min_active_floor as u16,
             halted_insufficient_validators: self.halted_insufficient_validators,
-            quorum: quorum_display as u8,
+            quorum: quorum_display as u16,
             expected_proposer: self.proposer_now(),
         }
     }

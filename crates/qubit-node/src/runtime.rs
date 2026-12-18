@@ -373,39 +373,39 @@ pub fn dispatch_events(
     }
 }
 
-/// Feed a finalized block to the slash watcher and log any inferred events. A
-/// two-signal disagreement (evidence vs. magnitude) is logged at WARN because it
-/// indicates a real inconsistency between this layer and the slashing rules.
+/// Find the slashes in a finalized block, tally them and log each. Evidence in
+/// a finalized block that the registry does not show as punished is logged at
+/// WARN: it means this layer and the slashing rules disagree.
 fn record_slashing(
     registry: &HealthRegistry,
     height: u64,
     block: &qubit_core::block::Block,
     snapshot: &qubit_core::snapshot::ChainSnapshot,
 ) {
-    let evidence_validators: Vec<u8> = block.evidence.iter().map(|e| e.validator()).collect();
-    let events = registry.record_finalized(
+    let signers: Vec<_> = block.evidence.iter().map(|e| e.signer).collect();
+    let staking =
+        snapshot.state.protocol.version_at(height) >= qubit_core::protocol::STAKING_VERSION;
+    let events = crate::observe::slashing::events_in_block(
         height,
-        &evidence_validators,
-        &snapshot.state.validator_bonds,
+        &signers,
+        staking.then_some(&snapshot.state.registry),
+        snapshot.state.staking.equivocation_slash_bps,
     );
-    for e in events {
+    for e in registry.record_finalized(height, events) {
+        let who = crate::observe::slashing::short_hex(&e.validator);
         if e.consistent {
             tracing::warn!(
-                validator = e.validator,
-                reason = e.reason.as_str(),
+                validator = %who,
                 height = e.height,
-                prev_bond = e.prev_bond,
-                new_bond = e.new_bond,
-                "validator slashed"
+                slash_bps = e.slash_bps,
+                remaining = e.remaining,
+                "validator slashed for equivocation"
             );
         } else {
             tracing::warn!(
-                validator = e.validator,
-                evidence_reason = e.evidence_reason.as_str(),
-                magnitude_reason = e.magnitude_reason.as_str(),
-                drop_bps = e.drop_bps,
+                validator = %who,
                 height = e.height,
-                "SLASH INFERENCE MISMATCH: evidence and magnitude signals disagree (possible bug)"
+                "SLASH MISMATCH: a finalized block carries evidence but the registry does not show the key banned (possible bug)"
             );
         }
     }
