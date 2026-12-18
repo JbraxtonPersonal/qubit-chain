@@ -5,6 +5,7 @@ use super::*;
 use crate::block::{Block, BlockHeader};
 use crate::consensus_signing::vote_signing_bytes;
 use crate::consensus_vote::{SignedVote, Vote};
+use crate::fees::FeeParams;
 use crate::genesis::dev_genesis;
 use crate::validator_keys::dev_validator_keypair;
 use qubit_crypto::{DsaKeypair, KEM_PUBKEY_LEN};
@@ -17,6 +18,7 @@ fn staking_params() -> StakingParams {
         max_active: 4,
         // A floor of 1, so small stakes are eligible.
         min_bond_divisor: Amount::MAX,
+        fee: FeeParams::FREE,
         ..StakingParams::MAINLINE
     }
 }

@@ -135,7 +135,9 @@ fn a_new_validator_bonds_syncs_and_starts_signing() {
     let joiner_addr = Address::from_public_key(&validator_public_key(JOINER).0);
     let sender = dev_keypair(0);
     let (_, nonce) = rpc_get_account(rpc(0), Address::from_public_key(&sender.public.0)).unwrap();
-    let body = Transaction::transfer(sender.public.0, joiner_addr, 200_000, nonce);
+    let mut body = Transaction::transfer(sender.public.0, joiner_addr, 200_000, nonce);
+    // This network starts on staking, so the transfer pays the base fee too.
+    body.fee_cap = info.base_fee * 2;
     let sig = sender.sign(&body.signing_bytes(&info.chain_id));
     rpc_submit_tx(
         rpc(0),

@@ -2,6 +2,7 @@
 //! coins in and out of the registry, and keeping the total supply fixed.
 
 use super::*;
+use crate::fees::FeeParams;
 use crate::genesis::{dev_genesis, dev_keypair};
 use crate::registry::ValidatorStatus;
 use crate::transaction::Transaction;
@@ -14,11 +15,14 @@ fn ctx(height: u64, version: u32) -> TxContext {
     TxContext {
         height,
         protocol_version: version,
+        proposer: None,
     }
 }
 
 fn sign(kp: &DsaKeypair, nonce: u64, body: TxBody) -> SignedTransaction {
     let tx = Transaction {
+        fee_cap: 0,
+        tip: 0,
         sender: kp.public.0,
         nonce,
         body,
@@ -174,6 +178,7 @@ fn a_bond_cannot_be_replayed() {
 fn unbonding_locks_the_coins_until_the_release_height_and_then_returns_them() {
     let params = StakingParams {
         unbonding_blocks: 100,
+        fee: FeeParams::FREE,
         ..StakingParams::MAINLINE
     };
     let (sm, _) = dev_genesis();
@@ -217,6 +222,7 @@ fn unbonding_locks_the_coins_until_the_release_height_and_then_returns_them() {
 fn unbonding_everything_and_collecting_it_removes_the_validator() {
     let params = StakingParams {
         unbonding_blocks: 10,
+        fee: FeeParams::FREE,
         ..StakingParams::MAINLINE
     };
     let (sm, _) = dev_genesis();

@@ -233,20 +233,20 @@ Limits today:
   a declared length larger than the bytes remaining, and reserve at most 1024
   slots up front, so a lying length cannot force a large allocation.
 
-### State root (v5)
+### State root (v6)
 
-The state root is a hash over a versioned domain tag (`qubit-state-root/v5`),
+The state root is a hash over a versioned domain tag (`qubit-state-root/v6`),
 the chain id, the protocol schedule, the staking numbers (epoch length, caps, slash rates, unbonding time), the validator key registry, every bond and
 absence counter, the staking registry (below), the applied evidence hashes
 (sorted) and every account, each section length-prefixed. Local data such as
 the mempool is not part of it. A test changes each part in turn and checks that
 the root moves. Snapshot schema is now v8 and carries the staking numbers, so a restart cannot swap them; numbers the rules cannot run on (a zero-length epoch, shares above 100%) are refused on load; older data directories are refused.
 
-### Transactions (v2 format)
+### Transactions (v3 format)
 
-Every transaction is one tagged format: sender key, nonce, then a kind tag and
-that kind's fields. The kinds are Transfer, Bond, BeginUnbond and Unjail. The
-signing domain is `qubit-tx/v2` and covers the chain id and the whole encoding
+Every transaction is one tagged format: sender key, nonce, fee cap, tip, then a kind
+tag and that kind's fields. The kinds are Transfer, Bond, BeginUnbond and Unjail. The
+signing domain is `qubit-tx/v3` and covers the chain id and the whole encoding
 including the kind, so a signature for one kind cannot be replayed as another,
 and an unknown kind is refused outright. The three staking kinds are valid only
 from protocol version 2 on; a block under version 1 that carries one is

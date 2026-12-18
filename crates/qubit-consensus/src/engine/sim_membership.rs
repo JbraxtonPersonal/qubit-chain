@@ -49,6 +49,7 @@ fn build(seed: u64) -> Sim {
         .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 2)]).unwrap())
         .with_staking_params(StakingParams {
             epoch_blocks: EPOCH_BLOCKS,
+            fee: qubit_core::FeeParams::FREE,
             ..StakingParams::MAINLINE
         });
     for i in GENESIS..GENESIS + CANDIDATES {
@@ -133,6 +134,8 @@ impl Chaos {
             .map_or(0, |a| a.nonce);
         let keypair = dev_validator_keypair(who as u8);
         let tx = Transaction {
+            fee_cap: 0,
+            tip: 0,
             sender: keypair.public.0,
             nonce,
             body,

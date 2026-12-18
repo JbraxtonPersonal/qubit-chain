@@ -88,6 +88,31 @@ impl Flags {
             .map_err(|_| format!("invalid --{name}: whole base units, no decimals"))
     }
 
+    /// The fee cap and tip to put on a transaction. From version 2 every
+    /// transaction pays the base fee. Unless `--fee-cap` says otherwise the
+    /// cap is twice the base fee now, which leaves room for it to rise over
+    /// several full blocks before the transaction lands; the tip defaults to
+    /// nothing. Before version 2 there are no fees, so both are zero.
+    fn fees(&self, info: &rpc::ChainInfo) -> Result<(Amount, Amount), String> {
+        if info.protocol_version < qubit_core::protocol::STAKING_VERSION {
+            return Ok((0, 0));
+        }
+        let tip = if self.get("tip").is_some() {
+            self.amount("tip")?
+        } else {
+            0
+        };
+        let cap = if self.get("fee-cap").is_some() {
+            self.amount("fee-cap")?
+        } else {
+            info.base_fee
+                .checked_mul(2)
+                .and_then(|c| c.checked_add(tip))
+                .ok_or("fee overflows")?
+        };
+        Ok((cap, tip))
+    }
+
     /// Exactly one of `--seed` (dev account), `--dev-validator` (dev validator
     /// key) or `--key-file` (a validator's key file).
     fn signer(&self) -> Result<Signer, String> {
@@ -149,6 +174,8 @@ fn wallet_bond(flags: &Flags) -> Result<(), String> {
     submit(flags, |sender, nonce| Transaction {
         sender,
         nonce,
+        fee_cap: 0,
+        tip: 0,
         body: TxBody::Bond { kem_key, amount },
     })
 }
@@ -159,6 +186,8 @@ fn wallet_unbond(flags: &Flags) -> Result<(), String> {
     submit(flags, |sender, nonce| Transaction {
         sender,
         nonce,
+        fee_cap: 0,
+        tip: 0,
         body: TxBody::BeginUnbond { amount },
     })
 }
@@ -168,6 +197,8 @@ fn wallet_unjail(flags: &Flags) -> Result<(), String> {
     submit(flags, |sender, nonce| Transaction {
         sender,
         nonce,
+        fee_cap: 0,
+        tip: 0,
         body: TxBody::Unjail,
     })
 }
@@ -219,9 +250,11 @@ fn submit(
 ) -> Result<(), String> {
     let signer = flags.signer()?;
     let rpc_addr = flags.rpc()?;
-    let chain_id = rpc::rpc_get_chain_info(rpc_addr)?.chain_id;
+    let info = rpc::rpc_get_chain_info(rpc_addr)?;
+    let chain_id = info.chain_id;
     let (_, nonce) = rpc::rpc_get_account(rpc_addr, signer.address())?;
-    let body = build(signer.dsa.public.0, nonce);
+    let mut body = build(signer.dsa.public.0, nonce);
+    (body.fee_cap, body.tip) = flags.fees(&info)?;
     let sig = signer.dsa.sign(&body.signing_bytes(&chain_id));
     let signed = SignedTransaction {
         tx: body,

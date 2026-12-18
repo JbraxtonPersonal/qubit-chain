@@ -2255,6 +2255,7 @@ fn a_network_runs_straight_through_the_switch_to_the_open_validator_set() {
         .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 1), (4, 2)]).unwrap())
         .with_staking_params(StakingParams {
             epoch_blocks: 5,
+            fee: qubit_core::FeeParams::FREE,
             ..StakingParams::MAINLINE
         });
     let genesis = genesis_block(&state);
@@ -2331,6 +2332,7 @@ fn a_node_outside_genesis_joins_the_active_set_and_votes() {
         .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 2)]).unwrap())
         .with_staking_params(StakingParams {
             epoch_blocks: 5,
+            fee: qubit_core::FeeParams::FREE,
             ..StakingParams::MAINLINE
         });
     state.insert_account(joiner_account, Account::new(DEV_TESTNET_BOND_AMOUNT));
@@ -2352,6 +2354,8 @@ fn a_node_outside_genesis_joins_the_active_set_and_votes() {
     assert!(engines[4].is_outsider() && !engines[4].is_member());
 
     let body = Transaction {
+        fee_cap: 0,
+        tip: 0,
         sender: joiner_keys.public.0,
         nonce: 0,
         body: TxBody::Bond {
@@ -2394,5 +2398,104 @@ fn a_node_outside_genesis_joins_the_active_set_and_votes() {
     assert!(
         signers.contains(&joiner.validator_id()),
         "the joiner's vote shows up in commits: {signers:?}"
+    );
+}
+
+/// Fees run through real blocks: a crowded block lifts the base fee, empty
+/// ones bring it back to the flat minimum, every node agrees on it, and the
+/// coins paid as base fee are gone from the supply while tips are not.
+#[test]
+fn the_base_fee_follows_how_full_blocks_are_and_the_burn_leaves_the_supply() {
+    use qubit_core::protocol::ProtocolSchedule;
+    use qubit_core::{genesis_block, FeeParams, StakingParams};
+
+    const FLOOR: u128 = 50;
+    const TIP: u128 = 7;
+    const SENDS: u64 = 5;
+
+    let (state, _) = dev_genesis();
+    let state = state
+        .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 2)]).unwrap())
+        .with_staking_params(StakingParams {
+            fee: FeeParams {
+                min_base_fee: FLOOR,
+                change_denominator: 8,
+                // One transaction fills a block as far as the fee is concerned.
+                target_txs: 1,
+            },
+            ..StakingParams::MAINLINE
+        });
+    let genesis = genesis_block(&state);
+    let supply_before = state.total_supply().unwrap();
+    let mut engines: Vec<_> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+    assert_eq!(engines[0].state().base_fee(), FLOOR);
+
+    // The pool takes one transaction per account at a time, so five accounts
+    // each send once, to a sixth that sends nothing.
+    let recipient = Address::from_public_key(&dev_keypair(7).public.0);
+    for from in 0..SENDS as u8 {
+        let sender = dev_keypair(from);
+        let mut body = Transaction::transfer(sender.public.0, recipient, 100, 0);
+        body.fee_cap = 10_000;
+        body.tip = TIP;
+        let signed = SignedTransaction {
+            signature: sender
+                .sign(&body.signing_bytes(&qubit_core::dev_chain_id()))
+                .0,
+            tx: body,
+        };
+        for e in engines.iter_mut() {
+            e.submit_transaction(signed.clone()).unwrap();
+        }
+    }
+
+    let mut highest = FLOOR;
+    consensus_until(
+        &mut engines,
+        true,
+        9000,
+        &mut |engines: &[ConsensusEngine]| {
+            highest = highest.max(engines[0].state().base_fee());
+            engines.iter().all(|e| e.finalized_height() >= 30)
+        },
+    );
+
+    for (i, e) in engines.iter().enumerate() {
+        assert!(e.finalized_height() >= 30, "engine {i} stalled");
+        assert_eq!(
+            e.state().account(&recipient).map(|a| a.balance),
+            Some(DEV_GENESIS_BALANCE + 100 * u128::from(SENDS)),
+            "engine {i}: every transfer landed"
+        );
+        assert_eq!(e.state().base_fee(), FLOOR, "engine {i}: back on the floor");
+    }
+    assert!(highest > FLOOR, "a crowded block must lift the fee");
+    // Every node holds the same state, base fee included.
+    for e in &engines[1..] {
+        assert_eq!(e.state().state_root(), engines[0].state().state_root());
+    }
+    // At least the floor was burned for each transfer, and tips stayed in the
+    // system: the supply fell by the base fees alone.
+    let burned = supply_before - engines[0].state().total_supply().unwrap();
+    assert!(burned >= FLOOR * u128::from(SENDS), "burned {burned}");
+    let tips_paid: u128 = engines[0]
+        .state()
+        .active_sets()
+        .last()
+        .unwrap()
+        .members
+        .iter()
+        .map(|m| {
+            engines[0]
+                .state()
+                .account(&Address::from_public_key(&m.key))
+                .map_or(0, |a| a.balance)
+        })
+        .sum();
+    assert!(
+        tips_paid >= TIP * u128::from(SENDS),
+        "proposers were paid the tips: {tips_paid}"
     );
 }

@@ -31,6 +31,8 @@ mod activation_tests;
 #[cfg(test)]
 mod epoch_tests;
 #[cfg(test)]
+mod fee_tests;
+#[cfg(test)]
 mod slashing_tests;
 #[cfg(test)]
 mod staking_tests;
@@ -70,6 +72,11 @@ fn derive_chain_id(network: &str, validator_set: &ValidatorSetKeys) -> [u8; 32] 
 pub struct TxContext {
     pub height: u64,
     pub protocol_version: u32,
+    /// Where tips go: the account of the validator that proposed the block.
+    /// Applying a block always sets it. A context without one (checking a
+    /// transaction for the mempool, or building a proposal) has no one to pay,
+    /// so the tip is simply not credited there.
+    pub proposer: Option<Address>,
 }
 
 /// Applies validated transactions and deterministic slashing rules to state.
@@ -93,6 +100,10 @@ pub struct StateMachine {
     /// Staking numbers of the rule set. Not state: every node of a network runs
     /// the same ones, and changing them takes a new protocol version.
     staking: StakingParams,
+    /// What each transaction burns in the block being built. Zero until
+    /// staking starts, then follows demand but never falls below the flat
+    /// minimum.
+    base_fee: Amount,
 }
 
 impl StateMachine {
@@ -118,6 +129,7 @@ impl StateMachine {
             registry: Registry::new(),
             active_sets: Vec::new(),
             staking: StakingParams::default(),
+            base_fee: 0,
         }
     }
 
@@ -153,6 +165,7 @@ impl StateMachine {
         TxContext {
             height,
             protocol_version: self.protocol.version_at(height),
+            proposer: None,
         }
     }
 
@@ -322,9 +335,18 @@ impl StateMachine {
         let ctx = TxContext {
             height,
             protocol_version: expected,
+            proposer: self.proposer_address(&block.header, expected)?,
         };
         for tx in &block.transactions {
             self.apply_transaction(tx, ctx)?;
+        }
+        // The next block's base fee follows how full this one was.
+        if expected >= STAKING_VERSION {
+            self.base_fee = self
+                .staking
+                .fee
+                .next_base_fee(self.base_fee, block.transactions.len())
+                .ok_or(CoreError::Overflow)?;
         }
 
         // Height 1's parent is genesis, which has no commit, so there is nothing
@@ -335,6 +357,55 @@ impl StateMachine {
         }
         self.settle_staking(height, expected)?;
         Ok(())
+    }
+
+    /// The account that earns this block's tips: the validator in the
+    /// proposer's seat. Before staking there are no tips.
+    fn proposer_address(
+        &self,
+        header: &crate::block::BlockHeader,
+        protocol_version: u32,
+    ) -> Result<Option<Address>, CoreError> {
+        // The genesis block has no proposer and carries no transactions; on a
+        // network that starts on staking its set is only created while it applies.
+        if protocol_version < STAKING_VERSION || header.height == 0 {
+            return Ok(None);
+        }
+        let member = self
+            .active_set_at(header.height)
+            .and_then(|set| set.members.get(usize::from(header.proposer)))
+            .ok_or(CoreError::InvalidValidator {
+                id: header.proposer,
+            })?;
+        Ok(Some(Address::from_public_key(&member.key)))
+    }
+
+    /// What `signed` pays in fees under the rules at `ctx`. Before fees exist
+    /// a transaction that offers any is refused, so the two sides of the
+    /// switch cannot disagree about a block.
+    fn fee_charge(
+        &self,
+        signed: &SignedTransaction,
+        ctx: TxContext,
+    ) -> Result<crate::fees::Charge, CoreError> {
+        let tx = &signed.tx;
+        if ctx.protocol_version < STAKING_VERSION {
+            if tx.fee_cap != 0 || tx.tip != 0 {
+                return Err(CoreError::FeesNotActive);
+            }
+            return Ok(crate::fees::Charge { burned: 0, tip: 0 });
+        }
+        crate::fees::charge(self.base_fee, tx.fee_cap, tx.tip).ok_or(
+            CoreError::FeeCapBelowBaseFee {
+                base_fee: self.base_fee,
+                fee_cap: tx.fee_cap,
+            },
+        )
+    }
+
+    /// The base fee the next block will charge each transaction.
+    pub fn base_fee(&self) -> Amount {
+        self.base_fee
     }
 
     /// Slash for equivocation. Before staking the evidence names a seat of the
@@ -699,7 +770,15 @@ impl StateMachine {
         }
 
         let sender = Address::from_public_key(&signed.tx.sender);
-        let need = signed.tx.debit();
+        let fee = self
+            .fee_charge(signed, ctx)?
+            .total()
+            .ok_or(CoreError::Overflow)?;
+        let need = signed
+            .tx
+            .debit()
+            .checked_add(fee)
+            .ok_or(CoreError::Overflow)?;
         let default_account = Account::default();
         let sender_acct = match self.accounts.get(&sender) {
             Some(acct) => acct,
@@ -765,7 +844,12 @@ impl StateMachine {
         self.validate_transaction(signed, ctx)?;
 
         let sender = Address::from_public_key(&signed.tx.sender);
-        let debit = signed.tx.debit();
+        let charge = self.fee_charge(signed, ctx)?;
+        let debit = signed
+            .tx
+            .debit()
+            .checked_add(charge.total().ok_or(CoreError::Overflow)?)
+            .ok_or(CoreError::Overflow)?;
         let key = &signed.tx.sender;
 
         // The registry changes first: it is the part that can refuse, and it
@@ -795,6 +879,16 @@ impl StateMachine {
             .ok_or(CoreError::Overflow)?;
         sender_acct.balance = new_balance;
         sender_acct.nonce = new_nonce;
+
+        // The base fee is not credited to anyone: those coins are gone. The tip
+        // goes to the proposer.
+        if let (Some(proposer), true) = (ctx.proposer, charge.tip > 0) {
+            let account = self.accounts.entry(proposer).or_default();
+            account.balance = account
+                .balance
+                .checked_add(charge.tip)
+                .ok_or(CoreError::Overflow)?;
+        }
 
         if let TxBody::Transfer { recipient, value } = &signed.tx.body {
             // For a transfer to oneself the sender's balance was already reduced
@@ -866,7 +960,7 @@ impl StateMachine {
     /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"qubit-state-root/v5");
+        buf.extend_from_slice(b"qubit-state-root/v6");
         self.chain_id.encode(&mut buf);
 
         let activations = self.protocol.activations();
@@ -877,6 +971,7 @@ impl StateMachine {
         }
 
         self.staking.encode(&mut buf);
+        self.base_fee.encode(&mut buf);
 
         self.validator_set.encode(&mut buf);
         (self.validator_count() as u32).encode(&mut buf);
@@ -1050,6 +1145,7 @@ impl StateMachine {
             registry: self.registry.clone(),
             active_sets: self.active_sets.clone(),
             staking: self.staking,
+            base_fee: self.base_fee,
         }
     }
 
@@ -1091,6 +1187,7 @@ impl StateMachine {
             registry: snapshot.registry,
             active_sets: snapshot.active_sets,
             staking: snapshot.staking,
+            base_fee: snapshot.base_fee,
         })
     }
 }

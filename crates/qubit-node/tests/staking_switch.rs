@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use qubit_core::account::Address;
 use qubit_core::dev_keypair;
 use qubit_core::genesis::DEV_GENESIS_BALANCE;
+use qubit_core::protocol::STAKING_VERSION;
 use qubit_core::transaction::{SignedTransaction, Transaction};
 use qubit_node::rpc::{
     rpc_get_account, rpc_get_balance, rpc_get_block, rpc_get_status, rpc_submit_tx,
@@ -98,7 +99,13 @@ fn send(from_seed: u8, to: Address, amount: u64) {
     let sender = dev_keypair(from_seed);
     let from = Address::from_public_key(&sender.public.0);
     let (_, nonce) = rpc_get_account(rpc(0), from).unwrap();
-    let body = Transaction::transfer(sender.public.0, to, amount as _, nonce);
+    let mut body = Transaction::transfer(sender.public.0, to, amount as _, nonce);
+    // From version 2 every transaction pays the base fee, so ask the node what
+    // it is and leave room for it to rise.
+    let info = qubit_node::rpc::rpc_get_chain_info(rpc(0)).unwrap();
+    if info.protocol_version >= STAKING_VERSION {
+        body.fee_cap = info.base_fee * 2;
+    }
     let sig = sender.sign(&body.signing_bytes(&qubit_core::dev_chain_id()));
     rpc_submit_tx(
         rpc(0),
@@ -186,7 +193,29 @@ fn four_processes_cross_into_the_open_validator_set() {
     wait_until("top-up to land", Duration::from_secs(60), || {
         stake_of("bond").0 == bonded_before + 100_000
     });
-    assert_eq!(rpc_get_balance(rpc(0), validator).unwrap(), 100_000);
+    // The bond left, and the flat minimum fee (10 on a dev network) was burned
+    // on top of it. Blocks are nearly empty, so the fee has not risen.
+    assert_eq!(
+        rpc_get_balance(rpc(0), validator).unwrap(),
+        100_000 - qubit_core::FeeParams::DEV.min_base_fee
+    );
+
+    // A cap below the base fee is refused by the node, and costs nothing.
+    let before_refusal = rpc_get_balance(rpc(0), validator).unwrap();
+    let refused = wallet(&[
+        "send",
+        "--dev-validator",
+        "0",
+        "--to",
+        &to.to_hex(),
+        "--value",
+        "1",
+        "--fee-cap",
+        "1",
+    ])
+    .unwrap_err();
+    assert!(refused.contains("FeeCapBelowBaseFee"), "{refused}");
+    assert_eq!(rpc_get_balance(rpc(0), validator).unwrap(), before_refusal);
 
     wallet(&["unbond", "--dev-validator", "0", "--amount", "40000"]).unwrap();
     wait_until("unbond to start", Duration::from_secs(60), || {

@@ -4,9 +4,10 @@ use crate::codec::{Decode, Encode};
 use crate::CoreError;
 
 /// Separates transaction signatures from every other signed message type.
-/// Bumped to v2 when transactions became a tagged format: a v1 transfer
-/// signature can never be mistaken for a v2 body.
-const TX_SIGNING_DOMAIN: &[u8] = b"qubit-tx/v2";
+/// Bumped to v2 when transactions became a tagged format and to v3 when they
+/// gained fees: a signature over an older layout can never be mistaken for a
+/// newer one.
+const TX_SIGNING_DOMAIN: &[u8] = b"qubit-tx/v3";
 
 const TAG_TRANSFER: u8 = 0;
 const TAG_BOND: u8 = 1;
@@ -103,6 +104,12 @@ impl Decode for TxBody {
 pub struct Transaction {
     pub sender: [u8; qubit_crypto::DSA_PUBKEY_LEN],
     pub nonce: u64,
+    /// The most the sender will pay in fees for this transaction. It must
+    /// cover the base fee in force when the block is built.
+    pub fee_cap: Amount,
+    /// Offered to the block's proposer on top of the base fee, trimmed so the
+    /// two together never pass `fee_cap`.
+    pub tip: Amount,
     pub body: TxBody,
 }
 
@@ -117,6 +124,8 @@ impl Transaction {
         Transaction {
             sender,
             nonce,
+            fee_cap: 0,
+            tip: 0,
             body: TxBody::Transfer { recipient, value },
         }
     }
@@ -147,6 +156,8 @@ impl Encode for Transaction {
     fn encode(&self, out: &mut Vec<u8>) {
         self.sender.encode(out);
         self.nonce.encode(out);
+        self.fee_cap.encode(out);
+        self.tip.encode(out);
         self.body.encode(out);
     }
 }
@@ -156,12 +167,18 @@ impl Decode for Transaction {
         let (sender, mut off) = <[u8; qubit_crypto::DSA_PUBKEY_LEN]>::decode(buf)?;
         let (nonce, n) = u64::decode(&buf[off..])?;
         off += n;
+        let (fee_cap, n) = Amount::decode(&buf[off..])?;
+        off += n;
+        let (tip, n) = Amount::decode(&buf[off..])?;
+        off += n;
         let (body, n) = TxBody::decode(&buf[off..])?;
         off += n;
         Ok((
             Transaction {
                 sender,
                 nonce,
+                fee_cap,
+                tip,
                 body,
             },
             off,
@@ -237,6 +254,8 @@ mod tests {
             .map(|body| Transaction {
                 sender,
                 nonce: 3,
+                fee_cap: 50,
+                tip: 5,
                 body,
             })
             .collect()
@@ -300,7 +319,7 @@ mod tests {
         let mut bytes = Vec::new();
         tx.encode(&mut bytes);
         // The kind tag sits right after the sender key and the nonce.
-        let tag_at = qubit_crypto::DSA_PUBKEY_LEN + 8;
+        let tag_at = qubit_crypto::DSA_PUBKEY_LEN + 8 + 16 + 16;
         assert_eq!(bytes[tag_at], TAG_TRANSFER);
         bytes[tag_at] = 200;
         assert!(Transaction::decode(&bytes).is_err());

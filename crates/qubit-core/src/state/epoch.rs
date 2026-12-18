@@ -67,6 +67,8 @@ impl StateMachine {
         self.registry
             .refresh_statuses(|key| first.position_of(key).is_some());
         self.active_sets.push(first);
+        // The first staking block starts on the flat minimum.
+        self.base_fee = self.staking.fee.min_base_fee;
         Ok(())
     }
 

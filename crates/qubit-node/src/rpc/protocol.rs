@@ -204,6 +204,8 @@ pub(crate) enum RpcResponse {
         protocol_version: u32,
         /// Smallest stake a new validator may register with right now.
         min_bond: Amount,
+        /// What each transaction burns in the next block.
+        base_fee: Amount,
     },
     /// The registry's view of one key; `found` is false for an unknown key.
     Stake {
@@ -280,11 +282,13 @@ impl Encode for RpcResponse {
                 chain_id,
                 protocol_version,
                 min_bond,
+                base_fee,
             } => {
                 out.push(12);
                 chain_id.encode(out);
                 protocol_version.encode(out);
                 min_bond.encode(out);
+                base_fee.encode(out);
             }
             RpcResponse::Stake {
                 found,

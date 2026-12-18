@@ -13,6 +13,13 @@ pub enum CoreError {
         have: crate::account::Amount,
         need: crate::account::Amount,
     },
+    /// The sender's fee cap does not cover the base fee in force.
+    FeeCapBelowBaseFee {
+        base_fee: crate::account::Amount,
+        fee_cap: crate::account::Amount,
+    },
+    /// A fee was set on a transaction under a protocol version that has none.
+    FeesNotActive,
     BufferTooShort,
     /// An amount or counter would pass its maximum. Release builds wrap on
     /// overflow, which would silently create or destroy coins, so it is an error.

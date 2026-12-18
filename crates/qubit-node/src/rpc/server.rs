@@ -219,6 +219,7 @@ fn handle_client(
                     chain_id: *state.chain_id(),
                     protocol_version: state.protocol_version_at(engine.finalized_height() + 1),
                     min_bond,
+                    base_fee: state.base_fee(),
                 },
                 Err(e) => RpcResponse::Error(format!("chain info: {e:?}")),
             }

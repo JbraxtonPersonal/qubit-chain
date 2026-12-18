@@ -400,6 +400,9 @@ pub struct ChainInfo {
     /// Version the next block must carry. Staking transactions need 2.
     pub protocol_version: u32,
     pub min_bond: Amount,
+    /// What each transaction burns in the next block. A wallet sets its fee
+    /// cap from this.
+    pub base_fee: Amount,
 }
 
 /// One validator key as the staking registry sees it.
@@ -427,12 +430,15 @@ pub fn rpc_get_chain_info(rpc: SocketAddr) -> Result<ChainInfo, String> {
                 <[u8; 32]>::decode(&resp[1..]).map_err(|e| format!("decode: {e:?}"))?;
             let (protocol_version, b) =
                 u32::decode(&resp[1 + a..]).map_err(|e| format!("decode: {e:?}"))?;
-            let (min_bond, _) =
+            let (min_bond, c) =
                 Amount::decode(&resp[1 + a + b..]).map_err(|e| format!("decode: {e:?}"))?;
+            let (base_fee, _) =
+                Amount::decode(&resp[1 + a + b + c..]).map_err(|e| format!("decode: {e:?}"))?;
             Ok(ChainInfo {
                 chain_id,
                 protocol_version,
                 min_bond,
+                base_fee,
             })
         }
         Some(2) => Err(decode_error(&resp)),

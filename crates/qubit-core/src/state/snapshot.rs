@@ -33,6 +33,8 @@ pub struct StateSnapshot {
     /// The staking numbers this chain runs on. Stored so a restart cannot
     /// quietly swap in different ones: they decide how blocks execute.
     pub staking: StakingParams,
+    /// The fee each transaction burns in the next block.
+    pub base_fee: Amount,
 }
 
 impl Encode for StateSnapshot {
@@ -68,6 +70,7 @@ impl Encode for StateSnapshot {
             set.encode(out);
         }
         self.staking.encode(out);
+        self.base_fee.encode(out);
     }
 }
 
@@ -162,6 +165,8 @@ impl Decode for StateSnapshot {
         }
         let (staking, n) = StakingParams::decode(&buf[off..])?;
         off += n;
+        let (base_fee, n) = Amount::decode(&buf[off..])?;
+        off += n;
 
         Ok((
             StateSnapshot {
@@ -174,6 +179,7 @@ impl Decode for StateSnapshot {
                 registry,
                 active_sets,
                 staking,
+                base_fee,
             },
             off,
         ))
@@ -226,6 +232,7 @@ mod tests {
                 .unwrap();
                 r
             },
+            base_fee: 77,
             staking: StakingParams {
                 epoch_blocks: 77,
                 ..StakingParams::MAINLINE

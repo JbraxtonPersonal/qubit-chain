@@ -9,6 +9,7 @@ pub mod consensus_signing;
 pub mod consensus_vote;
 pub mod error;
 pub mod evidence;
+pub mod fees;
 pub mod genesis;
 pub mod keyfile;
 pub mod minting;
@@ -31,6 +32,7 @@ pub use consensus_signing::{verify_signed_vote, vote_signing_bytes};
 pub use consensus_vote::{SignedVote, Vote, VoteRecord, VoteSlot, VoteType};
 pub use error::CoreError;
 pub use evidence::{EquivocationEvidence, MAX_EVIDENCE_PER_BLOCK};
+pub use fees::FeeParams;
 pub use genesis::{
     dev_accounts, dev_chain_id, dev_genesis, dev_keypair, genesis, genesis_block, genesis_on,
     genesis_with_accounts, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE,

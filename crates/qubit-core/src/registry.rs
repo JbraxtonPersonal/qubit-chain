@@ -20,6 +20,7 @@ use qubit_crypto::{DSA_PUBKEY_LEN, KEM_PUBKEY_LEN};
 use crate::account::Amount;
 use crate::codec::{checked_list_len, Decode, Encode};
 use crate::error::CoreError;
+use crate::fees::FeeParams;
 use crate::minting::MintParams;
 
 /// A validator's identity: its ML-DSA public key.
@@ -51,6 +52,8 @@ pub struct StakingParams {
     pub equivocation_slash_bps: u64,
     /// How many new coins each epoch mints for stakers.
     pub mint: MintParams,
+    /// Transaction fees: the flat minimum, and how the base fee follows demand.
+    pub fee: FeeParams,
 }
 
 impl StakingParams {
@@ -66,6 +69,7 @@ impl StakingParams {
         cap_bps: 2_000,
         equivocation_slash_bps: 500,
         mint: MintParams::MAINLINE,
+        fee: FeeParams::MAINLINE,
     };
 
     /// The smallest stake a new validator may register with. Never below 1, so
@@ -85,6 +89,7 @@ impl Encode for StakingParams {
         self.cap_bps.encode(out);
         self.equivocation_slash_bps.encode(out);
         self.mint.encode(out);
+        self.fee.encode(out);
     }
 }
 
@@ -107,6 +112,8 @@ impl Decode for StakingParams {
         off += n;
         let (mint, n) = MintParams::decode(&buf[off..])?;
         off += n;
+        let (fee, n) = FeeParams::decode(&buf[off..])?;
+        off += n;
         let params = StakingParams {
             unbonding_blocks,
             min_bond_divisor,
@@ -116,6 +123,7 @@ impl Decode for StakingParams {
             cap_bps,
             equivocation_slash_bps,
             mint,
+            fee,
         };
         params.validate()?;
         Ok((params, off))
@@ -134,7 +142,8 @@ impl StakingParams {
             && (1..=10_000).contains(&self.cap_bps)
             && self.equivocation_slash_bps <= 10_000;
         if ok {
-            self.mint.validate()
+            self.mint.validate()?;
+            self.fee.validate()
         } else {
             Err(CoreError::InvalidEncoding)
         }

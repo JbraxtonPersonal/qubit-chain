@@ -2,6 +2,7 @@
 //! records, and what the state remembers afterwards.
 
 use super::*;
+use crate::fees::FeeParams;
 use crate::genesis::dev_genesis;
 use crate::registry::ValidatorStatus;
 use qubit_crypto::{DSA_PUBKEY_LEN, KEM_PUBKEY_LEN};
@@ -22,6 +23,7 @@ fn state_with(stakes: &[(u8, Amount)]) -> StateMachine {
         max_active: 4,
         // A floor of 1, so the small stakes below are all eligible.
         min_bond_divisor: Amount::MAX,
+        fee: FeeParams::FREE,
         ..StakingParams::MAINLINE
     });
     for (n, stake) in stakes {

@@ -173,6 +173,8 @@ fn configured_state(
     if let Some(epoch_blocks) = network.epoch_blocks {
         let staking = StakingParams {
             epoch_blocks,
+            // Dev accounts hold small round numbers, so the flat minimum is small too.
+            fee: qubit_core::FeeParams::DEV,
             ..StakingParams::default()
         };
         staking

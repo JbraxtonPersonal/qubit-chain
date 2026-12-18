@@ -4,6 +4,7 @@
 use super::*;
 use crate::consensus_signing::vote_signing_bytes;
 use crate::consensus_vote::{SignedVote, Vote, VoteType};
+use crate::fees::FeeParams;
 use crate::genesis::dev_genesis;
 use crate::registry::ValidatorStatus;
 use crate::validator_keys::dev_validator_keypair;
@@ -20,6 +21,7 @@ fn state_with_real_keys(count: usize) -> (StateMachine, Vec<DsaKeypair>) {
         max_active: 4,
         // A floor of 1, so these small stakes are all eligible.
         min_bond_divisor: Amount::MAX,
+        fee: FeeParams::FREE,
         ..StakingParams::MAINLINE
     });
     let kps: Vec<_> = (0..count as u8).map(dev_validator_keypair).collect();
