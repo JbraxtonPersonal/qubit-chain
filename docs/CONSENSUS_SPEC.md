@@ -438,6 +438,38 @@ set fails at startup with a clear error. An end-to-end test (`validator_count`)
 runs seven node processes: they finalize, agree on a state root, keep going with
 two stopped, and stop with three stopped.
 
+### Attack simulation
+
+`engine/sim_byzantine.rs` runs the real engine against a randomized attacker
+that controls just under a third of the validators (1 of 4, 2 of 7). The
+attacker's validators also run the honest engine, and on top of that, every
+quarter second of virtual time, it signs two different votes for the same slot
+and splits them between honest nodes, sends two different proposals for a round
+it leads, replays old captured messages, and sends votes for heights and rounds
+far from the live ones. The network under it drops, duplicates and reorders
+messages and is partitioned and healed at random.
+
+Two things are checked for every seed. Honest validators never finalize
+different blocks, and no honest validator ever signs two different votes for
+the same slot, both checked as messages flow. After the network heals, the chain
+must reach four more heights while the attacker keeps going.
+
+Under staking from genesis (what a launch uses) 40 seeds each at 4 and 7
+validators pass. `QUBIT_SIM_SEEDS=<n>` runs the first n; CI runs 4.
+
+Known gap, found by this test: on the older fixed validator set (before
+protocol version 2) a slashed attacker's weight drops to zero at once, so a last
+commit that carried its precommit can fall below today's quorum, and then no
+honest proposal is valid again. Staking networks freeze power per epoch and do
+not have this. The two fixed-set tests are `#[ignore]`d with that reason; fix
+or retire that path before anyone runs a pre-v2 network for real.
+
+`state/property_tests.rs` feeds random transaction streams (wrong nonces, fee
+caps under the base fee, oversized amounts, bonds, unbonds, self-sends) to the
+state machine and checks that an accepted transaction burns exactly the base
+fee, a refused one changes nothing, a snapshot reloads to the same state root,
+and the same stream always ends in the same root.
+
 ## Monetary parameters (decided, not yet implemented)
 
 - Amounts have 18 decimals on 128-bit integers.

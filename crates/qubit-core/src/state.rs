@@ -33,6 +33,8 @@ mod epoch_tests;
 #[cfg(test)]
 mod fee_tests;
 #[cfg(test)]
+mod property_tests;
+#[cfg(test)]
 mod slashing_tests;
 #[cfg(test)]
 mod staking_tests;
