@@ -153,3 +153,63 @@ fn two_nodes_computing_the_same_boundary_agree() {
         assert_eq!(a.state_root(), b.state_root(), "epoch {epoch}");
     }
 }
+
+// ---- minting ----
+
+fn balance_of(sm: &StateMachine, n: u8) -> Amount {
+    sm.account(&Address::from_public_key(&key(n)))
+        .map_or(0, |a| a.balance)
+}
+
+#[test]
+fn the_first_boundary_pays_nobody_because_no_epoch_has_run_yet() {
+    let mut sm = state_with(&[(1, 100), (2, 300)]);
+    sm.settle_staking(EPOCH, V2).unwrap();
+    assert_eq!(
+        balance_of(&sm, 1) + balance_of(&sm, 2),
+        0,
+        "no set was in force yet"
+    );
+}
+
+#[test]
+fn each_later_boundary_mints_to_seated_validators_in_proportion_to_stake() {
+    // A bond large against the dev supply, so the minted share is not rounded away.
+    let mut sm = state_with(&[(1, 1_000_000_000_000), (2, 3_000_000_000_000)]);
+    sm.settle_staking(EPOCH, V2).unwrap();
+    let before = sm.total_supply().unwrap();
+    sm.settle_staking(2 * EPOCH, V2).unwrap();
+    let (a, b) = (balance_of(&sm, 1), balance_of(&sm, 2));
+    assert!(a > 0 && b > 0, "both seated validators are paid");
+    // Three times the stake earns three times the reward, give or take rounding.
+    assert!(b.abs_diff(3 * a) <= 3, "{a} vs {b}");
+    assert_eq!(
+        sm.total_supply().unwrap(),
+        before + a + b,
+        "supply grows by exactly what was paid"
+    );
+}
+
+#[test]
+fn a_jailed_or_banned_validator_earns_nothing() {
+    let mut sm = state_with(&[(1, 1_000_000_000_000), (2, 1_000_000_000_000)]);
+    sm.settle_staking(EPOCH, V2).unwrap();
+    sm.registry.jail(&key(1), 10_000).unwrap();
+    sm.settle_staking(2 * EPOCH, V2).unwrap();
+    assert_eq!(balance_of(&sm, 1), 0, "jailed");
+    assert!(balance_of(&sm, 2) > 0);
+
+    let mut sm = state_with(&[(1, 1_000_000_000_000), (2, 1_000_000_000_000)]);
+    sm.settle_staking(EPOCH, V2).unwrap();
+    sm.registry.ban(&key(1)).unwrap();
+    sm.settle_staking(2 * EPOCH, V2).unwrap();
+    assert_eq!(balance_of(&sm, 1), 0, "banned");
+}
+
+#[test]
+fn nothing_is_minted_before_staking_exists() {
+    let mut sm = state_with(&[(1, 1_000_000_000_000)]);
+    let supply = sm.total_supply().unwrap();
+    sm.settle_staking(2 * EPOCH, V1).unwrap();
+    assert_eq!(sm.total_supply(), Some(supply));
+}

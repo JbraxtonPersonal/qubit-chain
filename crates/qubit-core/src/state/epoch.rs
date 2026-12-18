@@ -2,8 +2,11 @@
 //! state remembers.
 
 use super::StateMachine;
+use crate::account::{Address, Amount};
 use crate::active_set::{select_active_set, ActiveSet};
 use crate::error::CoreError;
+use crate::minting::mul_div_floor;
+use crate::registry::{ValidatorKey, ValidatorStatus};
 
 /// How many epochs' sets are kept. The current one, and the one before it so
 /// a certificate for a block near the boundary can still be checked against
@@ -80,6 +83,7 @@ impl StateMachine {
     /// force, remember it, and record each validator's status.
     pub(super) fn run_epoch_boundary(&mut self, height: u64) -> Result<(), CoreError> {
         self.close_downtime_window();
+        self.mint_epoch_rewards(height)?;
         let previous = self
             .active_sets
             .last()
@@ -99,6 +103,54 @@ impl StateMachine {
         if self.active_sets.len() > ACTIVE_SET_HISTORY {
             let excess = self.active_sets.len() - ACTIVE_SET_HISTORY;
             self.active_sets.drain(..excess);
+        }
+        Ok(())
+    }
+
+    /// Pay the epoch that just ended: new coins, shared among the validators
+    /// that held seats through it in proportion to what they have bonded.
+    ///
+    /// Rewards go to the validator's account, spendable at once, and are not
+    /// bonded automatically. Jailed and banned validators earn nothing, and
+    /// unbonding stake earns nothing: it no longer backs the chain. Only
+    /// the coins actually paid are created, so rounding never mints a
+    /// remainder.
+    fn mint_epoch_rewards(&mut self, height: u64) -> Result<(), CoreError> {
+        let Some(set) = self.active_sets.last() else {
+            return Ok(());
+        };
+        let stakes: Vec<(ValidatorKey, Amount)> = set
+            .members
+            .iter()
+            .filter_map(|m| {
+                let entry = self.registry.get(&m.key)?;
+                let paid = !entry.banned && entry.status != ValidatorStatus::Jailed;
+                (paid && entry.bonded > 0).then_some((m.key, entry.bonded))
+            })
+            .collect();
+        let bonded = stakes
+            .iter()
+            .try_fold(0 as Amount, |acc, (_, s)| acc.checked_add(*s))
+            .ok_or(CoreError::Overflow)?;
+        if bonded == 0 {
+            return Ok(());
+        }
+        let supply = self.total_supply().ok_or(CoreError::Overflow)?;
+        let minted = self
+            .staking
+            .mint
+            .epoch_mint(bonded, supply, height, self.staking.epoch_blocks)
+            .ok_or(CoreError::Overflow)?;
+        for (key, stake) in stakes {
+            let share = mul_div_floor(minted, stake, bonded).ok_or(CoreError::Overflow)?;
+            let account = self
+                .accounts
+                .entry(Address::from_public_key(&key))
+                .or_default();
+            account.balance = account
+                .balance
+                .checked_add(share)
+                .ok_or(CoreError::Overflow)?;
         }
         Ok(())
     }

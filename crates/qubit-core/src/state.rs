@@ -866,7 +866,7 @@ impl StateMachine {
     /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"qubit-state-root/v4");
+        buf.extend_from_slice(b"qubit-state-root/v5");
         self.chain_id.encode(&mut buf);
 
         let activations = self.protocol.activations();

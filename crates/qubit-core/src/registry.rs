@@ -20,6 +20,7 @@ use qubit_crypto::{DSA_PUBKEY_LEN, KEM_PUBKEY_LEN};
 use crate::account::Amount;
 use crate::codec::{checked_list_len, Decode, Encode};
 use crate::error::CoreError;
+use crate::minting::MintParams;
 
 /// A validator's identity: its ML-DSA public key.
 pub type ValidatorKey = [u8; DSA_PUBKEY_LEN];
@@ -48,6 +49,8 @@ pub struct StakingParams {
     /// Share of a validator's locked stake burned for double-signing, in
     /// basis points. The key is banned as well.
     pub equivocation_slash_bps: u64,
+    /// How many new coins each epoch mints for stakers.
+    pub mint: MintParams,
 }
 
 impl StakingParams {
@@ -62,6 +65,7 @@ impl StakingParams {
         cap_min_validators: 10,
         cap_bps: 2_000,
         equivocation_slash_bps: 500,
+        mint: MintParams::MAINLINE,
     };
 
     /// The smallest stake a new validator may register with. Never below 1, so
@@ -80,6 +84,7 @@ impl Encode for StakingParams {
         (self.cap_min_validators as u32).encode(out);
         self.cap_bps.encode(out);
         self.equivocation_slash_bps.encode(out);
+        self.mint.encode(out);
     }
 }
 
@@ -100,6 +105,8 @@ impl Decode for StakingParams {
         off += n;
         let (equivocation_slash_bps, n) = u64::decode(&buf[off..])?;
         off += n;
+        let (mint, n) = MintParams::decode(&buf[off..])?;
+        off += n;
         let params = StakingParams {
             unbonding_blocks,
             min_bond_divisor,
@@ -108,6 +115,7 @@ impl Decode for StakingParams {
             cap_min_validators: cap_min_validators as usize,
             cap_bps,
             equivocation_slash_bps,
+            mint,
         };
         params.validate()?;
         Ok((params, off))
@@ -126,7 +134,7 @@ impl StakingParams {
             && (1..=10_000).contains(&self.cap_bps)
             && self.equivocation_slash_bps <= 10_000;
         if ok {
-            Ok(())
+            self.mint.validate()
         } else {
             Err(CoreError::InvalidEncoding)
         }

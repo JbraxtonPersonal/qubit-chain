@@ -233,9 +233,9 @@ Limits today:
   a declared length larger than the bytes remaining, and reserve at most 1024
   slots up front, so a lying length cannot force a large allocation.
 
-### State root (v4)
+### State root (v5)
 
-The state root is a hash over a versioned domain tag (`qubit-state-root/v4`),
+The state root is a hash over a versioned domain tag (`qubit-state-root/v5`),
 the chain id, the protocol schedule, the staking numbers (epoch length, caps, slash rates, unbonding time), the validator key registry, every bond and
 absence counter, the staking registry (below), the applied evidence hashes
 (sorted) and every account, each section length-prefixed. Local data such as

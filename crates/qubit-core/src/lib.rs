@@ -11,6 +11,7 @@ pub mod error;
 pub mod evidence;
 pub mod genesis;
 pub mod keyfile;
+pub mod minting;
 pub mod protocol;
 pub mod registry;
 pub mod snapshot;
@@ -35,6 +36,7 @@ pub use genesis::{
     genesis_with_accounts, DEV_ACCOUNT_COUNT, DEV_GENESIS_BALANCE,
 };
 pub use keyfile::ValidatorKeyMaterial;
+pub use minting::MintParams;
 pub use registry::{Registry, StakingError, StakingParams, ValidatorKey, ValidatorStatus};
 pub use snapshot::{ChainSnapshot, SCHEMA_VERSION};
 pub use state::{StateMachine, StateSnapshot, TxContext};
