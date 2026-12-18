@@ -148,6 +148,7 @@ impl ConsensusEngine {
         let applied_hashes: HashSet<_> = block.transactions.iter().map(|tx| tx.hash()).collect();
         self.mempool
             .retain(|tx| !applied_hashes.contains(&tx.hash()));
+        self.prune_stale_mempool();
         self.finalized_height = block.header.height;
         self.drop_applied_evidence();
         self.last_finalized_hash = block.hash();
@@ -212,6 +213,7 @@ impl ConsensusEngine {
         let applied_hashes: HashSet<_> = block.transactions.iter().map(|tx| tx.hash()).collect();
         self.mempool
             .retain(|tx| !applied_hashes.contains(&tx.hash()));
+        self.prune_stale_mempool();
         self.finalized_height = block.header.height;
         self.drop_applied_evidence();
         self.last_finalized_hash = block.hash();

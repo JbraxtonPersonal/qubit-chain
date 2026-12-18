@@ -2109,6 +2109,123 @@ fn two_transfers_with_the_same_nonce_do_not_stop_a_proposal() {
     );
 }
 
+fn engine_with_limits(limits: mempool::MempoolLimits) -> ConsensusEngine {
+    let (state, genesis) = dev_genesis();
+    let mut engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+    engine.start_height(1);
+    engine.mempool_limits = limits;
+    engine
+}
+
+#[test]
+fn one_sender_cannot_fill_the_pool() {
+    let mut engine = engine_with_limits(mempool::MempoolLimits {
+        max_per_sender: 3,
+        ..mempool::MempoolLimits::DEFAULT
+    });
+    for value in 1..=3 {
+        engine.submit_transaction(transfer_of(value, 0)).unwrap();
+    }
+    let err = engine.submit_transaction(transfer_of(4, 0)).unwrap_err();
+    assert!(
+        matches!(err, qubit_core::CoreError::MempoolRefused(_)),
+        "{err:?}"
+    );
+    assert_eq!(engine.mempool().len(), 3);
+}
+
+#[test]
+fn a_full_pool_refuses_a_newcomer_that_pays_no_more() {
+    let mut engine = engine_with_limits(mempool::MempoolLimits {
+        max_txs: 2,
+        ..mempool::MempoolLimits::DEFAULT
+    });
+    engine.submit_transaction(transfer_of(1, 0)).unwrap();
+    engine.submit_transaction(transfer_of(2, 0)).unwrap();
+    let err = engine.submit_transaction(transfer_of(3, 0)).unwrap_err();
+    assert!(
+        matches!(err, qubit_core::CoreError::MempoolRefused(_)),
+        "{err:?}"
+    );
+    assert_eq!(engine.mempool().len(), 2);
+    // The refused one was not remembered, so it can be sent again later.
+    assert!(!engine.has_tx(&transfer_of(3, 0).hash()));
+}
+
+#[test]
+fn a_full_pool_makes_room_for_a_higher_tip_by_dropping_the_lowest() {
+    let mut engine = engine_with_limits(mempool::MempoolLimits {
+        max_txs: 2,
+        ..mempool::MempoolLimits::DEFAULT
+    });
+    // Tips cannot be set under the version the dev chain starts at, so the
+    // eviction rule is exercised on the pool directly (it never looks at the
+    // signature).
+    let with_tip = |value, tip| {
+        let mut tx = transfer_of(value, 0);
+        tx.tx.tip = tip;
+        tx
+    };
+    engine.mempool.push(with_tip(1, 5));
+    engine.mempool.push(with_tip(2, 1));
+    engine.make_room_for(&with_tip(3, 9)).unwrap();
+    let tips: Vec<_> = engine.mempool().iter().map(|t| t.tx.tip).collect();
+    assert_eq!(tips, vec![5], "the lowest tip made way");
+    // Equal to the lowest left is not enough.
+    engine.mempool.push(with_tip(4, 5));
+    assert!(engine.make_room_for(&with_tip(5, 5)).is_err());
+}
+
+#[test]
+fn the_byte_limit_applies_too() {
+    let mut engine = engine_with_limits(mempool::MempoolLimits {
+        max_bytes: 1,
+        ..mempool::MempoolLimits::DEFAULT
+    });
+    let err = engine.submit_transaction(transfer_of(1, 0)).unwrap_err();
+    assert!(
+        matches!(err, qubit_core::CoreError::MempoolRefused(_)),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn transactions_whose_nonce_has_passed_are_dropped_from_the_pool() {
+    let (mut state, genesis) = dev_genesis();
+    let mut engine = ConsensusEngine::with_dev_genesis(0, state.clone(), &genesis);
+    engine.start_height(1);
+    engine.submit_transaction(transfer_of(10, 0)).unwrap();
+    engine.submit_transaction(transfer_of(20, 0)).unwrap();
+    // One of the pair is included elsewhere; the other can never apply now.
+    let sender = Address::from_public_key(&dev_keypair(0).public.0);
+    state
+        .apply_transaction(&transfer_of(10, 0), state.tx_context(1))
+        .unwrap();
+    engine.state = state;
+    assert!(state_nonce(&engine, &sender) == 1);
+    engine.prune_stale_mempool();
+    assert!(engine.mempool().is_empty());
+}
+
+fn state_nonce(engine: &ConsensusEngine, who: &Address) -> u64 {
+    engine.state.account(who).map_or(0, |a| a.nonce)
+}
+
+#[test]
+fn the_seen_set_forgets_its_oldest_hashes_instead_of_growing_forever() {
+    let mut seen = mempool::SeenHashes::default();
+    for i in 0..(mempool::SEEN_HASHES_MAX as u32 + 10) {
+        let mut h = [0u8; 32];
+        h[..4].copy_from_slice(&i.to_le_bytes());
+        seen.insert(h);
+    }
+    assert_eq!(seen.len(), mempool::SEEN_HASHES_MAX);
+    assert!(!seen.contains(&[0u8; 32]), "the oldest is gone");
+    let mut newest = [0u8; 32];
+    newest[..4].copy_from_slice(&(mempool::SEEN_HASHES_MAX as u32 + 9).to_le_bytes());
+    assert!(seen.contains(&newest));
+}
+
 #[test]
 fn queued_evidence_survives_building_a_proposal() {
     use qubit_core::VoteType;

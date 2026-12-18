@@ -23,7 +23,7 @@
 mod finalize;
 mod journal;
 mod liveness;
-mod mempool;
+pub(crate) mod mempool;
 mod proposal;
 mod rounds;
 use rounds::FutureMessages;
@@ -149,7 +149,9 @@ pub struct ConsensusEngine {
     finalized_height: u64,
     last_finalized_hash: [u8; 32],
     mempool: Vec<SignedTransaction>,
-    seen_tx_hashes: HashSet<[u8; 32]>,
+    seen_tx_hashes: mempool::SeenHashes,
+    /// How much the pool may hold; the same on every node unless a test says otherwise.
+    mempool_limits: mempool::MempoolLimits,
     /// Ticks spent waiting for a proposal this round (incremented by periodic_tick).
     round_waiting_ticks: u32,
     /// Peers confirmed unreachable (e.g. killed validator); votes do not count toward quorum.
@@ -222,7 +224,8 @@ impl ConsensusEngine {
             finalized_height: 0,
             last_finalized_hash: [0u8; 32],
             mempool: Vec::new(),
-            seen_tx_hashes: HashSet::new(),
+            seen_tx_hashes: mempool::SeenHashes::default(),
+            mempool_limits: mempool::MempoolLimits::DEFAULT,
             round_waiting_ticks: 0,
             absent_validators: HashSet::new(),
 
@@ -280,7 +283,8 @@ impl ConsensusEngine {
         engine.finalized_height = snapshot.finalized_height;
         engine.last_finalized_hash = snapshot.last_finalized_hash;
         engine.mempool = snapshot.mempool;
-        engine.seen_tx_hashes = engine.mempool.iter().map(|tx| tx.hash()).collect();
+        engine.seen_tx_hashes =
+            mempool::SeenHashes::from_hashes(engine.mempool.iter().map(|tx| tx.hash()));
         engine.pending_evidence_hashes = snapshot
             .pending_evidence
             .iter()
