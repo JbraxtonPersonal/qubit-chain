@@ -34,6 +34,8 @@ mod voting;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]
+mod sim_membership;
+#[cfg(test)]
 mod sim_scenarios;
 #[cfg(test)]
 mod tests;

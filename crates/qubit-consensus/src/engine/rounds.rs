@@ -118,27 +118,42 @@ impl ConsensusEngine {
     /// Re-gossip the current round's signed messages (helps after slow peer connect).
     /// Does not rebuild proposals — changing the block hash mid-round desyncs votes.
     pub fn rebroadcast_pending(&self) -> Vec<ConsensusEvent> {
+        // Without a seat there is nothing of ours to repeat: a message signed
+        // for a seat we do not hold would carry someone else's number.
+        if !self.is_member {
+            return Vec::new();
+        }
         let mut events = Vec::new();
         if let Some(block) = &self.proposal {
-            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
-                self.sign_proposal(block.clone()),
-            )));
+            // Only the round's proposer may send the proposal on.
+            if self.proposer_now() == self.validator {
+                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
+                    self.sign_proposal(block.clone()),
+                )));
+            }
         }
-        if let Some(vote) = self.prevotes.get(&self.validator) {
-            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(
-                SignedVote {
-                    vote: vote.clone(),
-                    signature: signing::sign_vote(self.state.chain_id(), vote, &self.signing_key),
-                },
-            )));
-        }
-        if let Some(vote) = self.precommits.get(&self.validator) {
-            events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(
-                SignedVote {
-                    vote: vote.clone(),
-                    signature: signing::sign_vote(self.state.chain_id(), vote, &self.signing_key),
-                },
-            )));
+        // Repeat exactly what this validator decided to sign for the live
+        // round, read from its own record of decisions, never from the votes
+        // other validators sent: an echo of someone else's vote that happens
+        // to carry our seat number must not make us sign it.
+        for vote_type in [VoteType::Prevote, VoteType::Precommit] {
+            let slot = qubit_core::VoteSlot {
+                height: self.height,
+                round: self.round,
+                vote_type,
+            };
+            if let Some(&block_hash) = self.vote_slots.get(&slot) {
+                let vote = Vote {
+                    vote_type,
+                    height: self.height,
+                    round: self.round,
+                    block_hash,
+                    validator: self.validator,
+                };
+                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Vote(
+                    self.sign_vote(&vote),
+                )));
+            }
         }
         events
     }

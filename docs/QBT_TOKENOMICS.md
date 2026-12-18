@@ -55,7 +55,7 @@ The four percentages are decided. The 1 billion total, the vesting lengths and t
 | 200M | 33% | 16.7M | 10M |
 | 500M | 17% | 8.3M | 5M |
 
-Everything the founder earns this way is newly minted and spendable from day one, and it is on top of the 100M that vests. With few other stakers at launch, the founder would receive most of the early mint. That is disclosed here on purpose, and it is a decision the founder owns: the alternatives are paying rewards only to voting stake, or setting a separate, published compensation budget for the founder.
+Everything the founder earns this way is newly minted and spendable from day one, and it is on top of the 100M that vests. With few other stakers at launch, the founder would receive most of the early mint. That is disclosed here on purpose, and it is a decision the founder owns: the alternatives are paying rewards only to voting stake, or setting a separate, published compensation budget for the founder. The founder chose to keep it as built (full rate, no yield ceiling) and to scale the founder's own staked position as total staking grows. Early yields are therefore high while little else is staked, and they fall as more coins are bonded.
 
 **Yield.** A staker's yield is the minted amount divided by the amount staked. On 1B supply, 5% issuance is 50M QBT a year. If 300M QBT were staked, that is about 16.7% a year. If 500M were staked, it is 10%.
 

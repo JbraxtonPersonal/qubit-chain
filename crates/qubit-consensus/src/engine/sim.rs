@@ -65,6 +65,13 @@ pub(super) struct NetConfig {
     /// reported to the engine as absent. This is what makes quorum depend on
     /// each node's local view (gap D1 in docs/CONSENSUS_SPEC.md).
     pub model_absence: bool,
+    /// Mirror the node's catch-up: every tick a node that is behind fetches the
+    /// finalized blocks it is missing from a peer, as the runtime does over RPC.
+    pub sync_from_peers: bool,
+    /// Mirror the node's periodic re-send of what this validator has signed
+    /// for the live round (every fourth tick). Without it a message lost
+    /// while a peer was down is never repeated.
+    pub rebroadcast: bool,
 }
 
 impl Default for NetConfig {
@@ -76,6 +83,8 @@ impl Default for NetConfig {
             dup_permille: 0,
             relay_finalized: true,
             model_absence: false,
+            sync_from_peers: false,
+            rebroadcast: false,
         }
     }
 }
@@ -130,6 +139,7 @@ pub(super) struct Sim {
     queue: BTreeMap<(u64, u64), (usize, Payload)>,
     seq: u64,
     next_tick: u64,
+    ticks: u64,
     rng: Rng,
     /// What each honest validator has signed, to catch a second, different
     /// signature for the same (height, round, type).
@@ -145,7 +155,7 @@ impl Sim {
     pub(super) fn with_validators(seed: u64, net: NetConfig, validators: usize) -> Self {
         let set = ValidatorSetKeys::dev_derived_n(validators);
         let (state, genesis) = qubit_core::genesis::genesis(&set);
-        let mut engines: Vec<_> = (0..validators as u8)
+        let engines: Vec<_> = (0..validators as u8)
             .map(|v| {
                 ConsensusEngine::with_genesis(
                     v,
@@ -156,6 +166,16 @@ impl Sim {
                 )
             })
             .collect();
+        Self::from_engines(seed, net, engines)
+    }
+
+    /// A network of the given engines, which the caller has already built (for
+    /// example with outsiders that join later).
+    pub(super) fn from_engines(
+        seed: u64,
+        net: NetConfig,
+        mut engines: Vec<ConsensusEngine>,
+    ) -> Self {
         let journals: Vec<SimJournal> = engines.iter().map(|_| SimJournal::default()).collect();
         for (engine, journal) in engines.iter_mut().zip(&journals) {
             engine.set_vote_journal(Box::new(journal.clone()));
@@ -176,6 +196,7 @@ impl Sim {
             queue: BTreeMap::new(),
             seq: 0,
             next_tick: TICK_MS,
+            ticks: 0,
             rng: Rng::new(seed),
             signed_log: HashMap::new(),
         }
@@ -264,13 +285,40 @@ impl Sim {
     }
 
     fn tick_all(&mut self) {
+        self.ticks += 1;
         if self.net.model_absence {
             self.refresh_absence();
         }
         for i in 0..self.engines.len() {
             if self.is_running(i) {
+                if self.net.sync_from_peers {
+                    self.catch_up(i);
+                }
                 let events = self.engines[i].periodic_tick();
                 self.route(i, events);
+                if self.net.rebroadcast && self.ticks % 4 == 0 {
+                    let events = self.engines[i].rebroadcast_pending();
+                    self.route(i, events);
+                }
+            }
+        }
+    }
+
+    /// Hand engine `i` the finalized blocks it is missing, in order, from the
+    /// copies the network has already agreed on.
+    fn catch_up(&mut self, i: usize) {
+        loop {
+            let next = self.engines[i].finalized_height() + 1;
+            let Some(block) = self.blocks.get(&next).cloned() else {
+                return;
+            };
+            // The runtime's sync path applies via `catch_up_block`, which
+            // does not defer to a local proposal the way gossip does.
+            let events = self.engines[i].catch_up_block(block);
+            let advanced = self.engines[i].finalized_height() >= next;
+            self.route(i, events);
+            if !advanced {
+                return;
             }
         }
     }
@@ -416,7 +464,12 @@ impl Sim {
         let next = snapshot.finalized_height + 1;
         let key = keys::dev_validator_keypair(i as u8);
         let set = ValidatorSetKeys::dev_derived();
-        let mut engine = ConsensusEngine::from_snapshot(i as u8, snapshot, key, set).unwrap();
+        let outsider = self.engines[i].is_outsider();
+        let seat = if outsider { 0 } else { i as u8 };
+        let mut engine = ConsensusEngine::from_snapshot(seat, snapshot, key, set).unwrap();
+        if outsider {
+            engine = engine.as_outsider();
+        }
         engine.restore_vote_records(self.journals[i].0.lock().unwrap().iter().copied());
         engine.set_vote_journal(Box::new(self.journals[i].clone()));
         self.engines[i] = engine;
@@ -425,6 +478,27 @@ impl Sim {
     }
 
     // --- Byzantine helpers -------------------------------------------------
+
+    /// Like [`Sim::forge_vote`], but naming the seat explicitly. Under staking
+    /// the seat a validator holds is not its engine number.
+    pub(super) fn forge_vote_as(
+        &self,
+        engine: usize,
+        seat: u8,
+        vote_type: VoteType,
+        height: u64,
+        round: u32,
+        block_hash: [u8; 32],
+    ) -> SignedVote {
+        let vote = Vote {
+            vote_type,
+            height,
+            round,
+            block_hash,
+            validator: seat,
+        };
+        self.engines[engine].sign_vote(&vote)
+    }
 
     /// A vote signed with validator `v`'s real key, for any content the test wants.
     pub(super) fn forge_vote(
