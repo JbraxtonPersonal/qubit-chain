@@ -152,6 +152,14 @@ impl StateMachine {
         self.validator_set.contains(id)
     }
 
+    /// Replace the network identity. Only for building genesis, where the id
+    /// must commit to things the state machine does not know yet when it is
+    /// created (owners, the schedule, the staking numbers).
+    pub(crate) fn with_chain_id(mut self, chain_id: [u8; 32]) -> Self {
+        self.chain_id = chain_id;
+        self
+    }
+
     /// Use a different activation schedule (tests, or a network that ships a
     /// rule change).
     pub fn with_protocol_schedule(mut self, protocol: ProtocolSchedule) -> Self {

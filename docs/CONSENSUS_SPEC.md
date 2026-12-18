@@ -535,3 +535,8 @@ What a node can reach on its network no longer affects consensus at all. The "ab
 Tested with every node holding a different wrong belief about who is gone (it kept finalizing; the old code stopped at height 0) and with a height continuing past round 40 on four validators.
 
 Not done yet from the same review: proof-carrying lock recovery (proposals that show the two thirds of prevotes that justify moving off a lock), a signed-proposal journal, and a single gate that refuses to sign for a version this build does not support.
+
+### What the chain id commits to (done 18 Dec 2026)
+
+A network started from a genesis file gets its chain id from the whole launch, not only the name and signing keys: the network name, the five owner addresses, the launch supply, every validator's signing key **and** transport key, the protocol activation schedule, and every staking number (unbonding time, epoch length, caps, slash rate, minting and fee settings). The inputs are all chosen before block 1, so the id is not circular. Change any one and the id changes, so two launches that share a name and signing keys but differ in who owns the treasury, or in a rule, cannot replay each other's transactions or votes. The domain string is `qubit-chain-id/v3`; changing what the id covers means a new domain string. `genesis check` prints the id, and the ceremony compares it with everyone else's. The older networks built without a genesis file (development networks) keep the earlier name-and-keys id.
+

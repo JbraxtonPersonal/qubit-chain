@@ -58,6 +58,33 @@ pub struct StakingParams {
 }
 
 impl StakingParams {
+    /// Every number of the rule set in a fixed order, for the chain id. A node
+    /// running different numbers would compute different state, so the numbers
+    /// are part of what identifies a network.
+    pub fn commitment_bytes(&self, out: &mut Vec<u8>) {
+        self.unbonding_blocks.encode(out);
+        self.min_bond_divisor.encode(out);
+        self.epoch_blocks.encode(out);
+        (self.max_active as u64).encode(out);
+        (self.cap_min_validators as u64).encode(out);
+        self.cap_bps.encode(out);
+        self.equivocation_slash_bps.encode(out);
+        let m = &self.mint;
+        for v in [
+            m.issuance_min_bps,
+            m.issuance_max_bps,
+            m.blocks_per_year,
+            m.target_start_bps,
+            m.target_end_bps,
+            m.target_ramp_bps_per_year,
+        ] {
+            v.encode(out);
+        }
+        self.fee.min_base_fee.encode(out);
+        self.fee.change_denominator.encode(out);
+        self.fee.target_txs.encode(out);
+    }
+
     /// 21 days of blocks, assuming a 6 second block, and a floor of 0.001% of
     /// supply. The block time is a placeholder until it is measured on a real
     /// network; the period is meant to be 21 days, so this number follows it.

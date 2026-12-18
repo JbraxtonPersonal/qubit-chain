@@ -23,6 +23,7 @@
 use crate::account::Address;
 use crate::allocation::{launch_grants, launch_validators, LaunchOwners, LAUNCH_SUPPLY};
 use crate::block::Block;
+use crate::codec::Encode;
 use crate::genesis::{dev_accounts, genesis_block};
 use crate::protocol::{ProtocolSchedule, STAKING_VERSION};
 use crate::state::StateMachine;
@@ -67,6 +68,44 @@ pub fn key_fingerprint(dsa_public_key: &[u8]) -> String {
         .map(|c| std::str::from_utf8(c).unwrap_or(""))
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// The identity of a launch: a hash of everything that makes two launches
+/// different networks. Every input is something chosen before the first block
+/// (never a value derived from the state it identifies), so the id is not
+/// circular. Anything that changes who holds what, who validates, or what the
+/// rules are gives a different id, so a signature made for one network is
+/// worthless on another. Bump the domain string when the manifest changes.
+fn launch_chain_id(
+    spec: &GenesisSpec,
+    schedule: &ProtocolSchedule,
+    params: &crate::registry::StakingParams,
+) -> [u8; 32] {
+    let mut buf = b"qubit-chain-id/v3".to_vec();
+    (spec.network.len() as u32).encode(&mut buf);
+    buf.extend_from_slice(spec.network.as_bytes());
+    for owner in [
+        &spec.owners.liquidity,
+        &spec.owners.treasury,
+        &spec.owners.founder,
+        &spec.owners.awards,
+        &spec.owners.reserve,
+    ] {
+        buf.extend_from_slice(&owner.0);
+    }
+    LAUNCH_SUPPLY.encode(&mut buf);
+    (spec.validators.len() as u32).encode(&mut buf);
+    for id in 0..spec.validators.len() {
+        buf.extend_from_slice(&spec.validators.dsa(id as u8).0);
+        buf.extend_from_slice(&spec.validators.kem(id as u8).0);
+    }
+    (schedule.activations().len() as u32).encode(&mut buf);
+    for (height, version) in schedule.activations() {
+        height.encode(&mut buf);
+        version.encode(&mut buf);
+    }
+    params.commitment_bytes(&mut buf);
+    qubit_crypto::hash256(&buf)
 }
 
 impl GenesisSpec {
@@ -198,10 +237,12 @@ impl GenesisSpec {
                 )
             })
             .collect();
+        let schedule =
+            ProtocolSchedule::new(vec![(0, STAKING_VERSION)]).map_err(|e| format!("{e:?}"))?;
+        let chain_id = launch_chain_id(self, &schedule, &crate::registry::StakingParams::default());
         let state = StateMachine::new_for_network(&self.network, self.validators.clone())
-            .with_protocol_schedule(
-                ProtocolSchedule::new(vec![(0, STAKING_VERSION)]).map_err(|e| format!("{e:?}"))?,
-            )
+            .with_chain_id(chain_id)
+            .with_protocol_schedule(schedule)
             .with_grants(launch_grants(&self.owners, 1))
             .map_err(|e| format!("grants: {e:?}"))?
             .with_locked_validators(&launch_validators(&keys, 1))
@@ -357,6 +398,77 @@ mod tests {
             .unwrap();
         assert_ne!(a.state_root, other_set.state_root);
         let _ = a.chain_id.encode(&mut Vec::new());
+    }
+
+    #[test]
+    fn the_chain_id_commits_to_every_launch_input() {
+        let v = keys(4);
+        let id = |text: &str| {
+            GenesisSpec::parse(text)
+                .unwrap()
+                .summary()
+                .unwrap()
+                .chain_id
+        };
+        let base = id(&file("qubit-test", &v));
+        assert_eq!(base, id(&file("qubit-test", &v)), "same file, same id");
+
+        // Same name and same signing keys, one owner address different: a
+        // different network, and so a different id.
+        let other_owner = file("qubit-test", &v).replacen(&address(2), &address(9), 1);
+        assert_ne!(base, id(&other_owner));
+
+        // Same name, owners and signing keys; only one transport key changes.
+        let mut lines: Vec<String> = v.lines().map(str::to_string).collect();
+        let head = lines[0].split("kem=").next().unwrap().to_string();
+        lines[0] = format!("{head}kem={}", hex_of(KemKeypair::generate().public.0));
+        assert_ne!(base, id(&file("qubit-test", &(lines.join("\n") + "\n"))));
+
+        assert_ne!(base, id(&file("qubit-other", &v)));
+    }
+
+    #[test]
+    fn the_chain_id_commits_to_the_schedule_and_the_staking_numbers() {
+        let spec = GenesisSpec::parse(&file("qubit-test", &keys(4))).unwrap();
+        let params = crate::registry::StakingParams::default();
+        let schedule = ProtocolSchedule::new(vec![(0, STAKING_VERSION)]).unwrap();
+        let base = launch_chain_id(&spec, &schedule, &params);
+
+        let mut slower = params.clone();
+        slower.unbonding_blocks += 1;
+        assert_ne!(base, launch_chain_id(&spec, &schedule, &slower));
+
+        let mut cheaper = params.clone();
+        cheaper.fee.min_base_fee += 1;
+        assert_ne!(base, launch_chain_id(&spec, &schedule, &cheaper));
+
+        let later =
+            ProtocolSchedule::new(vec![(0, STAKING_VERSION), (500, STAKING_VERSION + 1)]).unwrap();
+        assert_ne!(base, launch_chain_id(&spec, &later, &params));
+    }
+
+    #[test]
+    fn a_transaction_signed_for_one_launch_is_refused_on_a_sibling_launch() {
+        use crate::transaction::{SignedTransaction, Transaction};
+        let v = keys(4);
+        let (a, _) = GenesisSpec::parse(&file("qubit-test", &v))
+            .unwrap()
+            .build()
+            .unwrap();
+        // The sibling differs in nothing the old id looked at.
+        let sibling = file("qubit-test", &v).replacen(&address(2), &address(9), 1);
+        let (b, _) = GenesisSpec::parse(&sibling).unwrap().build().unwrap();
+        assert_ne!(a.chain_id(), b.chain_id());
+
+        let kp = DsaKeypair::generate();
+        let tx = Transaction::transfer(kp.public.0, Address([7; 32]), 1, 0);
+        let signature = kp.sign(&tx.signing_bytes(a.chain_id())).0;
+        let signed = SignedTransaction { tx, signature };
+        assert!(signed.verify(a.chain_id()));
+        assert!(
+            !signed.verify(b.chain_id()),
+            "a replay on the sibling must fail"
+        );
     }
 
     #[test]
