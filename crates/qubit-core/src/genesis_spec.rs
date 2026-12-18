@@ -49,6 +49,24 @@ pub struct GenesisSummary {
     pub state_root: [u8; 32],
     pub supply: crate::account::Amount,
     pub validators: usize,
+    /// One short fingerprint per validator, in genesis order, so each operator
+    /// can check that their own key is the one in the file.
+    pub fingerprints: Vec<String>,
+}
+
+/// A short, readable name for a validator's signing key: 16 hex characters of
+/// its hash in groups of four (`a1b2-c3d4-e5f6-0718`). Short enough to read
+/// aloud over a call, which is how the ceremony confirms a key was not swapped
+/// on the way. It is a check for people, not a security boundary: the full
+/// key is what the chain uses.
+pub fn key_fingerprint(dsa_public_key: &[u8]) -> String {
+    let hash = qubit_crypto::hash256(dsa_public_key);
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    hex.as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 impl GenesisSpec {
@@ -191,6 +209,9 @@ impl GenesisSpec {
             state_root: block.header.state_root,
             supply: LAUNCH_SUPPLY,
             validators: self.validators.len(),
+            fingerprints: (0..self.validators.len() as u8)
+                .map(|id| key_fingerprint(&self.validators.dsa(id).0))
+                .collect(),
         })
     }
 }
@@ -232,6 +253,15 @@ mod tests {
             address(4),
             address(5),
         )
+    }
+
+    #[test]
+    fn fingerprints_are_short_stable_and_differ_by_key() {
+        let a = key_fingerprint(&[1u8; 32]);
+        assert_eq!(a, key_fingerprint(&[1u8; 32]));
+        assert_ne!(a, key_fingerprint(&[2u8; 32]));
+        assert_eq!(a.len(), 19, "four groups of four hex characters");
+        assert_eq!(a.matches('-').count(), 3);
     }
 
     #[test]

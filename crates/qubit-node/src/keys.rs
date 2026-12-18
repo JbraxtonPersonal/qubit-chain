@@ -91,6 +91,11 @@ pub fn run_genesis_subcommand() -> Result<(), String> {
     println!("state root    {}", hex(&summary.state_root));
     println!("validators    {}", summary.validators);
     println!("supply        {}", summary.supply);
+    // Each operator finds their own line here and compares it with the
+    // fingerprint printed when they exported their key.
+    for (id, fingerprint) in summary.fingerprints.iter().enumerate() {
+        println!("validator {id:<3} {fingerprint}");
+    }
     Ok(())
 }
 
@@ -141,6 +146,11 @@ fn key_export_pubkey(args: &[String]) -> Result<(), String> {
     let material =
         ValidatorKeyMaterial::load(&path).map_err(|e| format!("load {}: {e:?}", path.display()))?;
     println!("{}", material.export_pubkey_line(validator_id));
+    // On stderr so the line on stdout can be saved to a file as it is.
+    eprintln!(
+        "fingerprint {} (read this to the coordinator to confirm the line was not changed)",
+        qubit_core::key_fingerprint(&material.dsa.public.0)
+    );
     Ok(())
 }
 

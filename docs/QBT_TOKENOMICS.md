@@ -152,8 +152,9 @@ protocol rules, so no file can quietly hand anyone a different share.
   supply is exactly 1,000,000,000.
 
 The key ceremony (each validator generating its own key on its own machine and
-sending only the public line) is still the owner's to run once the first
-independent validators are recruited.
+sending only the public line) is written up in `docs/KEY_CEREMONY.md`, with a
+script, `scripts/ceremony/assemble-genesis.sh`, that builds the file. The owner
+runs it once the first ten independent validators are recruited.
 
 ## Open questions
 
