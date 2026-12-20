@@ -27,7 +27,7 @@ A new network needs at least four validators in its launch file. Four is the sma
 
 The first 1M coins split evenly across the four validators as their opening stake. The other 99M of the validator program starts in the founder address, ready to bond or hand out.
 
-Open only the gossip port (9400 in these examples) to the internet. The node also serves RPC on the gossip port plus 1000 (10400). That port takes wallet commands, so keep it closed, and reach it through an SSH tunnel. A node whose peers have it closed still works: it notes the peer is unreachable and leaves it alone for 20 seconds before trying again.
+Open two ports to the internet: the gossip port (9400 in these examples) and the RPC port, which is the gossip port plus 1000 (10400). Other nodes download the chain from RPC when they join or catch up, and wallets submit transactions through it, so a public network needs it open on every node, validators included. It is protected, not hidden: each address is limited to 16 requests at a time, and a transaction's signature is checked before the node takes the lock that consensus needs. A node whose peers have it closed still works: it notes the peer is unreachable and leaves it alone for 20 seconds before trying again.
 
 Nodes wait `--min-block-seconds` (default 6) between blocks. Leave it alone unless you are testing; every node on a network should use the same value.
 

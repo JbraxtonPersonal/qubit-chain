@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 
-use crate::limits::ConcurrencyLimit;
+use crate::limits::{ConcurrencyLimit, PerIpLimit};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -39,6 +39,9 @@ pub enum OutboundMsg {
 /// Requests served at once. Peers and wallets need a handful; this only has to
 /// stop a flood from exhausting threads.
 const MAX_CONCURRENT_RPC: usize = 128;
+/// Requests one remote address may have in flight. Well under the total, so a
+/// single machine cannot fill every slot and lock peers and wallets out.
+const MAX_RPC_PER_IP: usize = 16;
 /// Background relays of a submitted transaction at once; excess ones are
 /// skipped because gossip carries the transaction anyway.
 const MAX_CONCURRENT_RELAYS: usize = 16;
@@ -66,7 +69,16 @@ pub fn spawn_rpc_server(
 
         let limit = ConcurrencyLimit::new(MAX_CONCURRENT_RPC);
         let relays = ConcurrencyLimit::new(MAX_CONCURRENT_RELAYS);
+        let per_ip = PerIpLimit::new(MAX_RPC_PER_IP);
         for stream in listener.incoming().flatten() {
+            let Ok(remote) = stream.peer_addr() else {
+                continue;
+            };
+            // Per-address first, so a refused flood never uses a shared slot.
+            let Some(ip_permit) = per_ip.try_acquire(remote.ip()) else {
+                tracing::debug!(%remote, "rpc: too many connections from this address");
+                continue;
+            };
             let Some(permit) = limit.try_acquire() else {
                 tracing::warn!("rpc busy: connection refused");
                 continue;
@@ -79,6 +91,7 @@ pub fn spawn_rpc_server(
             let outbound = outbound.clone();
             thread::spawn(move || {
                 let _permit = permit;
+                let _ip_permit = ip_permit;
                 if let Err(e) = handle_client(
                     stream, consensus, store, peer_rpcs, registry, outbound, relays,
                 ) {
@@ -87,6 +100,15 @@ pub fn spawn_rpc_server(
             });
         }
     })
+}
+
+/// Checks a transaction's signature before the engine lock is taken. Signature
+/// checks are the costly part of admitting a transaction; done under the lock,
+/// a stranger streaming forged ones would stall block production for everyone.
+fn signature_checks_out(consensus: &Mutex<ConsensusEngine>, tx: &SignedTransaction) -> bool {
+    // Hold the lock only long enough to copy the 32-byte chain id.
+    let chain_id = *consensus.lock().unwrap().state().chain_id();
+    tx.verify(&chain_id)
 }
 
 fn handle_client(
@@ -121,6 +143,9 @@ fn handle_client(
             RpcResponse::Account { balance, nonce }
         }
         RpcRequest::SubmitTx(tx) => {
+            if !signature_checks_out(&consensus, &tx) {
+                return write_response(&mut stream, &RpcResponse::Error("bad signature".into()));
+            }
             let mut engine = consensus.lock().unwrap();
             if engine.has_tx(&tx.hash()) {
                 RpcResponse::SubmitOk
@@ -143,6 +168,9 @@ fn handle_client(
             }
         }
         RpcRequest::PushTx(tx) => {
+            if !signature_checks_out(&consensus, &tx) {
+                return write_response(&mut stream, &RpcResponse::Error("bad signature".into()));
+            }
             let mut engine = consensus.lock().unwrap();
             if engine.has_tx(&tx.hash()) {
                 RpcResponse::SubmitOk
