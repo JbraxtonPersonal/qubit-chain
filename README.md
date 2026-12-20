@@ -2,6 +2,19 @@
 
 Post-quantum Layer-1 blockchain (Milestone 1).
 
+## Join the testnet
+
+`qubit-testnet-1` is live and open to new nodes. It is a testnet: the coins have no value, it may be reset, and the code has not been externally audited.
+
+| What | Value |
+| --- | --- |
+| Chain id | `af0b09beebb1567bc33bc6880b0dbb0f8a5950c063e7303d51e68ddda08d2fdc` |
+| Seeds | `0@16.58.45.220:9400`, `1@3.134.55.50:9400`, `2@3.136.101.63:9400`, `3@3.146.108.206:9400` |
+| Launch file | [`networks/qubit-testnet-1/genesis.txt`](networks/qubit-testnet-1/genesis.txt) |
+| Ports to open | 9400 (gossip) and 10400 (RPC), inbound from anywhere |
+
+Step-by-step instructions, including how to get coins and bond stake, are in [docs/RUN_A_NODE.md](docs/RUN_A_NODE.md).
+
 ## Crates
 
 | Crate | Description |
