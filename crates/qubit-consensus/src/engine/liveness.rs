@@ -20,6 +20,18 @@ impl ConsensusEngine {
 
         self.round_waiting_ticks = self.round_waiting_ticks.saturating_add(1);
 
+        if self.step == ConsensusStep::Propose
+            && self.proposal.is_none()
+            && self.is_member
+            && self.proposer_now() == self.validator
+            && self.waits_for_block_interval()
+            && self.round_waiting_ticks >= self.min_block_ticks
+        {
+            // The block interval is up: speak now. Proposing resets nothing the
+            // round timeout depends on, so the wait counts toward it.
+            return self.propose_now();
+        }
+
         if self.step == ConsensusStep::Propose && self.proposal.is_none() {
             let proposer = self.proposer_now();
             if !self.is_participating(proposer) {
@@ -321,6 +333,13 @@ impl ConsensusEngine {
         } else {
             MEMPOOL_PROPOSE_GRACE_TICKS
         };
-        base + self.round.min(ROUND_TIMEOUT_GROWTH_CAP) * ROUND_TIMEOUT_GROWTH_TICKS
+        // The first round also waits out the block interval, which the proposer
+        // spends before it proposes.
+        let interval = if self.waits_for_block_interval() {
+            self.min_block_ticks
+        } else {
+            0
+        };
+        interval + base + self.round.min(ROUND_TIMEOUT_GROWTH_CAP) * ROUND_TIMEOUT_GROWTH_TICKS
     }
 }

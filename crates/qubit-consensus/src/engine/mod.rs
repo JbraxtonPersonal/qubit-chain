@@ -154,6 +154,10 @@ pub struct ConsensusEngine {
     mempool_limits: mempool::MempoolLimits,
     /// Ticks spent waiting for a proposal this round (incremented by periodic_tick).
     round_waiting_ticks: u32,
+    /// Ticks the proposer of a height's first round waits before proposing,
+    /// which sets the pace of the chain (see `set_min_block_ticks`). Zero means
+    /// propose at once.
+    min_block_ticks: u32,
     /// Peers confirmed unreachable (e.g. killed validator); votes do not count toward quorum.
     absent_validators: HashSet<ValidatorId>,
 
@@ -229,6 +233,7 @@ impl ConsensusEngine {
             seen_tx_hashes: mempool::SeenHashes::default(),
             mempool_limits: mempool::MempoolLimits::DEFAULT,
             round_waiting_ticks: 0,
+            min_block_ticks: 0,
             absent_validators: HashSet::new(),
 
             signed_prevotes: HashMap::new(),

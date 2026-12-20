@@ -398,8 +398,12 @@ a while. Before staking the proposer is still `(height + round) % count`, so
 version 1 chains behave as before.
 
 Numbers are protocol constants, not state. The unbonding period is 21 days of
-blocks assuming a 6 second block, which is a placeholder until the real block
-time is measured.
+blocks assuming a 6 second block. Nodes now pace blocks (`--min-block-seconds`,
+default 6): the first-round proposer waits three engine ticks of two seconds
+before proposing, so a measured four-node network finalizes one block about every
+6 seconds. The pace is kept by honest proposers only. A proposer that ignores it
+can go faster on its own turn; enforcing it needs block timestamps, which come
+before mainnet. The constants stay a placeholder until then.
 
 ### Re-proposing a locked block, and early messages
 

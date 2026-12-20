@@ -27,6 +27,8 @@ A new network needs at least four validators in its launch file. Four is the sma
 
 The first 1M coins split evenly across the four validators as their opening stake. The other 99M of the validator program starts in the founder address, ready to bond or hand out.
 
+Nodes wait `--min-block-seconds` (default 6) between blocks. Leave it alone unless you are testing; every node on a network should use the same value.
+
 ## Joining the testnet (everyone else)
 
 1. Run `qubit-testnet.sh init`. Send the coordinator your account address, not your key. (The public line is only needed to be in the launch file, which joiners are not.)

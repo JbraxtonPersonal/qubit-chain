@@ -6,6 +6,10 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use qubit_core::{ValidatorSetKeys, VALIDATOR_COUNT};
+/// Seconds between blocks on a real network. Every time-based number in the
+/// staking and issuance rules is sized for this.
+const DEFAULT_MIN_BLOCK_SECONDS: u64 = 6;
+
 use qubit_network::{NodeId, PeerId, PeerInfo, DEFAULT_MAX_CONNECTIONS};
 
 use crate::keys::{default_key_file, default_validator_set_file, KeyMode};
@@ -66,6 +70,8 @@ pub struct NodeConfig {
     pub bootstrap: Vec<BootstrapSeed>,
     /// Upper bound on simultaneous peer connections.
     pub max_peers: usize,
+    /// Seconds between blocks. Zero proposes as fast as votes arrive.
+    pub min_block_seconds: u64,
     pub data_dir: PathBuf,
     /// Always-on metrics/health HTTP endpoint (`/metrics`, `/healthz`).
     pub metrics: SocketAddr,
@@ -94,6 +100,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut bootstrap_raw: Vec<String> = Vec::new();
     let mut legacy_peers: Vec<SocketAddr> = Vec::new();
     let mut max_peers = DEFAULT_MAX_CONNECTIONS;
+    let mut min_block_seconds: Option<u64> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut metrics: Option<SocketAddr> = None;
     let mut dev_keys = false;
@@ -166,6 +173,15 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 metrics = Some(
                     SocketAddr::from_str(raw)
                         .map_err(|e| format!("invalid --metrics-addr: {e}"))?,
+                );
+            }
+            "--min-block-seconds" => {
+                i += 1;
+                min_block_seconds = Some(
+                    args.get(i)
+                        .ok_or("missing --min-block-seconds value")?
+                        .parse()
+                        .map_err(|_| "invalid --min-block-seconds")?,
                 );
             }
             "--dev-keys" => {
@@ -272,6 +288,13 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         rpc,
         bootstrap,
         max_peers,
+        // A real network paces its blocks; the dev and CI networks run flat out
+        // so tests finish, unless a test asks for a pace.
+        min_block_seconds: min_block_seconds.unwrap_or(if dev_keys {
+            0
+        } else {
+            DEFAULT_MIN_BLOCK_SECONDS
+        }),
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
         metrics,
         key_mode,
@@ -341,6 +364,7 @@ pub fn print_node_help() {
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
          --genesis         The network's launch file: validators, owners and name. Replaces --validator-set\n  \
+         --min-block-seconds  Seconds between blocks (default 6 on a real network, 0 with --dev-keys)\n  \
          --dev-keys        DEV/CI ONLY: deterministic keys from validator id\n  \
          --join            Not a genesis validator: follow the chain, and vote once the registry seats this key\n  \
          --staking-from    DEV/CI ONLY: height where the open validator set starts (new chains only)\n  \

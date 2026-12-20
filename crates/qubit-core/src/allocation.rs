@@ -11,7 +11,7 @@
 
 use crate::account::{Address, Amount};
 use crate::minting::MintParams;
-use crate::vesting::{Grant, LockedValidator, StakeVest};
+use crate::vesting::Grant;
 
 /// One coin in base units.
 pub const COIN: Amount = 1_000_000_000_000_000_000;

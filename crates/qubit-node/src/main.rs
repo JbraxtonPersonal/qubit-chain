@@ -56,7 +56,7 @@ fn run_node() {
     // validator set (persisted vs. local file), and yields the material the
     // gossip identity below is built from.
     let Bootstrapped {
-        engine,
+        mut engine,
         store,
         material,
         validator_set,
@@ -73,6 +73,10 @@ fn run_node() {
             std::process::exit(1);
         }
     };
+
+    // Engine ticks are about two seconds, so round up: 6 seconds is 3 ticks, and
+    // the real gap lands between 4 and 6 seconds.
+    engine.set_min_block_ticks(config.min_block_seconds.div_ceil(2) as u32);
 
     // The RPC catch-up/liveness plane targets the explicitly-configured peers.
     // Gossip discovery (below) is a separate plane and does not mutate this set.

@@ -257,23 +257,51 @@ impl ConsensusEngine {
             round: self.round,
         }];
 
-        if self.is_member && proposer == self.validator {
-            if let Some(block) = self.build_proposal_block() {
-                // Journaled before signing; if this round already has a
-                // different signed proposal (we restarted and rebuilt the
-                // block differently), stay silent and let the round time out.
-                if let Some(signed) = self.sign_proposal(block.clone()) {
-                    self.proposal = Some(block);
-                    self.step = ConsensusStep::Prevote;
-                    events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
-                        signed,
-                    )));
-                    events.extend(self.cast_prevote());
-                }
-            }
+        // The first round of a height waits out the block interval before the
+        // proposer speaks (`periodic_tick` releases it). Later rounds have
+        // already waited through a timeout, so they propose at once.
+        if self.is_member && proposer == self.validator && !self.waits_for_block_interval() {
+            events.extend(self.propose_now());
         }
 
         events
+    }
+
+    /// Whether this round's proposer holds back until the block interval has
+    /// passed. Only the first round of a height does.
+    pub(crate) fn waits_for_block_interval(&self) -> bool {
+        self.round == 0 && self.min_block_ticks > 0
+    }
+
+    /// Build, journal, sign and broadcast this node's proposal for the round.
+    pub(crate) fn propose_now(&mut self) -> Vec<ConsensusEvent> {
+        let mut events = Vec::new();
+        if let Some(block) = self.build_proposal_block() {
+            // Journaled before signing; if this round already has a
+            // different signed proposal (we restarted and rebuilt the
+            // block differently), stay silent and let the round time out.
+            if let Some(signed) = self.sign_proposal(block.clone()) {
+                self.proposal = Some(block);
+                self.step = ConsensusStep::Prevote;
+                events.push(ConsensusEvent::Broadcast(ConsensusMessage::Proposal(
+                    signed,
+                )));
+                events.extend(self.cast_prevote());
+            }
+        }
+        events
+    }
+
+    /// Set how long a height's first proposer waits before proposing, in
+    /// engine ticks (about two seconds each). This is what makes the chain
+    /// produce blocks at a steady pace instead of as fast as votes can travel.
+    /// The wait is counted from entering the round, so the real gap is between
+    /// `ticks - 1` and `ticks` tick lengths. Other validators wait for the
+    /// proposal this long on top of the usual grace period, so a slow proposer
+    /// does not cause a nil round. It is honest pacing, not a rule others
+    /// check: a proposer that ignores it is not rejected.
+    pub fn set_min_block_ticks(&mut self, ticks: u32) {
+        self.min_block_ticks = ticks;
     }
 
     pub(crate) fn sign_proposal(&mut self, block: Block) -> Option<SignedProposal> {

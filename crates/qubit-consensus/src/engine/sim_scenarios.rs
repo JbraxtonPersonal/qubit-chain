@@ -455,3 +455,71 @@ fn a_height_keeps_advancing_past_the_old_round_ceiling() {
     e.try_commit();
     assert_eq!(e.round, far + 1, "the next round starts after a nil quorum");
 }
+
+// --- Block pacing ---------------------------------------------------------
+
+#[test]
+fn paced_blocks_come_at_the_interval_not_as_fast_as_votes_travel() {
+    let mut sim = Sim::new(5, quiet());
+    for engine in &mut sim.engines {
+        engine.set_min_block_ticks(3);
+    }
+    sim.start();
+    // Two virtual minutes. Three ticks of two seconds means a block every four
+    // to six seconds, so 20 to 30 blocks, and no round is ever lost to a
+    // validator that gave up waiting for a slow proposer.
+    sim.run_until(120_000);
+    sim.assert_safe();
+    let height = sim.min_finalized_height();
+    assert!(
+        (18..=31).contains(&height),
+        "expected about one block per 4 to 6 seconds, got {height} blocks in 120 s"
+    );
+    assert!(
+        sim.engines.iter().all(|e| e.round == 0),
+        "a paced chain should not need extra rounds"
+    );
+}
+
+#[test]
+fn a_paced_proposer_stays_quiet_until_the_interval_is_up_and_then_proposes() {
+    let mut engines: Vec<ConsensusEngine> = (0..4)
+        .map(|v| {
+            let (state, genesis) = qubit_core::dev_genesis();
+            ConsensusEngine::with_dev_genesis(v, state, &genesis)
+        })
+        .collect();
+    for engine in &mut engines {
+        engine.set_min_block_ticks(3);
+    }
+    let proposes = |events: &[ConsensusEvent]| {
+        events
+            .iter()
+            .any(|e| matches!(e, ConsensusEvent::Broadcast(ConsensusMessage::Proposal(_))))
+    };
+    for engine in &mut engines {
+        assert!(!proposes(&engine.start_height(1)), "no proposal at once");
+    }
+    let proposer = engines
+        .iter()
+        .position(ConsensusEngine::is_current_proposer)
+        .expect("someone proposes");
+    let engine = &mut engines[proposer];
+    assert!(!proposes(&engine.periodic_tick()), "tick 1");
+    assert!(!proposes(&engine.periodic_tick()), "tick 2");
+    assert!(proposes(&engine.periodic_tick()), "tick 3 releases it");
+}
+
+#[test]
+fn an_unpaced_proposer_proposes_at_once() {
+    let (state, genesis) = qubit_core::dev_genesis();
+    let mut engines: Vec<ConsensusEngine> = (0..4)
+        .map(|v| ConsensusEngine::with_dev_genesis(v, state.clone(), &genesis))
+        .collect();
+    let any_at_once = engines.iter_mut().any(|e| {
+        e.start_height(1)
+            .iter()
+            .any(|ev| matches!(ev, ConsensusEvent::Broadcast(ConsensusMessage::Proposal(_))))
+    });
+    assert!(any_at_once);
+}
