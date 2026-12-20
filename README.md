@@ -80,7 +80,7 @@ Info docs and engineering writeups live under [`docs/`](docs/). Root `README.md`
 
 | Doc | Role |
 |-----|------|
-| [`docs/QUBIT_WHITEPAPER_V0_4.md`](docs/QUBIT_WHITEPAPER_V0_4.md) | Current whitepaper (v0.4.1 engineering sync) |
+| [`docs/QUBIT_WHITEPAPER.md`](docs/QUBIT_WHITEPAPER.md) | Whitepaper: what Qubit is, what is built, what is not |
 | [`docs/slashing-evidence.md`](docs/slashing-evidence.md) | Phase 1 slashing evidence model (test/engineering writeup) |
 | [`docs/oom-finalized-chain.md`](docs/oom-finalized-chain.md) | Full-chain RAM OOM writeup (test/engineering writeup) |
 
