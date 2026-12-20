@@ -97,6 +97,10 @@ Info docs and engineering writeups live under [`docs/`](docs/). Root `README.md`
 | [`docs/slashing-evidence.md`](docs/slashing-evidence.md) | Phase 1 slashing evidence model (test/engineering writeup) |
 | [`docs/oom-finalized-chain.md`](docs/oom-finalized-chain.md) | Full-chain RAM OOM writeup (test/engineering writeup) |
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Outside contributors sign the [CLA](CLA.md) once; the CLA bot walks you through it on your first pull request.
+
 ## License
 
 Business Source License 1.1 (see `LICENSE`). The source is public: you can read,
