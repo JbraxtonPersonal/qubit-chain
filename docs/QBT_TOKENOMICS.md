@@ -125,17 +125,11 @@ The Foundation is a non-profit with no owners. It holds the treasury, pays grant
 
 Governance is not built. When it is, the weight is bonded stake, counted linearly, with the per-validator cap, a supermajority and a time delay on changes. Square-root weighting is rejected: without an identity check it rewards splitting stake across many validators. Genesis supply and the uncapped design are never governable.
 
-## Open source and later upgrades
+## License and later upgrades
 
-The code is released under the Business Source License 1.1 when the public testnet opens. Anyone can read, audit, modify and run it, including running validators on the Qubit network. The license does not allow launching a competing network from the code. Four years after each version is published, that version converts to Apache-2.0.
+The code is source-available under the Business Source License 1.1. Anyone can read, audit, modify and run it, including running validators on the Qubit network. The license does not allow launching a competing network from the code. Four years after each version is published, that version converts to Apache-2.0. Until then it is not OSI open source.
 
-Adding QBG, USDQ or the private coin later takes a network upgrade that outside validators choose to install. Version 1 therefore carries a protocol version number and an activation height, the block height at which new rules switch on. The first use is the open validator set.
-
-| Later launch | What it needs first |
-| --- | --- |
-| QBG | Its own mining rules added to the chain |
-| USDQ | The contract layer and a licensed issuer |
-| Private coin | A new transaction format, built and reviewed separately |
+Anything new that changes the rules of the chain takes a network upgrade that outside validators choose to install. The chain therefore carries a protocol version number and an activation height, the block height at which new rules switch on. The first use is the open validator set.
 
 ## Launching from a genesis file
 

@@ -17,7 +17,7 @@
 //! Every [`ChainSnapshot`] is prefixed with [`SCHEMA_VERSION`]. Loading a
 //! snapshot with an unknown version fails loudly rather than silently
 //! misinterpreting bytes — the hook point for future migrations (tokenomics
-//! finalization, genesis distribution, QVM state, etc.).
+//! finalization, genesis distribution, contract state, etc.).
 
 use std::path::Path;
 
