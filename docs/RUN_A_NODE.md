@@ -2,7 +2,38 @@
 
 This is the simple path. It covers starting a testnet (the coordinator's steps) and joining one (everyone else's). It is for a testnet only: the coins have no value, the network may be reset at any time, and nothing here has been externally audited.
 
-You need a Linux server with a public IP address and one open TCP port (the gossip port, 9400 in the examples), and the `qubit-node` program. Until the code is public, the coordinator gives you the program; build it yourself with `cargo build --release` once you have the source.
+You need a Linux server with a public IP address, two open TCP ports (the gossip port, 9400 in the examples, and the RPC port, 10400), and the `qubit-node` program. Build it from this repository with `cargo build --release`.
+
+## Join the public testnet (qubit-testnet-1)
+
+The public testnet is already running. These are the values to join it:
+
+| What | Value |
+| --- | --- |
+| Chain id | `af0b09beebb1567bc33bc6880b0dbb0f8a5950c063e7303d51e68ddda08d2fdc` |
+| Seed 0 | `0@16.58.45.220:9400` |
+| Seed 1 | `1@3.134.55.50:9400` |
+| Seed 2 | `2@3.136.101.63:9400` |
+| Seed 3 | `3@3.146.108.206:9400` |
+| Launch file | [`networks/qubit-testnet-1/genesis.txt`](../networks/qubit-testnet-1/genesis.txt) |
+| Ports to open to the world | 9400 (gossip) and 10400 (RPC) |
+
+Open both ports inbound on your server and in any cloud firewall or security group in front of it. The RPC port is how your node downloads the chain and how wallets reach it, so a node with only 9400 open cannot be used by others.
+
+The short version:
+
+```bash
+mkdir -p ~/.qubit
+curl -fsSL https://raw.githubusercontent.com/Qubit-Labs-Inc/qubit-chain/main/networks/qubit-testnet-1/genesis.txt -o ~/.qubit/genesis.txt
+qubit-node genesis check ~/.qubit/genesis.txt   # the chain id must match the table above
+scripts/testnet/qubit-testnet.sh init            # makes your key; back it up privately
+scripts/testnet/qubit-testnet.sh start 4 0.0.0.0:9400 \
+  0@16.58.45.220:9400,1@3.134.55.50:9400,2@3.136.101.63:9400,3@3.146.108.206:9400 --join
+```
+
+If the chain id printed by `genesis check` is not the one in the table, stop: you have the wrong file or the wrong network. Steps 4 to 6 of "Joining the testnet" below (get coins, bond, wait for the next epoch) finish the job. Use any seed's RPC address, for example `16.58.45.220:10400`, wherever a step asks for `<seed-rpc>`.
+
+The testnet may be reset with a new genesis and a new chain id when the rules change (see [UPGRADES.md](UPGRADES.md)). If `genesis check` shows a different chain id from the one above, look for an announcement before you assume something is wrong.
 
 All the commands below go through one script, `scripts/testnet/qubit-testnet.sh`, which keeps your files in `~/.qubit`:
 
@@ -35,9 +66,9 @@ Nodes wait `--min-block-seconds` (default 6) between blocks. Leave it alone unle
 
 1. Run `qubit-testnet.sh init`. Send the coordinator your account address, not your key. (The public line is only needed to be in the launch file, which joiners are not.)
 2. Put the coordinator's `genesis.txt` at `~/.qubit/genesis.txt`. Run `qubit-node genesis check ~/.qubit/genesis.txt` and make sure the chain id matches the one the coordinator published.
-3. Start the node as a follower. Pick a number that nobody else uses, starting from the number of genesis validators (5, 6, 7 and so on), and use the coordinator's seed addresses:
+3. Start the node as a follower. Pick a number that nobody else uses, starting from the number of genesis validators (4, 5, 6 and so on), and use the coordinator's seed addresses:
 
-   `qubit-testnet.sh start 5 0.0.0.0:9400 0@IP0:9400,1@IP1:9400,2@IP2:9400,3@IP3:9400 --join`
+   `qubit-testnet.sh start 4 0.0.0.0:9400 0@IP0:9400,1@IP1:9400,2@IP2:9400,3@IP3:9400 --join`
 
    It downloads the chain and follows it. It does not vote yet.
 4. Ask the coordinator to send you coins. Check with `qubit-testnet.sh balance <seed-rpc>`.
