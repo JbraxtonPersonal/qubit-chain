@@ -13,7 +13,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "BUSL-1.1"
-repository = "https://github.com/JbraxtonPersonal/qubit-chain"
+repository = "https://github.com/Qubit-Labs-Inc/qubit-chain"
 
 [workspace.dependencies]
 ml-dsa = { version = "0.1", features = ["getrandom"] }
