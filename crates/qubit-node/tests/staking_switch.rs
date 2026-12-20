@@ -55,6 +55,10 @@ fn spawn_node(id: u8) -> Child {
             "--data-dir",
             data_dir().to_str().unwrap(),
             "--dev-keys",
+            // Dev keys default to no pacing, and at a dozen blocks a second the
+            // first transfer could miss the old-rules window below by luck.
+            "--min-block-seconds",
+            "2",
             "--staking-from",
             &STAKING_FROM.to_string(),
             "--epoch-blocks",

@@ -3,9 +3,11 @@
 //! Frame format: a 4-byte little-endian length prefix followed by an encoded
 //! [`RpcRequest`] or [`RpcResponse`] payload.
 
-use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use qubit_core::codec::{Decode, Encode};
 
@@ -25,9 +27,47 @@ const RPC_CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const RPC_CLIENT_IO_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How long a peer whose connection attempt timed out is left alone. A port
+/// that a firewall silently drops costs the full connect timeout on every try,
+/// and the node tries every peer several times a tick. Left unchecked that
+/// stretched each tick, and with it the block interval, to three times its
+/// length on a network that only opened the gossip port.
+const UNREACHABLE_BACKOFF: Duration = Duration::from_secs(20);
+
+fn recently_unreachable() -> &'static Mutex<HashMap<SocketAddr, Instant>> {
+    static TABLE: OnceLock<Mutex<HashMap<SocketAddr, Instant>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn in_backoff(addr: SocketAddr) -> bool {
+    let mut table = recently_unreachable().lock().unwrap();
+    match table.get(&addr) {
+        Some(since) if since.elapsed() < UNREACHABLE_BACKOFF => true,
+        Some(_) => {
+            table.remove(&addr);
+            false
+        }
+        None => false,
+    }
+}
+
 pub(crate) fn tcp_connect(addr: SocketAddr) -> Result<TcpStream, String> {
-    let stream = TcpStream::connect_timeout(&addr, RPC_CONNECT_TIMEOUT)
-        .map_err(|e| format!("connect {addr}: {e}"))?;
+    if in_backoff(addr) {
+        return Err(format!(
+            "connect {addr}: timed out a moment ago, not retrying yet"
+        ));
+    }
+    let stream = TcpStream::connect_timeout(&addr, RPC_CONNECT_TIMEOUT).map_err(|e| {
+        // Only a timeout means "dropped, will cost the same next time". A
+        // refusal comes back at once, so there is nothing to save by waiting.
+        if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+            recently_unreachable()
+                .lock()
+                .unwrap()
+                .insert(addr, Instant::now());
+        }
+        format!("connect {addr}: {e}")
+    })?;
     stream
         .set_read_timeout(Some(RPC_CLIENT_IO_TIMEOUT))
         .and_then(|_| stream.set_write_timeout(Some(RPC_CLIENT_IO_TIMEOUT)))
@@ -109,5 +149,43 @@ mod tests {
         honest.extend_from_slice(&5u32.to_le_bytes());
         honest.extend_from_slice(b"nope!");
         assert_eq!(decode_error(&honest), "nope!");
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn a_peer_that_just_timed_out_is_skipped_without_waiting() {
+        // Port 1 on a documentation-range address: nothing will answer, and the
+        // table entry is what makes the second call instant.
+        let addr: SocketAddr = "192.0.2.77:1".parse().unwrap();
+        recently_unreachable()
+            .lock()
+            .unwrap()
+            .insert(addr, Instant::now());
+        let started = Instant::now();
+        let err = tcp_connect(addr).unwrap_err();
+        assert!(err.contains("not retrying yet"), "{err}");
+        assert!(started.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_refused_connection_is_not_remembered() {
+        // Nothing listens here, and a refusal comes back at once.
+        let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let _ = tcp_connect(addr);
+        assert!(!in_backoff(addr));
+    }
+
+    #[test]
+    fn the_skip_ends() {
+        let addr: SocketAddr = "192.0.2.78:1".parse().unwrap();
+        recently_unreachable().lock().unwrap().insert(
+            addr,
+            Instant::now() - UNREACHABLE_BACKOFF - Duration::from_secs(1),
+        );
+        assert!(!in_backoff(addr));
     }
 }
