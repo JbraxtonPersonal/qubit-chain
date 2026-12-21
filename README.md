@@ -2,6 +2,8 @@
 
 Post-quantum Layer-1 blockchain (Milestone 1).
 
+**Community:** questions, node help and testnet news are in the Discord: https://discord.gg/AtBUpzhDuM
+
 ## Join the testnet
 
 `qubit-testnet-1` is live and open to new nodes. It is a testnet: the coins have no value, it may be reset, and the code has not been externally audited.
@@ -13,7 +15,7 @@ Post-quantum Layer-1 blockchain (Milestone 1).
 | Launch file | [`networks/qubit-testnet-1/genesis.txt`](networks/qubit-testnet-1/genesis.txt) |
 | Ports to open | 9400 (gossip) and 10400 (RPC), inbound from anywhere |
 
-Step-by-step instructions, including how to get coins and bond stake, are in [docs/RUN_A_NODE.md](docs/RUN_A_NODE.md).
+Step-by-step instructions, including how to get coins and bond stake, are in [docs/RUN_A_NODE.md](docs/RUN_A_NODE.md). Stuck on a step? Ask in the Discord: https://discord.gg/AtBUpzhDuM
 
 ## Crates
 
