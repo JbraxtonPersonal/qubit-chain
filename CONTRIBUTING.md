@@ -4,6 +4,8 @@ Thanks for looking at qubit-chain. This is a post-quantum Layer-1 blockchain wri
 
 ## Before you start
 
+Questions and discussion happen in the Discord: https://discord.gg/AtBUpzhDuM
+
 - **Bugs and small fixes**: open an issue or go straight to a pull request.
 - **Larger changes** (consensus, networking, storage, anything that changes what a valid block is): open an issue first and describe the change. Rule-changing work has extra process, see [docs/UPGRADES.md](docs/UPGRADES.md). A pull request that changes consensus rules without that discussion will be asked to stop.
 - **Security problems**: do not open a public issue. Email the maintainers (see "Reporting a vulnerability" below).
