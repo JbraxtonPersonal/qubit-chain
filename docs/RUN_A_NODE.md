@@ -20,6 +20,8 @@ The public testnet is already running. These are the values to join it:
 
 Open both ports inbound on your server and in any cloud firewall or security group in front of it. The RPC port is how your node downloads the chain and how wallets reach it, so a node with only 9400 open cannot be used by others.
 
+Questions, or stuck on a step? Ask in the Discord: https://discord.gg/AtBUpzhDuM. Send your account address there (never your key file) to get testnet coins.
+
 The short version:
 
 ```bash
