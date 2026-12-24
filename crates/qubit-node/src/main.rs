@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use qubit_network::{GossipIdentity, GossipNode, NodeId, NodeIdentity};
 use qubit_node::observe::{self, registry::HealthRegistry};
+use qubit_node::peer_file::PeerFile;
 use qubit_node::rpc;
-use qubit_node::runtime::NodeRuntime;
+use qubit_node::runtime::{CatchUp, NodeRuntime};
 
 /// Messages from RPC threads waiting for the runtime loop.
 const OUTBOUND_QUEUE_CAPACITY: usize = 4096;
@@ -74,7 +75,7 @@ fn run_node() {
         }
     };
 
-    store.set_keep_blocks(config.keep_blocks);
+    store.set_history(config.history);
 
     // Engine ticks are about two seconds, so round up: 6 seconds is 3 ticks, and
     // the real gap lands between 4 and 6 seconds.
@@ -94,13 +95,21 @@ fn run_node() {
         })
         .collect();
 
-    let seeds = match resolve_seeds(&config.bootstrap, &validator_set) {
+    let peer_file = PeerFile::in_dir(&config.data_dir);
+    let mut seeds = match resolve_seeds(&config.bootstrap, &validator_set) {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, "invalid --bootstrap-peers");
             std::process::exit(1);
         }
     };
+    // Peers met before join the seeds. A seed's address wins: the operator may
+    // have just corrected it.
+    for peer in peer_file.load() {
+        if !seeds.iter().any(|s| s.id == peer.id) {
+            seeds.push(peer);
+        }
+    }
     // Who may steer consensus at startup. The runtime keeps this current as
     // the registry changes.
     let validator_nodes: Vec<NodeId> = engine
@@ -109,10 +118,12 @@ fn run_node() {
         .map(|key| NodeId::from_public_key(&qubit_crypto::DsaPublicKey(*key)))
         .collect();
 
+    // The node key is the validator's consensus key, so peers can verify a
+    // validator's network identity against the validator set alone.
+    let identity = GossipIdentity::new(NodeIdentity::from_seed(material.dsa.seed()));
+    let node_id = identity.node_id();
     let gossip = match GossipNode::bind_with_consensus_senders(
-        // The node key is the validator's consensus key, so peers can verify a
-        // validator's network identity against the validator set alone.
-        GossipIdentity::new(NodeIdentity::from_seed(material.dsa.seed())),
+        identity,
         config.listen,
         seeds,
         config.max_peers,
@@ -125,6 +136,10 @@ fn run_node() {
             std::process::exit(1);
         }
     };
+    tracing::info!(
+        node_id = %node_id,
+        "others can use this node as a peer: <node_id>@<public ip>:<gossip port>"
+    );
     // Bounded: if the runtime falls behind, RPC threads wait here instead of
     // queueing messages without limit. RPC threads are themselves capped.
     let (outbound_tx, outbound_rx) = mpsc::sync_channel(OUTBOUND_QUEUE_CAPACITY);
@@ -155,8 +170,37 @@ fn run_node() {
     }
     thread::sleep(Duration::from_millis(500));
 
-    let runtime = NodeRuntime::new(gossip, consensus, peer_rpcs, store, registry, outbound_rx);
+    let runtime = NodeRuntime::new(
+        gossip,
+        consensus,
+        CatchUp {
+            listed: peer_rpcs,
+            rpc_offset: peer_rpc_offset,
+            checkpoint: config.checkpoint,
+            peer_file,
+        },
+        store,
+        registry,
+        outbound_rx,
+    );
     runtime.run();
+}
+
+/// Print the newest checkpoint every given node agrees on, for `--checkpoint`.
+fn print_checkpoint(args: &[String]) -> Result<(), String> {
+    let [raw] = args else {
+        return Err("usage: qubit-node checkpoint <rpc host:port,...>".into());
+    };
+    let nodes = raw
+        .split(',')
+        .map(|a| a.trim().parse().map_err(|e| format!("{a}: {e}")))
+        .collect::<Result<Vec<SocketAddr>, String>>()?;
+    let answers = rpc::ask_history(&nodes);
+    if answers.len() < nodes.len() {
+        eprintln!("only {} of {} nodes answered", answers.len(), nodes.len());
+    }
+    println!("{}", rpc::agreed_checkpoint(&answers)?);
+    Ok(())
 }
 
 fn main() {
@@ -170,6 +214,13 @@ fn main() {
     }
     if args.len() >= 2 && args[1] == "genesis" {
         if let Err(e) = keys::run_genesis_subcommand() {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.len() >= 2 && args[1] == "checkpoint" {
+        if let Err(e) = print_checkpoint(&args[2..]) {
             eprintln!("error: {e}");
             std::process::exit(1);
         }

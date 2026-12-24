@@ -7,14 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
+use qubit_core::Checkpoint;
 use qubit_crypto::DsaPublicKey;
 use qubit_network::{GossipNode, NetworkMessage, NodeId};
 use qubit_storage::ChainStore;
 
 use crate::observe::registry::HealthRegistry;
 use crate::observe::{self, NodeHealth};
+use crate::peer_file::PeerFile;
 use crate::persistence::persist_finalized;
-use crate::rpc::OutboundMsg;
+use crate::rpc::{OutboundMsg, SyncPeers};
 
 const TICK_INTERVAL: Duration = Duration::from_secs(2);
 const LOOP_IDLE: Duration = Duration::from_millis(50);
@@ -24,10 +26,27 @@ const ABSENCE_FAILURE_THRESHOLD: u8 = 3;
 /// a log-only operator has a continuous heartbeat without noise every tick.
 const HEALTH_LOG_EVERY: u32 = 10;
 
+/// While no block is being finalized here, look for one beyond the operator's
+/// listed peers every N ticks (~16s): those may be the ones that are gone.
+const ASK_EVERYONE_EVERY: u32 = 8;
+/// Most discovered peers asked for blocks at once.
+const MAX_DISCOVERED_SYNC: usize = 16;
+
+/// How this node catches up, from its command line.
+pub struct CatchUp {
+    /// RPC addresses of the peers the operator named.
+    pub listed: Vec<SocketAddr>,
+    /// RPC port minus gossip port. Peers announce only the gossip one.
+    pub rpc_offset: u16,
+    pub checkpoint: Option<Checkpoint>,
+    pub peer_file: PeerFile,
+}
+
 pub struct NodeRuntime {
     pub gossip: GossipNode,
     pub consensus: Arc<Mutex<ConsensusEngine>>,
     pub peer_rpcs: Vec<SocketAddr>,
+    catch_up: CatchUp,
     /// Durable chain store. The node — not the consensus engine — owns
     /// persistence: finalized blocks and their snapshots are written here.
     /// Shared with the RPC server so GetBlock/GetBlockRange read history from
@@ -46,7 +65,7 @@ impl NodeRuntime {
     pub fn new(
         gossip: GossipNode,
         consensus: Arc<Mutex<ConsensusEngine>>,
-        peer_rpcs: Vec<SocketAddr>,
+        catch_up: CatchUp,
         store: Arc<ChainStore>,
         registry: Arc<HealthRegistry>,
         outbound: Receiver<OutboundMsg>,
@@ -54,7 +73,8 @@ impl NodeRuntime {
         Self {
             gossip,
             consensus,
-            peer_rpcs: peer_rpcs.clone(),
+            peer_rpcs: catch_up.listed.clone(),
+            catch_up,
             store,
             registry,
             outbound,
@@ -68,8 +88,7 @@ impl NodeRuntime {
         tracing::info!(peer_rpcs = ?self.peer_rpcs, "runtime peer-rpc targets initialized");
 
         // Catch up blocks missed while offline before joining live consensus.
-        let startup_events =
-            crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs, &self.store);
+        let startup_events = self.catch_up(true);
         dispatch_events(
             &self.gossip,
             &self.peer_rpcs,
@@ -102,6 +121,27 @@ impl NodeRuntime {
 
             std::thread::sleep(LOOP_IDLE);
         }
+    }
+
+    fn catch_up(&self, ask_everyone: bool) -> Vec<ConsensusEvent> {
+        let discovered: Vec<SocketAddr> = self
+            .gossip
+            .known_peers()
+            .iter()
+            .map(|p| {
+                let port = p.addr.port().saturating_add(self.catch_up.rpc_offset);
+                SocketAddr::new(p.addr.ip(), port)
+            })
+            .filter(|rpc| !self.catch_up.listed.contains(rpc))
+            .take(MAX_DISCOVERED_SYNC)
+            .collect();
+        let peers = SyncPeers {
+            listed: &self.catch_up.listed,
+            discovered: &discovered,
+            ask_everyone,
+            checkpoint: self.catch_up.checkpoint,
+        };
+        crate::rpc::sync_from_peers(&self.consensus, peers, &self.store)
     }
 
     fn drain_outbound(&self) {
@@ -186,8 +226,12 @@ impl NodeRuntime {
         let tick = self.tick_count.get().wrapping_add(1);
         self.tick_count.set(tick);
 
-        let mut events =
-            crate::rpc::sync_from_peer_rpcs(&self.consensus, &self.peer_rpcs, &self.store);
+        // A chain that never started here is not counted as stalled.
+        let stuck = self.registry.is_finalization_stalled()
+            || self.consensus.lock().unwrap().finalized_height() == 0;
+        let ask_everyone = tick % ASK_EVERYONE_EVERY == 0 && stuck;
+        let mut events = self.catch_up(ask_everyone);
+        self.catch_up.peer_file.save(&self.gossip.known_peers());
 
         self.probe_absent_peers(&mut events);
 

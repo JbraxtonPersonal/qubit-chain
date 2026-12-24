@@ -244,6 +244,14 @@ impl GossipNode {
             .unwrap_or_default()
     }
 
+    /// Every dialable peer in the discovery book, connected or not.
+    pub fn known_peers(&self) -> Vec<PeerInfo> {
+        self.book
+            .lock()
+            .map(|book| book.known_peers())
+            .unwrap_or_default()
+    }
+
     /// Count of known dialable peers in the discovery book.
     pub fn known_peer_count(&self) -> usize {
         self.book.lock().map(|book| book.known_count()).unwrap_or(0)

@@ -15,6 +15,8 @@ use qubit_core::account::Address;
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
 use qubit_core::transaction::SignedTransaction;
+use qubit_core::CoreError;
+use qubit_storage::{HistoryInfo, StateCopy, STATE_COPIES};
 
 use crate::observe::NodeHealth;
 
@@ -219,6 +221,57 @@ pub fn rpc_get_block_range(rpc: SocketAddr, start: u64, count: u16) -> Result<Ve
             }
             Ok(blocks)
         }
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
+/// How far back a peer's blocks go and which state copies it offers.
+pub fn rpc_get_history(rpc: SocketAddr) -> Result<HistoryInfo, String> {
+    let resp = rpc_call(rpc, &RpcRequest::GetHistory)?;
+    match resp.first() {
+        Some(14) => decode_history(&resp[1..]).map_err(|e| format!("decode: {e:?}")),
+        Some(2) => Err(decode_error(&resp)),
+        _ => Err("unexpected rpc response".into()),
+    }
+}
+
+fn decode_history(buf: &[u8]) -> Result<HistoryInfo, CoreError> {
+    let (oldest_block, mut off) = u64::decode(buf)?;
+    let (count, n) = u32::decode(&buf[off..])?;
+    off += n;
+    // Nodes keep a fixed small number, so more than that is not one of ours.
+    if u64::from(count) > STATE_COPIES {
+        return Err(CoreError::InvalidEncoding);
+    }
+    let mut states = Vec::new();
+    for _ in 0..count {
+        let (height, n) = u64::decode(&buf[off..])?;
+        off += n;
+        let (block_hash, n) = <[u8; 32]>::decode(&buf[off..])?;
+        off += n;
+        let (pieces, n) = u32::decode(&buf[off..])?;
+        off += n;
+        states.push(StateCopy {
+            height,
+            block_hash,
+            pieces,
+        });
+    }
+    Ok(HistoryInfo {
+        oldest_block,
+        states,
+    })
+}
+
+pub(crate) fn rpc_get_state_piece(
+    rpc: SocketAddr,
+    height: u64,
+    piece: u32,
+) -> Result<Vec<u8>, String> {
+    let mut resp = rpc_call(rpc, &RpcRequest::GetStatePiece { height, piece })?;
+    match resp.first() {
+        Some(15) => Ok(resp.split_off(1)),
         Some(2) => Err(decode_error(&resp)),
         _ => Err("unexpected rpc response".into()),
     }
