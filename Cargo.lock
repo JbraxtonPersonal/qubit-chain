@@ -511,6 +511,7 @@ name = "qubit-storage"
 version = "0.1.0"
 dependencies = [
  "qubit-core",
+ "qubit-crypto",
  "redb",
  "tempfile",
 ]

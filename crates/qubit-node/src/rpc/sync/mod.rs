@@ -68,7 +68,12 @@ pub fn sync_from_peer_rpcs(
             drain_peer(consensus, store, peer, peer_head, &mut events);
         }
         if consensus.lock().unwrap().finalized_height() <= before_pass {
-            break; // no peer could extend us this pass; done
+            tracing::warn!(
+                need_height = before_pass + 1,
+                "sync: no reachable peer could supply the next block; peers running \
+                 --keep-blocks delete old ones, so add a peer that keeps the full chain"
+            );
+            break;
         }
     }
 
