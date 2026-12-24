@@ -83,15 +83,35 @@ macro_rules! db_err {
     };
 }
 
+/// Default cap on redb's in-memory page cache (64 MiB).
+pub const DEFAULT_DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Crash-safe, redb-backed chain store.
 pub struct ChainStore {
     db: Database,
 }
 
 impl ChainStore {
-    /// Open (or create) a store at `path`. The parent directory must exist.
+    /// Open (or create) a store at `path` with the default page-cache cap
+    /// ([`DEFAULT_DB_CACHE_BYTES`]). The parent directory must exist.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let db = Database::create(path).map_err(db_err!("create database"))?;
+        Self::open_with_cache(path, DEFAULT_DB_CACHE_BYTES)
+    }
+
+    /// Like [`ChainStore::open`] but with an explicit redb page-cache cap.
+    ///
+    /// redb's own default is 1 GiB, which on a small validator host grows
+    /// with the database until the kernel OOM-kills the node (testnet
+    /// outage, Dec 2026). The cache only speeds up reads, so capping it
+    /// costs nothing in correctness.
+    pub fn open_with_cache(
+        path: impl AsRef<Path>,
+        cache_bytes: usize,
+    ) -> Result<Self, StorageError> {
+        let db = Database::builder()
+            .set_cache_size(cache_bytes)
+            .create(path)
+            .map_err(db_err!("create database"))?;
         // Ensure tables exist so first-run reads don't error on a missing table.
         let write = db.begin_write().map_err(db_err!("begin init txn"))?;
         {
@@ -718,5 +738,11 @@ mod tests {
         let (genesis, snap) = genesis_snapshot();
         store.commit_block(&genesis, &snap).unwrap();
         assert_eq!(store.durable_height().unwrap(), Some(0));
+    }
+    #[test]
+    fn open_with_small_cache_roundtrips() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = ChainStore::open_with_cache(tmp.path(), 1024 * 1024).unwrap();
+        assert!(store.load_snapshot().unwrap().is_none());
     }
 }
