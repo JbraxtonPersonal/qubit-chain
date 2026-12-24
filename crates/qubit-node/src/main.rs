@@ -74,6 +74,8 @@ fn run_node() {
         }
     };
 
+    store.set_keep_blocks(config.keep_blocks);
+
     // Engine ticks are about two seconds, so round up: 6 seconds is 3 ticks, and
     // the real gap lands between 4 and 6 seconds.
     engine.set_min_block_ticks(config.min_block_seconds.div_ceil(2) as u32);

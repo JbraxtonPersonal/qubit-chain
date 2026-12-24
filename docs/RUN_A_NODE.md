@@ -79,6 +79,16 @@ Nodes wait `--min-block-seconds` (default 6) between blocks. Leave it alone unle
 
 Withdrawing stake takes the unbonding period, 21 days on the real settings.
 
+## Disk space
+
+Post-quantum signatures are large (about 3.3 KB each), so blocks take space even when they are empty. With four validators, expect roughly 250 MB a day if you keep the whole chain, and more as validators join.
+
+If you do not want to keep it all, add `--keep-blocks <number>` to the end of the start command. The node still checks every block, then deletes all but the newest ones (at least 1000). For example, `--keep-blocks 50000` keeps about three days and stays near 1 GB. Three things to know first:
+
+- Deleted blocks are gone from that node. To get them back it has to sync again from the start.
+- The database file does not shrink. The space inside it is reused, so it stops growing.
+- A new node downloads the chain from block 1, so **at least one node that others can reach must keep everything**. Without one, nobody new can join. A node that only finds peers with deleted history logs `no reachable peer could supply the next block`.
+
 ## What is not here yet
 
 - A public seed server, a block explorer and a faucet. Until they exist the coordinator sends coins by hand.
