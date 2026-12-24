@@ -13,6 +13,15 @@
 //! enabled. This guarantees a restarted node never observes a block whose
 //! height is ahead of (or behind) the persisted state snapshot.
 //!
+//! # What is kept
+//! A block carries its own finality certificate and also the one of the block
+//! before it. ML-DSA signatures make each copy about 3.3 KB per validator, so
+//! once a block has a successor its own copy is dropped and
+//! [`ChainStore::load_block`] rebuilds it from the successor. Full history
+//! stays available and verifiable. A node may also delete old blocks entirely
+//! (see [`ChainStore::set_keep_blocks`]); that is off by default because a new
+//! node can only sync from a peer that still has every block.
+//!
 //! # Schema versioning
 //! Every [`ChainSnapshot`] is prefixed with [`SCHEMA_VERSION`]. Loading a
 //! snapshot with an unknown version fails loudly rather than silently
@@ -20,9 +29,11 @@
 //! finalization, genesis distribution, contract state, etc.).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
+use qubit_core::protocol::STAKING_VERSION;
 use qubit_core::{CoreError, ProposalRecord, ValidatorSetKeys, VoteRecord, VoteSlot};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -45,6 +56,17 @@ const VOTE_JOURNAL_TABLE: TableDefinition<u128, &[u8]> = TableDefinition::new("v
 const SNAPSHOT_KEY: &str = "chain_snapshot";
 /// Meta key for the durably-embedded validator set (written once, at genesis).
 const VALIDATOR_SET_KEY: &str = "validator_set";
+
+/// Meta key for the next height whose duplicate certificate is still to be
+/// dropped (u64, little endian). Lets a store written before this existed be
+/// worked through a little at a time.
+const CERT_CURSOR_KEY: &str = "cert_cursor";
+
+/// Old blocks tidied per commit. More than one, so a store with a backlog
+/// catches up while the chain runs; bounded, so no single commit is slow.
+const CERTS_PER_COMMIT: u64 = 16;
+/// Old blocks deleted per commit when history is limited. Same reasoning.
+const DELETES_PER_COMMIT: usize = 64;
 
 /// Errors from the storage layer.
 #[derive(Debug)]
@@ -89,6 +111,73 @@ pub const DEFAULT_DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Crash-safe, redb-backed chain store.
 pub struct ChainStore {
     db: Database,
+    /// How many recent blocks to keep; zero keeps all of them.
+    keep_blocks: AtomicU64,
+}
+
+/// Whether `next` proves `block` final to anyone who asks, so that `block`'s own
+/// certificate need not be stored.
+///
+/// Under staking both certificates are checked against the same epoch set by
+/// the same rules. Before staking they are not quite: a validator slashed by
+/// `block` may appear in the later copy and would be refused in `block`'s own.
+/// There the copy is dropped only when it adds no signer.
+fn next_certifies(block: &Block, next: &Block) -> bool {
+    let votes = &next.last_commit_precommits;
+    next.header.prev_hash == block.hash()
+        && !votes.is_empty()
+        && (block.header.protocol_version >= STAKING_VERSION
+            || votes.iter().all(|v| {
+                block
+                    .commit_participants
+                    .contains(v.vote.validator as usize)
+            }))
+}
+
+/// Put back the certificate dropped from `block`, using the copy in `next`.
+fn restore_certificate(block: &mut Block, next: &Block) {
+    // The stored bitmap keeps its length (it depends on the size of the
+    // validator set); only the marks change to match the signatures.
+    for id in block.commit_participants.ids().collect::<Vec<_>>() {
+        block.commit_participants.clear(id);
+    }
+    for signed in &next.last_commit_precommits {
+        block
+            .commit_participants
+            .set(signed.vote.validator as usize);
+    }
+    block.commit_precommits = next.last_commit_precommits.clone();
+}
+
+/// Decode the block stored at `height`, exactly as stored.
+fn read_stored(
+    blocks: &impl ReadableTable<u64, &'static [u8]>,
+    height: u64,
+) -> Result<Option<Block>, StorageError> {
+    match blocks.get(height).map_err(db_err!("get block"))? {
+        Some(v) => {
+            let (block, _) = Block::decode(v.value()).map_err(StorageError::Decode)?;
+            Ok(Some(block))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Decode the block at `height` with its certificate, wherever that is stored.
+fn read_whole(
+    blocks: &impl ReadableTable<u64, &'static [u8]>,
+    height: u64,
+) -> Result<Option<Block>, StorageError> {
+    let Some(mut block) = read_stored(blocks, height)? else {
+        return Ok(None);
+    };
+    // Genesis has no certificate to restore.
+    if height > 0 && block.commit_precommits.is_empty() {
+        if let Some(next) = read_stored(blocks, height + 1)? {
+            restore_certificate(&mut block, &next);
+        }
+    }
+    Ok(Some(block))
 }
 
 impl ChainStore {
@@ -126,7 +215,19 @@ impl ChainStore {
                 .map_err(db_err!("open vote journal table"))?;
         }
         write.commit().map_err(db_err!("commit init txn"))?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            keep_blocks: AtomicU64::new(0),
+        })
+    }
+
+    /// Keep only the newest `keep` blocks (and genesis), deleting older ones as
+    /// the chain advances. `None` keeps everything.
+    ///
+    /// The deleted blocks are gone from this node for good, and it can no
+    /// longer serve them to a node that is syncing.
+    pub fn set_keep_blocks(&self, keep: Option<u64>) {
+        self.keep_blocks.store(keep.unwrap_or(0), Ordering::Relaxed);
     }
 
     /// Persist a finalized block and the resulting state snapshot ATOMICALLY.
@@ -216,6 +317,55 @@ impl ChainStore {
                 .map_err(db_err!("open meta table"))?;
             meta.insert(SNAPSHOT_KEY, snapshot_bytes.as_slice())
                 .map_err(db_err!("insert snapshot"))?;
+
+            let height = block.header.height;
+            let keep = self.keep_blocks.load(Ordering::Relaxed);
+            let oldest_kept = if keep == 0 {
+                1
+            } else {
+                height.saturating_sub(keep - 1).max(1)
+            };
+            let too_old: Vec<u64> = blocks
+                .range(1..oldest_kept)
+                .map_err(db_err!("scan old blocks"))?
+                .take(DELETES_PER_COMMIT)
+                .map(|entry| entry.map(|(h, _)| h.value()))
+                .collect::<Result<_, _>>()
+                .map_err(db_err!("read old blocks"))?;
+            for old in too_old {
+                blocks.remove(old).map_err(db_err!("delete old block"))?;
+            }
+
+            // Only blocks that have a successor on disk, so never the tip: the
+            // node needs the tip's own certificate to build the next proposal.
+            let cursor = match meta
+                .get(CERT_CURSOR_KEY)
+                .map_err(db_err!("get certificate cursor"))?
+            {
+                Some(v) => u64::from_le_bytes(v.value().try_into().map_err(|_| {
+                    StorageError::InconsistentStore("malformed certificate cursor".into())
+                })?),
+                None => 1,
+            }
+            .max(oldest_kept);
+            let end = height.min(cursor.saturating_add(CERTS_PER_COMMIT));
+            for old in cursor..end {
+                let (Some(mut stored), Some(next)) =
+                    (read_stored(&blocks, old)?, read_stored(&blocks, old + 1)?)
+                else {
+                    continue;
+                };
+                if !stored.commit_precommits.is_empty() && next_certifies(&stored, &next) {
+                    stored.commit_precommits.clear();
+                    let mut bytes = Vec::new();
+                    stored.encode(&mut bytes);
+                    blocks
+                        .insert(old, bytes.as_slice())
+                        .map_err(db_err!("rewrite block"))?;
+                }
+            }
+            meta.insert(CERT_CURSOR_KEY, end.max(cursor).to_le_bytes().as_slice())
+                .map_err(db_err!("insert certificate cursor"))?;
 
             // Votes for this height and below can no longer matter once the
             // block is final; dropping them atomically with the block keeps the
@@ -453,13 +603,7 @@ impl ChainStore {
         let blocks = read
             .open_table(BLOCKS_TABLE)
             .map_err(db_err!("open blocks table"))?;
-        match blocks.get(height).map_err(db_err!("get block"))? {
-            Some(v) => {
-                let (block, _) = Block::decode(v.value()).map_err(StorageError::Decode)?;
-                Ok(Some(block))
-            }
-            None => Ok(None),
-        }
+        read_whole(&blocks, height)
     }
 
     /// Load the contiguous chain `0..=up_to`, verifying every block is present.
@@ -480,11 +624,8 @@ impl ChainStore {
             .map_err(db_err!("open blocks table"))?;
         let mut chain = Vec::with_capacity(up_to as usize + 1);
         for height in 0..=up_to {
-            match blocks.get(height).map_err(db_err!("get block"))? {
-                Some(v) => {
-                    let (block, _) = Block::decode(v.value()).map_err(StorageError::Decode)?;
-                    chain.push(block);
-                }
+            match read_whole(&blocks, height)? {
+                Some(block) => chain.push(block),
                 None => {
                     return Err(StorageError::InconsistentStore(format!(
                         "missing block at height {height} (chain claims height {up_to})"
@@ -739,10 +880,154 @@ mod tests {
         store.commit_block(&genesis, &snap).unwrap();
         assert_eq!(store.durable_height().unwrap(), Some(0));
     }
+
     #[test]
     fn open_with_small_cache_roundtrips() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let store = ChainStore::open_with_cache(tmp.path(), 1024 * 1024).unwrap();
         assert!(store.load_snapshot().unwrap().is_none());
+    }
+
+    fn precommits(block: &Block, signers: &[u8]) -> Vec<qubit_core::SignedVote> {
+        signers
+            .iter()
+            .map(|&validator| qubit_core::SignedVote {
+                vote: qubit_core::Vote {
+                    vote_type: qubit_core::VoteType::Precommit,
+                    height: block.header.height,
+                    round: 0,
+                    block_hash: block.hash(),
+                    validator,
+                },
+                signature: [validator; qubit_crypto::DSA_SIG_LEN],
+            })
+            .collect()
+    }
+
+    /// Commit heights 1..=`tip` on top of what is stored. Each block is final
+    /// by `own` signers, and the next block's proposer saw it signed by `seen`.
+    fn extend(store: &ChainStore, version: u32, tip: u64, own: &[u8], seen: &[u8]) -> Vec<Block> {
+        let mut snap = store.load_snapshot().unwrap().unwrap();
+        let mut prev = store.load_block(snap.finalized_height).unwrap().unwrap();
+        let mut written = Vec::new();
+        for height in prev.header.height + 1..=tip {
+            let mut block = prev.clone();
+            block.header.protocol_version = version;
+            block.header.height = height;
+            block.header.prev_hash = prev.hash();
+            block.last_commit_precommits = if height > 1 {
+                precommits(&prev, seen)
+            } else {
+                Vec::new()
+            };
+            block.commit_participants = qubit_core::ValidatorBitmap::empty(4);
+            for &id in own {
+                block.commit_participants.set(id as usize);
+            }
+            block.commit_precommits = precommits(&block, own);
+            snap.finalized_height = height;
+            snap.last_finalized_hash = block.hash();
+            store.commit_block(&block, &snap).unwrap();
+            written.push(block.clone());
+            prev = block;
+        }
+        written
+    }
+
+    fn store_with_genesis(tmp: &tempfile::NamedTempFile) -> ChainStore {
+        let store = ChainStore::open(tmp.path()).unwrap();
+        let (genesis, snap) = genesis_snapshot();
+        store.commit_block(&genesis, &snap).unwrap();
+        store
+    }
+
+    /// The block exactly as it sits on disk.
+    fn stored(store: &ChainStore, height: u64) -> Option<Block> {
+        let read = store.db.begin_read().unwrap();
+        read_stored(&read.open_table(BLOCKS_TABLE).unwrap(), height).unwrap()
+    }
+
+    #[test]
+    fn each_certificate_is_stored_once_and_read_back_whole() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = store_with_genesis(&tmp);
+        let written = extend(&store, STAKING_VERSION, 6, &[0, 1, 2, 3], &[0, 1, 2, 3]);
+        for block in &written {
+            let height = block.header.height;
+            let dropped = stored(&store, height).unwrap().commit_precommits.is_empty();
+            assert_eq!(dropped, height < 6, "height {height}");
+            assert_eq!(&store.load_block(height).unwrap().unwrap(), block);
+        }
+        assert_eq!(store.load_chain(6).unwrap()[1..], written[..]);
+    }
+
+    #[test]
+    fn a_rebuilt_certificate_names_the_signers_it_really_has() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = store_with_genesis(&tmp);
+        // This node saw 0, 1, 2 sign; the next proposer saw 1, 2, 3.
+        extend(&store, STAKING_VERSION, 3, &[0, 1, 2], &[1, 2, 3]);
+        let block = store.load_block(1).unwrap().unwrap();
+        assert_eq!(
+            block.commit_participants.ids().collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(block.commit_precommits, precommits(&block, &[1, 2, 3]));
+        assert!(block.commit_participants.is_canonical_for(4));
+    }
+
+    #[test]
+    fn before_staking_a_copy_with_an_extra_signer_does_not_replace_the_original() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = store_with_genesis(&tmp);
+        let written = extend(&store, STAKING_VERSION - 1, 3, &[0, 1, 2], &[1, 2, 3]);
+        assert_eq!(stored(&store, 1).unwrap(), written[0]);
+    }
+
+    #[test]
+    fn a_store_from_before_this_existed_is_worked_through() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = store_with_genesis(&tmp);
+        let written = extend(&store, STAKING_VERSION, 40, &[0, 1, 2], &[0, 1, 2]);
+        // Put the store back the way an older build leaves it.
+        let write = store.db.begin_write().unwrap();
+        {
+            let mut blocks = write.open_table(BLOCKS_TABLE).unwrap();
+            for block in &written {
+                let mut bytes = Vec::new();
+                block.encode(&mut bytes);
+                blocks
+                    .insert(block.header.height, bytes.as_slice())
+                    .unwrap();
+            }
+            let mut meta = write.open_table(META_TABLE).unwrap();
+            meta.remove(CERT_CURSOR_KEY).unwrap();
+        }
+        write.commit().unwrap();
+
+        extend(&store, STAKING_VERSION, 44, &[0, 1, 2], &[0, 1, 2]);
+        for height in 1..44 {
+            let block = stored(&store, height).unwrap();
+            assert!(block.commit_precommits.is_empty(), "height {height}");
+        }
+        assert_eq!(store.load_chain(40).unwrap()[1..], written[..]);
+    }
+
+    #[test]
+    fn limited_history_deletes_old_blocks_but_not_genesis() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = store_with_genesis(&tmp);
+        let mut written = extend(&store, STAKING_VERSION, 100, &[0, 1, 2], &[0, 1, 2]);
+        store.set_keep_blocks(Some(5));
+        written.extend(extend(&store, STAKING_VERSION, 110, &[0, 1, 2], &[0, 1, 2]));
+
+        assert!(store.load_block(0).unwrap().is_some());
+        for height in 1..=105 {
+            assert_eq!(store.load_block(height).unwrap(), None, "height {height}");
+        }
+        for block in &written[105..] {
+            let height = block.header.height;
+            assert_eq!(&store.load_block(height).unwrap().unwrap(), block);
+        }
     }
 }

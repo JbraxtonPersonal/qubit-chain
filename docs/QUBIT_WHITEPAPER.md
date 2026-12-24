@@ -100,7 +100,7 @@ Locked and vesting coins can be bonded and earn issuance, but they carry no voti
 - Block timestamps, and with them an enforced minimum block interval, are not built.
 - Downtime is not penalized. Delegation is not built. Governance is not built.
 - There is no smart-contract layer. It is planned to be added progressively, not before it can be reviewed.
-- Chain state will grow with usage and there is no pruning yet.
+- Chain state will grow with usage. A node can delete old blocks (`--keep-blocks`), but a new node still syncs from the first block, so some nodes must keep the full history until a node can start from a verified snapshot.
 
 **Governance.** Not built. When it is, the weight will be bonded stake counted linearly, with the per-validator cap, a supermajority and a delay on changes. The genesis supply and the uncapped issuance design are not meant to be governable.
 

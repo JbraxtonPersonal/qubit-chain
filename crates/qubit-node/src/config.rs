@@ -9,6 +9,9 @@ use qubit_core::{ValidatorSetKeys, VALIDATOR_COUNT};
 /// Seconds between blocks on a real network. Every time-based number in the
 /// staking and issuance rules is sized for this.
 const DEFAULT_MIN_BLOCK_SECONDS: u64 = 6;
+/// Fewest recent blocks a node may keep. A peer that was briefly offline has to
+/// find the blocks it missed somewhere.
+const MIN_KEEP_BLOCKS: u64 = 1_000;
 
 use qubit_network::{NodeId, PeerId, PeerInfo, DEFAULT_MAX_CONNECTIONS};
 
@@ -73,6 +76,8 @@ pub struct NodeConfig {
     /// Seconds between blocks. Zero proposes as fast as votes arrive.
     pub min_block_seconds: u64,
     pub data_dir: PathBuf,
+    /// Recent blocks to keep on disk; `None` keeps the whole chain.
+    pub keep_blocks: Option<u64>,
     /// Always-on metrics/health HTTP endpoint (`/metrics`, `/healthz`).
     pub metrics: SocketAddr,
     pub key_mode: KeyMode,
@@ -102,6 +107,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut max_peers = DEFAULT_MAX_CONNECTIONS;
     let mut min_block_seconds: Option<u64> = None;
     let mut data_dir: Option<PathBuf> = None;
+    let mut keep_blocks: Option<u64> = None;
     let mut metrics: Option<SocketAddr> = None;
     let mut dev_keys = false;
     let mut dev_validators = qubit_core::VALIDATOR_COUNT;
@@ -166,6 +172,18 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --data-dir value")?;
                 data_dir = Some(PathBuf::from(raw));
+            }
+            "--keep-blocks" => {
+                i += 1;
+                let keep: u64 = args
+                    .get(i)
+                    .ok_or("missing --keep-blocks value")?
+                    .parse()
+                    .map_err(|_| "invalid --keep-blocks")?;
+                if keep < MIN_KEEP_BLOCKS {
+                    return Err(format!("--keep-blocks must be at least {MIN_KEEP_BLOCKS}"));
+                }
+                keep_blocks = Some(keep);
             }
             "--metrics-addr" => {
                 i += 1;
@@ -296,6 +314,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
             DEFAULT_MIN_BLOCK_SECONDS
         }),
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
+        keep_blocks,
         metrics,
         key_mode,
         network,
@@ -360,6 +379,7 @@ pub fn print_node_help() {
          --peers           DEPRECATED: positional gossip addresses (ids implied by order)\n  \
          --max-peers       Max simultaneous peer connections (default 32)\n  \
          --data-dir        Durable state directory (default ./qubit-data)\n  \
+         --keep-blocks     Recent blocks to keep, at least 1000 (default: keep the whole chain)\n  \
          --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
