@@ -5,6 +5,7 @@
 //! Split by concern:
 //! - [`head`]  — pure peer-head gathering/ordering (no agreement gate; see there).
 //! - [`fetch`] — batched block fetch with single-block fallback.
+//! - [`checkpoint`] — starting from a state copy when the next block is gone.
 //!
 //! # Safety model
 //! Every fetched block is verified by [`ConsensusEngine::catch_up_block`] — the
@@ -21,59 +22,89 @@
 //! pass over all ahead-peers makes no progress, so it both follows a moving tip
 //! and terminates promptly once caught up.
 
+mod checkpoint;
 mod fetch;
 mod head;
+pub use checkpoint::{agreed_checkpoint, ask_history};
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
 use qubit_core::block::Block;
+use qubit_core::Checkpoint;
 use qubit_storage::ChainStore;
 
 use crate::rpc::client::rpc_get_status;
 use head::{syncable_peers, PeerHead};
 
-pub fn sync_from_peer_rpcs(
+/// Who to catch up from.
+#[derive(Clone, Copy)]
+pub struct SyncPeers<'a> {
+    /// Peers the operator named.
+    pub listed: &'a [SocketAddr],
+    /// Peers learned from other peers. They serve blocks as well as any, so
+    /// the network does not depend on the listed ones staying up.
+    pub discovered: &'a [SocketAddr],
+    /// Ask the discovered peers from the start. Otherwise they are asked only
+    /// when a listed peer is ahead but cannot help: each question can cost a
+    /// timeout, and a node that is keeping up should not pay that for strangers.
+    pub ask_everyone: bool,
+    /// Where to start if the next block is gone, when the operator said so.
+    pub checkpoint: Option<Checkpoint>,
+}
+
+pub fn sync_from_peers(
     consensus: &Arc<Mutex<ConsensusEngine>>,
-    peer_rpcs: &[SocketAddr],
+    peers: SyncPeers,
     store: &ChainStore,
 ) -> Vec<ConsensusEvent> {
     let mut events = Vec::new();
     let start_height = consensus.lock().unwrap().finalized_height();
     let mut logged_start = false;
+    let mut everyone = peers.ask_everyone;
 
     // Passes follow a moving tip (live finalization during a long sync) and end
     // as soon as no ahead-peer can extend our verified chain any further.
     loop {
         let local = consensus.lock().unwrap().finalized_height();
-        let peers = syncable_peers(&gather_heads(peer_rpcs), local);
-        if peers.is_empty() {
+        let mut heads = gather_heads(peers.listed);
+        if everyone {
+            heads.extend(gather_heads(peers.discovered));
+        }
+        let ahead = syncable_peers(&heads, local);
+        if ahead.is_empty() {
             break;
         }
 
         if !logged_start {
-            let target = peers.iter().map(|(_, h)| *h).max().unwrap_or(local);
+            let target = ahead.iter().map(|(_, h)| *h).max().unwrap_or(local);
             tracing::info!(
                 from_height = local,
                 target_height = target,
-                peers = peers.len(),
+                peers = ahead.len(),
                 "sync started"
             );
             logged_start = true;
         }
 
-        let before_pass = local;
-        for (peer, peer_head) in peers {
-            drain_peer(consensus, store, peer, peer_head, &mut events);
+        for (peer, peer_head) in &ahead {
+            drain_peer(consensus, store, *peer, *peer_head, &mut events);
         }
-        if consensus.lock().unwrap().finalized_height() <= before_pass {
-            tracing::warn!(
-                need_height = before_pass + 1,
-                "sync: no reachable peer could supply the next block; peers running \
-                 --keep-blocks delete old ones, so add a peer that keeps the full chain"
-            );
-            break;
+        if consensus.lock().unwrap().finalized_height() > local {
+            continue;
+        }
+        if !everyone {
+            everyone = true;
+            continue;
+        }
+        let ahead: Vec<SocketAddr> = ahead.into_iter().map(|(peer, _)| peer).collect();
+        match checkpoint::jump(consensus, store, &ahead, peers.listed, peers.checkpoint) {
+            Ok(more) => events.extend(more),
+            Err(reason) => {
+                tracing::warn!(need_height = local + 1, %reason, "sync: cannot catch up yet");
+                break;
+            }
         }
     }
 
@@ -159,18 +190,24 @@ fn apply_verified_block(
 }
 
 fn gather_heads(peer_rpcs: &[SocketAddr]) -> Vec<PeerHead> {
-    peer_rpcs
-        .iter()
-        .filter_map(|peer| {
-            rpc_get_status(*peer)
-                .ok()
-                .map(|(height, state_root)| PeerHead {
-                    peer: *peer,
+    // At once, so that silent peers cost one timeout and not one each.
+    std::thread::scope(|scope| {
+        let asked: Vec<_> = peer_rpcs
+            .iter()
+            .map(|peer| (*peer, scope.spawn(|| rpc_get_status(*peer))))
+            .collect();
+        asked
+            .into_iter()
+            .filter_map(|(peer, answer)| {
+                let (height, state_root) = answer.join().ok()?.ok()?;
+                Some(PeerHead {
+                    peer,
                     height,
                     state_root,
                 })
-        })
-        .collect()
+            })
+            .collect()
+    })
 }
 
 /// Ensure the engine has a live working height once catch-up settles.

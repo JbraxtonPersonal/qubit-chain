@@ -5,13 +5,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use qubit_core::{ValidatorSetKeys, VALIDATOR_COUNT};
+use qubit_core::{Checkpoint, ValidatorSetKeys, VALIDATOR_COUNT};
+use qubit_storage::{HistoryPolicy, STATE_COPY_EVERY};
 /// Seconds between blocks on a real network. Every time-based number in the
 /// staking and issuance rules is sized for this.
 const DEFAULT_MIN_BLOCK_SECONDS: u64 = 6;
-/// Fewest recent blocks a node may keep. A peer that was briefly offline has to
-/// find the blocks it missed somewhere.
-const MIN_KEEP_BLOCKS: u64 = 1_000;
 
 use qubit_network::{NodeId, PeerId, PeerInfo, DEFAULT_MAX_CONNECTIONS};
 
@@ -76,8 +74,9 @@ pub struct NodeConfig {
     /// Seconds between blocks. Zero proposes as fast as votes arrive.
     pub min_block_seconds: u64,
     pub data_dir: PathBuf,
-    /// Recent blocks to keep on disk; `None` keeps the whole chain.
-    pub keep_blocks: Option<u64>,
+    pub history: HistoryPolicy,
+    /// Where to start if peers no longer have the block this node needs.
+    pub checkpoint: Option<Checkpoint>,
     /// Always-on metrics/health HTTP endpoint (`/metrics`, `/healthz`).
     pub metrics: SocketAddr,
     pub key_mode: KeyMode,
@@ -107,7 +106,8 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut max_peers = DEFAULT_MAX_CONNECTIONS;
     let mut min_block_seconds: Option<u64> = None;
     let mut data_dir: Option<PathBuf> = None;
-    let mut keep_blocks: Option<u64> = None;
+    let mut history = HistoryPolicy::default();
+    let mut checkpoint: Option<Checkpoint> = None;
     let mut metrics: Option<SocketAddr> = None;
     let mut dev_keys = false;
     let mut dev_validators = qubit_core::VALIDATOR_COUNT;
@@ -175,15 +175,23 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
             }
             "--keep-blocks" => {
                 i += 1;
-                let keep: u64 = args
+                history.keep_blocks = match args.get(i).ok_or("missing --keep-blocks value")? {
+                    all if all == "all" => None,
+                    n => Some(n.parse().map_err(|_| "invalid --keep-blocks")?),
+                };
+            }
+            "--state-every" => {
+                i += 1;
+                history.state_every = args
                     .get(i)
-                    .ok_or("missing --keep-blocks value")?
+                    .ok_or("missing --state-every value")?
                     .parse()
-                    .map_err(|_| "invalid --keep-blocks")?;
-                if keep < MIN_KEEP_BLOCKS {
-                    return Err(format!("--keep-blocks must be at least {MIN_KEEP_BLOCKS}"));
-                }
-                keep_blocks = Some(keep);
+                    .map_err(|_| "invalid --state-every")?;
+            }
+            "--checkpoint" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --checkpoint value")?;
+                checkpoint = Some(raw.parse().map_err(|e| format!("--checkpoint: {e}"))?);
             }
             "--metrics-addr" => {
                 i += 1;
@@ -282,6 +290,16 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         return Err("--staking-from and --epoch-blocks need --dev-keys".into());
     }
 
+    // Nodes compare state copies taken at the same heights, so on a real network
+    // the spacing is not up to the operator.
+    if history.state_every != STATE_COPY_EVERY && !dev_keys {
+        return Err("--state-every needs --dev-keys".into());
+    }
+    let least = HistoryPolicy::min_keep_blocks(history.state_every);
+    if history.keep_blocks.is_some_and(|keep| keep < least) {
+        return Err(format!("--keep-blocks must be at least {least}, or `all`"));
+    }
+
     let key_mode = if dev_keys {
         if key_file.is_some() || validator_set.is_some() || genesis.is_some() {
             return Err(
@@ -314,7 +332,8 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
             DEFAULT_MIN_BLOCK_SECONDS
         }),
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
-        keep_blocks,
+        history,
+        checkpoint,
         metrics,
         key_mode,
         network,
@@ -379,7 +398,8 @@ pub fn print_node_help() {
          --peers           DEPRECATED: positional gossip addresses (ids implied by order)\n  \
          --max-peers       Max simultaneous peer connections (default 32)\n  \
          --data-dir        Durable state directory (default ./qubit-data)\n  \
-         --keep-blocks     Recent blocks to keep, at least 1000 (default: keep the whole chain)\n  \
+         --keep-blocks     Recent blocks to keep, at least 20000, or `all` (default 50000)\n  \
+         --checkpoint      Block to start from, as height:hash, if peers no longer have older ones (default: agreed by the listed peers)\n  \
          --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
@@ -389,11 +409,13 @@ pub fn print_node_help() {
          --join            Not a genesis validator: follow the chain, and vote once the registry seats this key\n  \
          --staking-from    DEV/CI ONLY: height where the open validator set starts (new chains only)\n  \
          --epoch-blocks    DEV/CI ONLY: blocks per epoch (new chains only)\n  \
+         --state-every     DEV/CI ONLY: blocks between state copies\n  \
          --dev-validators  DEV/CI ONLY: size of the dev validator set with --dev-keys (4-16, default 4)\n\n\
          Key subcommands:\n  \
          key export-pubkey --key-file <path> [--id <N>]\n  \
          key generate --key-file <path>\n  \
-         genesis check <genesis-file>   Build the launch and print its chain id, block hash and state root\n\n\
+         genesis check <genesis-file>   Build the launch and print its chain id, block hash and state root\n  \
+         checkpoint <rpc addr,...>      Print the newest checkpoint all of those nodes agree on\n\n\
          Wallet subcommands:\n  \
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \

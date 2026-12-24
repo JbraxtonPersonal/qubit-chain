@@ -233,6 +233,15 @@ fn handle_client(
             }
             RpcResponse::Blocks(blocks)
         }
+        RpcRequest::GetHistory => match store.history_info() {
+            Ok(info) => RpcResponse::History(info),
+            Err(e) => RpcResponse::Error(format!("store: {e}")),
+        },
+        RpcRequest::GetStatePiece { height, piece } => match store.state_piece(height, piece) {
+            Ok(Some(bytes)) => RpcResponse::StatePiece(bytes),
+            Ok(None) => RpcResponse::Error("no such state copy".into()),
+            Err(e) => RpcResponse::Error(format!("store: {e}")),
+        },
         RpcRequest::GetValidatorBond(id) => {
             let engine = consensus.lock().unwrap();
             let state = engine.state();

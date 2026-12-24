@@ -11,6 +11,7 @@ use qubit_core::registry::ValidatorKey;
 use qubit_core::transaction::SignedTransaction;
 use qubit_core::Amount;
 use qubit_core::CoreError;
+use qubit_storage::HistoryInfo;
 
 use crate::observe::NodeHealth;
 
@@ -40,6 +41,13 @@ pub(crate) enum RpcRequest {
     GetChainInfo,
     /// What the staking registry holds for one validator key.
     GetStake(ValidatorKey),
+    /// How far back this node's blocks go and which state copies it has.
+    GetHistory,
+    /// One piece of a state copy.
+    GetStatePiece {
+        height: u64,
+        piece: u32,
+    },
 }
 
 impl Encode for RpcRequest {
@@ -86,6 +94,12 @@ impl Encode for RpcRequest {
             RpcRequest::GetStake(key) => {
                 out.push(13);
                 key.encode(out);
+            }
+            RpcRequest::GetHistory => out.push(14),
+            RpcRequest::GetStatePiece { height, piece } => {
+                out.push(15);
+                height.encode(out);
+                piece.encode(out);
             }
         }
     }
@@ -143,6 +157,13 @@ impl Decode for RpcRequest {
             13 => {
                 let (key, n) = ValidatorKey::decode(&buf[off..])?;
                 Ok((RpcRequest::GetStake(key), off + n))
+            }
+            14 => Ok((RpcRequest::GetHistory, 1)),
+            15 => {
+                let (height, n) = u64::decode(&buf[off..])?;
+                off += n;
+                let (piece, n) = u32::decode(&buf[off..])?;
+                Ok((RpcRequest::GetStatePiece { height, piece }, off + n))
             }
             _ => Err(CoreError::InvalidEncoding),
         }
@@ -218,6 +239,9 @@ pub(crate) enum RpcResponse {
         jailed_until: u64,
         banned: bool,
     },
+    History(HistoryInfo),
+    /// Raw bytes to the end of the frame.
+    StatePiece(Vec<u8>),
     Error(String),
 }
 
@@ -306,6 +330,20 @@ impl Encode for RpcResponse {
                 jailed_until.encode(out);
                 (*banned as u8).encode(out);
             }
+            RpcResponse::History(info) => {
+                out.push(14);
+                info.oldest_block.encode(out);
+                (info.states.len() as u32).encode(out);
+                for copy in &info.states {
+                    copy.height.encode(out);
+                    copy.block_hash.encode(out);
+                    copy.pieces.encode(out);
+                }
+            }
+            RpcResponse::StatePiece(bytes) => {
+                out.push(15);
+                out.extend_from_slice(bytes);
+            }
             RpcResponse::ConsensusDebug {
                 live_height,
                 round,
@@ -377,6 +415,11 @@ mod staking_rpc_tests {
         for req in [
             RpcRequest::GetChainInfo,
             RpcRequest::GetStake([7u8; qubit_crypto::DSA_PUBKEY_LEN]),
+            RpcRequest::GetHistory,
+            RpcRequest::GetStatePiece {
+                height: 25_000,
+                piece: 3,
+            },
         ] {
             let mut buf = Vec::new();
             req.encode(&mut buf);

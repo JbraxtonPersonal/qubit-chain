@@ -240,3 +240,75 @@ fn the_previous_blocks_commit_is_read_against_the_previous_blocks_set() {
         3
     );
 }
+
+/// A block at the end of an epoch, certified, whose header commits to `sm`.
+fn checkpointed(sm: &StateMachine, signers: &[&DsaKeypair]) -> (crate::Checkpoint, Block) {
+    let mut block = block_at(EPOCH + 3);
+    block.header.state_root = sm.state_root();
+    certify(sm, &mut block, signers);
+    let checkpoint = crate::Checkpoint {
+        height: block.header.height,
+        block_hash: block.hash(),
+    };
+    (checkpoint, block)
+}
+
+fn restore(
+    sm: &StateMachine,
+    checkpoint: crate::Checkpoint,
+    block: &Block,
+    snapshot: crate::StateSnapshot,
+) -> Result<StateMachine, CoreError> {
+    let set = sm.validator_set.clone();
+    StateMachine::from_checkpoint(set, sm.chain_id(), checkpoint, block, snapshot)
+}
+
+#[test]
+fn a_state_copy_that_matches_its_checkpoint_is_accepted() {
+    let (mut sm, kps) = bonded_state(&[(0, 100), (1, 100), (2, 100), (3, 100)]);
+    sm.settle_staking(EPOCH, 2).unwrap();
+    let (checkpoint, block) = checkpointed(&sm, &[&kps[0], &kps[1], &kps[2]]);
+    let restored = restore(&sm, checkpoint, &block, sm.export_snapshot()).unwrap();
+    assert_eq!(restored.state_root(), sm.state_root());
+}
+
+#[test]
+fn an_altered_state_copy_is_refused() {
+    let (mut sm, kps) = bonded_state(&[(0, 100), (1, 100), (2, 100), (3, 100)]);
+    sm.settle_staking(EPOCH, 2).unwrap();
+    let (checkpoint, block) = checkpointed(&sm, &[&kps[0], &kps[1], &kps[2]]);
+
+    let mut richer = sm.export_snapshot();
+    richer.accounts[0].1.balance += 1;
+    assert!(restore(&sm, checkpoint, &block, richer).is_err());
+
+    // Handing one validator all the power must not go unnoticed either.
+    let mut captured = sm.export_snapshot();
+    captured.active_sets[0].members[0].power = 1_000_000;
+    assert!(restore(&sm, checkpoint, &block, captured).is_err());
+
+    let mut elsewhere = sm.export_snapshot();
+    elsewhere.chain_id = [9u8; 32];
+    assert!(restore(&sm, checkpoint, &block, elsewhere).is_err());
+}
+
+#[test]
+fn a_block_the_checkpoint_does_not_name_is_refused() {
+    let (mut sm, kps) = bonded_state(&[(0, 100), (1, 100), (2, 100), (3, 100)]);
+    sm.settle_staking(EPOCH, 2).unwrap();
+    let (checkpoint, _) = checkpointed(&sm, &[&kps[0], &kps[1], &kps[2]]);
+
+    // Consistent with itself in every way, and properly signed.
+    let mut other = sm.clone();
+    other.accounts.values_mut().next().unwrap().balance += 1;
+    let (_, forged) = checkpointed(&other, &[&kps[0], &kps[1], &kps[2]]);
+    assert!(restore(&sm, checkpoint, &forged, other.export_snapshot()).is_err());
+}
+
+#[test]
+fn a_checkpoint_block_without_a_quorum_is_refused() {
+    let (mut sm, kps) = bonded_state(&[(0, 100), (1, 100), (2, 100), (3, 100)]);
+    sm.settle_staking(EPOCH, 2).unwrap();
+    let (checkpoint, block) = checkpointed(&sm, &[&kps[0], &kps[1]]);
+    assert!(restore(&sm, checkpoint, &block, sm.export_snapshot()).is_err());
+}

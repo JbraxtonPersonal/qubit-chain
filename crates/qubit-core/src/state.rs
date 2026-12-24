@@ -21,6 +21,7 @@ use crate::validator::{
 use crate::validator_set::ValidatorSetKeys;
 
 mod epoch;
+mod restore;
 mod snapshot;
 mod views;
 pub use epoch::ACTIVE_SET_HISTORY;

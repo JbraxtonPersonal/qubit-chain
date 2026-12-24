@@ -72,22 +72,35 @@ Nodes wait `--min-block-seconds` (default 6) between blocks. Leave it alone unle
 
    `qubit-testnet.sh start 4 0.0.0.0:9400 0@IP0:9400,1@IP1:9400,2@IP2:9400,3@IP3:9400 --join`
 
-   It downloads the chain and follows it. It does not vote yet.
+   It catches up with the chain and follows it (see "What a node stores" below). It does not vote yet.
 4. Ask the coordinator to send you coins. Check with `qubit-testnet.sh balance <seed-rpc>`.
 5. Lock coins as stake: `qubit-testnet.sh bond 12000 <seed-rpc>`. Each coin is a whole number here; the script adds the zeros. The minimum is a little over 10,000 coins (0.001% of supply, and it creeps up as coins are minted), so bond a bit more than 10,000.
 6. At the next epoch (a fixed number of blocks) your key is seated and your node starts voting. Check with `qubit-testnet.sh status <seed-rpc>`: it should say `active`.
 
 Withdrawing stake takes the unbonding period, 21 days on the real settings.
 
-## Disk space
+## What a node stores, and how a new one catches up
 
-Post-quantum signatures are large (about 3.3 KB each), so blocks take space even when they are empty. With four validators, expect roughly 250 MB a day if you keep the whole chain, and more as validators join.
+Every node does the same job. There are no archive servers and no node the others rely on.
 
-If you do not want to keep it all, add `--keep-blocks <number>` to the end of the start command. The node still checks every block, then deletes all but the newest ones (at least 1000). For example, `--keep-blocks 50000` keeps about three days and stays near 1 GB. Three things to know first:
+- **Blocks.** Each node keeps the newest 50,000 blocks (about three days) and deletes older ones. Post-quantum signatures are large, so with four validators that is a little under 1 GB, and it grows with the number of validators, not with time. The database file never shrinks, but the space inside it is reused.
+- **State copies.** Every 5,000 blocks each node saves a copy of all balances and stakes, and keeps the last three.
+- **Peers.** Nodes tell each other who they know and remember it in `data/peers`, so a node can come back even if every address you typed is gone.
 
-- Deleted blocks are gone from that node. To get them back it has to sync again from the start.
-- The database file does not shrink. The space inside it is reused, so it stops growing.
-- A new node downloads the chain from block 1, so **at least one node that others can reach must keep everything**. Without one, nobody new can join. A node that only finds peers with deleted history logs `no reachable peer could supply the next block`.
+A new node first tries to download the chain from the start. Once the first blocks are gone everywhere, it takes a state copy from any peer and downloads only the blocks after it. It checks the copy against the block's signed `state_root`, so a peer cannot alter a balance on the way.
+
+What a copy cannot prove is that its block is on the real chain. So the node asks the peers **you listed** which block they have, and goes ahead only if at least two answer and none disagree. One honest peer in your list is enough to stop a false chain, so list several run by different people. Any node will do, not only the seeds above: write it as `<node id>@<ip>:9400`. A node prints its id when it starts.
+
+To decide for yourself instead, get a checkpoint from sources you trust and pass it with `--checkpoint`:
+
+```bash
+qubit-node checkpoint 16.58.45.220:10400,3.134.55.50:10400   # prints height:hash if they agree
+qubit-testnet.sh start ... --join --checkpoint <height:hash>
+```
+
+Copies are kept for about a day, so use a fresh checkpoint. If a node cannot catch up it logs `sync: cannot catch up yet` with the reason.
+
+Anyone who wants the full history can keep it with `--keep-blocks all`. Nothing depends on them doing so.
 
 ## What is not here yet
 
