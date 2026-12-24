@@ -7,7 +7,7 @@
 //! connection budget, dial selection) lives in [`crate::peerbook`].
 
 use std::collections::HashSet;
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
@@ -46,6 +46,20 @@ pub(crate) struct Discovery {
     /// Peers with a dial thread currently in progress, so concurrent triggers
     /// (inbound announce + reconnect tick) never stack duplicate attempts.
     in_flight: Mutex<HashSet<PeerId>>,
+}
+
+/// Fill in a peer's own address from the connection it is speaking on.
+///
+/// A server that listens on every interface announces itself as `0.0.0.0`,
+/// which nobody can dial. Left like that, only the seeds an operator typed in
+/// would ever be known to anyone.
+fn with_seen_address(mut entries: Vec<PeerInfo>, from: NodeId, seen: IpAddr) -> Vec<PeerInfo> {
+    for entry in &mut entries {
+        if entry.id.node_id() == from && entry.addr.ip().is_unspecified() {
+            entry.addr.set_ip(seen.to_canonical());
+        }
+    }
+    entries
 }
 
 impl Discovery {
@@ -99,7 +113,12 @@ impl Discovery {
     /// Route a decoded gossip message. Peer-exchange is consumed here (kept off
     /// the application inbox); everything else is delivered to the app. Returns
     /// false only when the app receiver is gone (reader should stop).
-    pub(crate) fn route_inbound(self: &Arc<Self>, msg: NetworkMessage, from: NodeId) -> bool {
+    pub(crate) fn route_inbound(
+        self: &Arc<Self>,
+        msg: NetworkMessage,
+        from: NodeId,
+        remote_ip: IpAddr,
+    ) -> bool {
         if matches!(msg, NetworkMessage::Consensus(_)) {
             let senders = self
                 .consensus_senders
@@ -115,7 +134,7 @@ impl Discovery {
         }
         match msg {
             NetworkMessage::PeerAnnounce(entries) => {
-                self.handle_announce(entries);
+                self.handle_announce(with_seen_address(entries, from, remote_ip));
                 true
             }
             other => self.app_tx.send(other).is_ok(),
@@ -247,5 +266,34 @@ impl Discovery {
             self.identity.node_id(),
         );
         tracing::info!(peer = ?peer_id, "gossip peer connected");
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn a_peer_announcing_every_interface_is_known_by_where_it_connects_from() {
+        let speaker = PeerId::from_validator(1);
+        let other = PeerId::from_validator(2);
+        let any = "0.0.0.0:9400".parse().unwrap();
+        let entries = vec![PeerInfo::new(speaker, any), PeerInfo::new(other, any)];
+        let seen: IpAddr = "::ffff:203.0.113.5".parse().unwrap();
+        let fixed = with_seen_address(entries, speaker.node_id(), seen);
+        assert_eq!(fixed[0].addr, "203.0.113.5:9400".parse().unwrap());
+        // It can only speak for itself.
+        assert_eq!(fixed[1].addr, any);
+    }
+
+    #[test]
+    fn a_real_address_is_left_alone() {
+        let speaker = PeerId::from_validator(1);
+        let real = PeerInfo::new(speaker, "198.51.100.7:9400".parse().unwrap());
+        let seen: IpAddr = "203.0.113.5".parse().unwrap();
+        assert_eq!(
+            with_seen_address(vec![real], speaker.node_id(), seen),
+            [real]
+        );
     }
 }

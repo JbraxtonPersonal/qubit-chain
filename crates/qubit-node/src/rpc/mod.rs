@@ -18,9 +18,9 @@ mod wire;
 pub use client::{
     max_peer_finalized_height, relay_consensus_to_peers, relay_tx_to_peers, rpc_get_account,
     rpc_get_balance, rpc_get_block, rpc_get_chain_info, rpc_get_consensus_debug,
-    rpc_get_halt_status, rpc_get_node_health, rpc_get_stake, rpc_get_status,
+    rpc_get_halt_status, rpc_get_history, rpc_get_node_health, rpc_get_stake, rpc_get_status,
     rpc_get_validator_bond, rpc_submit_tx, ChainInfo, ConsensusDebugView, HaltStatusView,
     StakeInfo, StakeStatus,
 };
 pub use server::{spawn_rpc_server, OutboundMsg, TxBroadcast};
-pub use sync::sync_from_peer_rpcs;
+pub use sync::{agreed_checkpoint, ask_history, sync_from_peers, SyncPeers};

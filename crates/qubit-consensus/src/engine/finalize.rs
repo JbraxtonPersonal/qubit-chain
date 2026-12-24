@@ -156,6 +156,24 @@ impl ConsensusEngine {
         Ok(self.chain_snapshot())
     }
 
+    /// Carry on from a verified state at `block`, skipping the blocks between.
+    ///
+    /// The caller has checked `state` against a checkpoint and saved it. What
+    /// this node signed before stays in force for heights above `block`.
+    pub fn adopt_checkpoint(&mut self, block: &Block, state: StateMachine) -> Vec<ConsensusEvent> {
+        self.state = state;
+        self.finalized_height = block.header.height;
+        self.last_finalized_hash = block.hash();
+        self.last_commit = block.commit_precommits.clone();
+        // Collected against a state this node no longer has.
+        self.mempool.clear();
+        self.seen_tx_hashes = mempool::SeenHashes::default();
+        self.pending_evidence.clear();
+        self.pending_evidence_hashes.clear();
+        self.prune_vote_slots();
+        self.start_height(self.finalized_height + 1)
+    }
+
     /// Catch up and rejoin live consensus at the next height.
     ///
     /// Emits a [`ConsensusEvent::Finalized`] carrying the snapshot so the node

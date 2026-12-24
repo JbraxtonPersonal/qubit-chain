@@ -63,6 +63,16 @@ impl PeerBook {
     }
 
     /// Sorted known peer ids (deterministic, for diagnostics/tests).
+    pub fn known_peers(&self) -> Vec<PeerInfo> {
+        let mut peers: Vec<PeerInfo> = self
+            .known
+            .iter()
+            .map(|(id, addr)| PeerInfo::new(*id, *addr))
+            .collect();
+        peers.sort_by_key(|p| p.id);
+        peers
+    }
+
     pub fn known_ids(&self) -> Vec<PeerId> {
         let mut ids: Vec<PeerId> = self.known.keys().copied().collect();
         ids.sort();

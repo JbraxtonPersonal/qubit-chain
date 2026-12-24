@@ -17,10 +17,8 @@
 //! A block carries its own finality certificate and also the one of the block
 //! before it. ML-DSA signatures make each copy about 3.3 KB per validator, so
 //! once a block has a successor its own copy is dropped and
-//! [`ChainStore::load_block`] rebuilds it from the successor. Full history
-//! stays available and verifiable. A node may also delete old blocks entirely
-//! (see [`ChainStore::set_keep_blocks`]); that is off by default because a new
-//! node can only sync from a peer that still has every block.
+//! [`ChainStore::load_block`] rebuilds it from the successor. Blocks older than
+//! the node's [`HistoryPolicy`] are deleted.
 //!
 //! # Schema versioning
 //! Every [`ChainSnapshot`] is prefixed with [`SCHEMA_VERSION`]. Loading a
@@ -29,7 +27,7 @@
 //! finalization, genesis distribution, contract state, etc.).
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use qubit_core::block::Block;
 use qubit_core::codec::{Decode, Encode};
@@ -37,6 +35,18 @@ use qubit_core::protocol::STAKING_VERSION;
 use qubit_core::{CoreError, ProposalRecord, ValidatorSetKeys, VoteRecord, VoteSlot};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+
+macro_rules! db_err {
+    ($e:expr) => {
+        |err| StorageError::Db(format!("{}: {err}", $e))
+    };
+}
+
+mod history;
+use history::{write_state_copy, STATE_TABLE};
+pub use history::{
+    HistoryInfo, HistoryPolicy, StateCopy, DEFAULT_KEEP_BLOCKS, STATE_COPIES, STATE_COPY_EVERY,
+};
 
 /// The canonical snapshot format lives in `qubit-core`; storage is a pure
 /// persistence mechanism operating on it. Re-exported so existing callers can
@@ -99,20 +109,13 @@ impl std::fmt::Display for StorageError {
 
 impl std::error::Error for StorageError {}
 
-macro_rules! db_err {
-    ($e:expr) => {
-        |err| StorageError::Db(format!("{}: {err}", $e))
-    };
-}
-
 /// Default cap on redb's in-memory page cache (64 MiB).
 pub const DEFAULT_DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Crash-safe, redb-backed chain store.
 pub struct ChainStore {
     db: Database,
-    /// How many recent blocks to keep; zero keeps all of them.
-    keep_blocks: AtomicU64,
+    history: Mutex<HistoryPolicy>,
 }
 
 /// Whether `next` proves `block` final to anyone who asks, so that `block`'s own
@@ -213,21 +216,20 @@ impl ChainStore {
             write
                 .open_table(VOTE_JOURNAL_TABLE)
                 .map_err(db_err!("open vote journal table"))?;
+            write
+                .open_table(STATE_TABLE)
+                .map_err(db_err!("open state copies"))?;
         }
         write.commit().map_err(db_err!("commit init txn"))?;
         Ok(Self {
             db,
-            keep_blocks: AtomicU64::new(0),
+            history: Mutex::new(HistoryPolicy::default()),
         })
     }
 
-    /// Keep only the newest `keep` blocks (and genesis), deleting older ones as
-    /// the chain advances. `None` keeps everything.
-    ///
-    /// The deleted blocks are gone from this node for good, and it can no
-    /// longer serve them to a node that is syncing.
-    pub fn set_keep_blocks(&self, keep: Option<u64>) {
-        self.keep_blocks.store(keep.unwrap_or(0), Ordering::Relaxed);
+    /// Choose how much of the past to keep, from the next commit on.
+    pub fn set_history(&self, policy: HistoryPolicy) {
+        *self.history.lock().unwrap_or_else(|p| p.into_inner()) = policy;
     }
 
     /// Persist a finalized block and the resulting state snapshot ATOMICALLY.
@@ -319,12 +321,14 @@ impl ChainStore {
                 .map_err(db_err!("insert snapshot"))?;
 
             let height = block.header.height;
-            let keep = self.keep_blocks.load(Ordering::Relaxed);
-            let oldest_kept = if keep == 0 {
-                1
-            } else {
-                height.saturating_sub(keep - 1).max(1)
-            };
+            let policy = *self.history.lock().unwrap_or_else(|p| p.into_inner());
+            if policy.state_every > 0 && height > 0 && height % policy.state_every == 0 {
+                let mut states = write
+                    .open_table(STATE_TABLE)
+                    .map_err(db_err!("open state copies"))?;
+                write_state_copy(&mut states, height, &snapshot.state)?;
+            }
+            let oldest_kept = policy.oldest_kept(height);
             let too_old: Vec<u64> = blocks
                 .range(1..oldest_kept)
                 .map_err(db_err!("scan old blocks"))?
@@ -1018,7 +1022,10 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let store = store_with_genesis(&tmp);
         let mut written = extend(&store, STAKING_VERSION, 100, &[0, 1, 2], &[0, 1, 2]);
-        store.set_keep_blocks(Some(5));
+        store.set_history(HistoryPolicy {
+            keep_blocks: Some(5),
+            state_every: 0,
+        });
         written.extend(extend(&store, STAKING_VERSION, 110, &[0, 1, 2], &[0, 1, 2]));
 
         assert!(store.load_block(0).unwrap().is_some());
@@ -1029,5 +1036,64 @@ mod tests {
             let height = block.header.height;
             assert_eq!(&store.load_block(height).unwrap().unwrap(), block);
         }
+    }
+
+    fn every(state_every: u64, keep: u64) -> HistoryPolicy {
+        HistoryPolicy {
+            keep_blocks: Some(keep),
+            state_every,
+        }
+    }
+
+    #[test]
+    fn state_copies_are_taken_on_schedule_and_only_the_newest_kept() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let store = store_with_genesis(&tmp);
+        store.set_history(every(10, 40));
+        let written = extend(&store, STAKING_VERSION, 75, &[0, 1, 2], &[0, 1, 2]);
+
+        let info = store.history_info().unwrap();
+        assert_eq!(info.oldest_block, 36);
+        let heights: Vec<u64> = info.states.iter().map(|s| s.height).collect();
+        assert_eq!(heights, [50, 60, 70]);
+        assert_eq!(info.states[0].block_hash, written[49].hash());
+
+        // The pieces join up into the state itself.
+        let bytes: Vec<u8> = (0..info.states[0].pieces)
+            .flat_map(|piece| store.state_piece(50, piece).unwrap().unwrap())
+            .collect();
+        let (state, _) = qubit_core::StateSnapshot::decode(&bytes).unwrap();
+        assert_eq!(state, store.load_snapshot().unwrap().unwrap().state);
+        assert_eq!(store.state_piece(40, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn an_installed_checkpoint_replaces_the_chain_but_not_the_votes() {
+        let source_file = tempfile::NamedTempFile::new().unwrap();
+        let source = store_with_genesis(&source_file);
+        extend(&source, STAKING_VERSION, 30, &[0, 1, 2], &[0, 1, 2]);
+        let tip = source.load_block(30).unwrap().unwrap();
+        let snapshot = source.load_snapshot().unwrap().unwrap();
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        {
+            let store = store_with_genesis(&tmp);
+            store.set_history(every(10, 40));
+            extend(&store, STAKING_VERSION, 12, &[0, 1, 2], &[0, 1, 2]);
+            let signed = vote(31, 0, qubit_core::VoteType::Precommit, 7);
+            store.record_vote(&signed).unwrap();
+            store.install_checkpoint(&tip, &snapshot).unwrap();
+        }
+
+        let store = ChainStore::open(tmp.path()).unwrap();
+        store.set_history(every(10, 40));
+        assert_eq!(store.load_snapshot().unwrap().unwrap(), snapshot);
+        assert_eq!(store.load_block(12).unwrap(), None);
+        assert_eq!(store.load_vote_records(31).unwrap().len(), 1);
+        // It can pass the copy on at once, and the chain carries on from it.
+        let info = store.history_info().unwrap();
+        assert_eq!((info.oldest_block, info.states[0].height), (30, 30));
+        extend(&store, STAKING_VERSION, 35, &[0, 1, 2], &[0, 1, 2]);
+        assert_eq!(store.durable_height().unwrap(), Some(35));
     }
 }
