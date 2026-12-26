@@ -32,6 +32,7 @@ impl Signer {
 }
 
 pub fn run_wallet() -> Result<(), String> {
+    rpc::wait_as_a_command();
     let args: Vec<String> = env::args().collect();
     let command = args.get(2).ok_or(USAGE)?;
     let flags = Flags::parse(&args[3..])?;
