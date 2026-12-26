@@ -195,6 +195,7 @@ fn print_checkpoint(args: &[String]) -> Result<(), String> {
         .split(',')
         .map(|a| a.trim().parse().map_err(|e| format!("{a}: {e}")))
         .collect::<Result<Vec<SocketAddr>, String>>()?;
+    rpc::wait_as_a_command();
     let answers = rpc::ask_history(&nodes);
     if answers.len() < nodes.len() {
         eprintln!("only {} of {} nodes answered", answers.len(), nodes.len());
