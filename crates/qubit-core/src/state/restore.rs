@@ -29,6 +29,7 @@ impl StateMachine {
             return Err(CoreError::InvalidEncoding);
         }
         let state = Self::from_snapshot(validator_set, snapshot)?;
+        state.validate_upgrade_history(checkpoint.height)?;
         let got = state.state_root();
         if got != block.header.state_root {
             return Err(CoreError::InvalidStateRoot {

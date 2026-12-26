@@ -287,6 +287,7 @@ impl ConsensusEngine {
         validator_set: ValidatorSetKeys,
     ) -> Result<Self, qubit_core::CoreError> {
         let state = StateMachine::from_snapshot(validator_set.clone(), snapshot.state)?;
+        state.validate_upgrade_history(snapshot.finalized_height)?;
         let mut engine = Self::new(validator, state, signing_key, validator_set);
         engine.finalized_height = snapshot.finalized_height;
         engine.last_finalized_hash = snapshot.last_finalized_hash;

@@ -21,6 +21,7 @@ use crate::validator::{
 use crate::validator_set::ValidatorSetKeys;
 
 mod epoch;
+mod migration;
 mod restore;
 mod snapshot;
 mod views;
@@ -241,7 +242,7 @@ impl StateMachine {
     pub fn tx_context(&self, height: u64) -> TxContext {
         TxContext {
             height,
-            protocol_version: self.protocol.version_at(height),
+            protocol_version: self.protocol_version_at(height),
             proposer: None,
         }
     }
@@ -255,7 +256,7 @@ impl StateMachine {
         evidence: &EquivocationEvidence,
         height: u64,
     ) -> Result<(), CoreError> {
-        if self.protocol.version_at(height) >= STAKING_VERSION {
+        if self.protocol_version_at(height) >= STAKING_VERSION {
             evidence.verify_signer(&self.chain_id)
         } else {
             evidence.verify(&self.chain_id, &self.validator_set)
@@ -294,16 +295,6 @@ impl StateMachine {
     pub fn min_bond(&self) -> Result<Amount, CoreError> {
         let supply = self.total_supply().ok_or(CoreError::Overflow)?;
         Ok(self.staking.min_bond(supply))
-    }
-
-    /// Protocol version blocks at `height` must carry.
-    pub fn protocol_version_at(&self, height: u64) -> u32 {
-        self.protocol.version_at(height)
-    }
-
-    /// Whether this build implements the rules in force at `height`.
-    pub fn supports_height(&self, height: u64) -> bool {
-        self.protocol.is_supported_at(height)
     }
 
     /// The id wallets must sign transactions for.
@@ -371,13 +362,13 @@ impl StateMachine {
 
     fn apply_block_contents(&mut self, block: &Block, verify_cert: bool) -> Result<(), CoreError> {
         let height = block.header.height;
-        if !self.protocol.is_supported_at(height) {
+        if !self.supports_height(height) {
             return Err(CoreError::UpgradeRequired {
                 height,
-                version: self.protocol.version_at(height),
+                version: self.protocol_version_at(height),
             });
         }
-        let expected = self.protocol.version_at(height);
+        let expected = self.protocol_version_at(height);
         if block.header.protocol_version != expected {
             return Err(CoreError::WrongProtocolVersion {
                 height,
@@ -413,6 +404,9 @@ impl StateMachine {
         // votes for the block, not after it fails to apply.
         let last_commit_mask = self.verify_last_commit(block)?;
 
+        // Both preview and finalization run on a disposable copy. Never
+        // migrate at startup or mutate the already certified parent root.
+        self.migrate_for_block(height)?;
         self.apply_evidence(&block.evidence, height, expected)?;
 
         let ctx = TxContext {
@@ -518,7 +512,7 @@ impl StateMachine {
         evidence: &EquivocationEvidence,
         height: u64,
     ) -> Result<(), CoreError> {
-        let version = self.protocol.version_at(height);
+        let version = self.protocol_version_at(height);
         self.apply_evidence(std::slice::from_ref(evidence), height, version)
     }
 
@@ -1035,7 +1029,7 @@ impl StateMachine {
     /// starts staking at height 1, when it hands the fixed validators over.
     /// Errors are left for applying the block to report.
     pub fn settle_genesis(&mut self) {
-        let _ = self.settle_staking(0, self.protocol.version_at(0));
+        let _ = self.settle_staking(0, self.protocol_version_at(0));
     }
 
     /// The staking work that ends a block: pay out matured withdrawals, and at
@@ -1050,7 +1044,7 @@ impl StateMachine {
         // its genesis block does the handover itself.)
         if (protocol_version < STAKING_VERSION || height == 0)
             && self.active_sets.is_empty()
-            && self.protocol.version_at(height + 1) >= STAKING_VERSION
+            && self.protocol_version_at(height + 1) >= STAKING_VERSION
         {
             self.activate_staking(height + 1)?;
         }
