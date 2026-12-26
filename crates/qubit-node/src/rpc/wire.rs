@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,30 @@ use qubit_core::codec::{Decode, Encode};
 
 use super::protocol::{RpcRequest, RpcResponse};
 
-const RPC_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long a running node waits for a peer to accept. Short, because the
+/// wait holds up its other work and there are other peers to ask.
+const NODE_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long a command a person typed waits. Long enough for the system to
+/// resend a lost first packet, which it does after about one second and again
+/// after three.
+const COMMAND_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+static IS_COMMAND: AtomicBool = AtomicBool::new(false);
+
+/// Wait longer for connections from here on. For one-off commands, which have
+/// one server to talk to and nothing else to hold up.
+pub fn wait_as_a_command() {
+    IS_COMMAND.store(true, Ordering::Relaxed);
+}
+
+fn connect_timeout() -> Duration {
+    if IS_COMMAND.load(Ordering::Relaxed) {
+        COMMAND_CONNECT_TIMEOUT
+    } else {
+        NODE_CONNECT_TIMEOUT
+    }
+}
 
 /// Guard against absurd/malicious length prefixes on inbound frames.
 const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
@@ -57,7 +81,7 @@ pub(crate) fn tcp_connect(addr: SocketAddr) -> Result<TcpStream, String> {
             "connect {addr}: timed out a moment ago, not retrying yet"
         ));
     }
-    let stream = TcpStream::connect_timeout(&addr, RPC_CONNECT_TIMEOUT).map_err(|e| {
+    let stream = TcpStream::connect_timeout(&addr, connect_timeout()).map_err(|e| {
         // Only a timeout means "dropped, will cost the same next time". A
         // refusal comes back at once, so there is nothing to save by waiting.
         if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {

@@ -24,3 +24,4 @@ pub use client::{
 };
 pub use server::{spawn_rpc_server, OutboundMsg, TxBroadcast};
 pub use sync::{agreed_checkpoint, ask_history, sync_from_peers, SyncPeers};
+pub use wire::wait_as_a_command;
