@@ -1,8 +1,12 @@
+![Qubit](docs/assets/banner.jpg)
+
 # qubit-chain
 
 Post-quantum Layer-1 blockchain (Milestone 1).
 
-**Community:** questions, node help and testnet news are in the Discord: https://discord.gg/AtBUpzhDuM
+**Community:** questions, node help and testnet news are in the [Discord](https://discord.gg/AtBUpzhDuM). Follow [@qubit_protocol](https://x.com/qubit_protocol) on X.
+
+**Building something?** Every node serves a read-only [JSON API](docs/API.md) for explorers and tools.
 
 ## Join the testnet
 
@@ -96,6 +100,7 @@ Info docs and engineering writeups live under [`docs/`](docs/). Root `README.md`
 | Doc | Role |
 |-----|------|
 | [`docs/QUBIT_WHITEPAPER.md`](docs/QUBIT_WHITEPAPER.md) | Whitepaper: what Qubit is, what is built, what is not |
+| [`docs/API.md`](docs/API.md) | JSON API reference for explorers and tools |
 | [`docs/slashing-evidence.md`](docs/slashing-evidence.md) | Phase 1 slashing evidence model (test/engineering writeup) |
 | [`docs/oom-finalized-chain.md`](docs/oom-finalized-chain.md) | Full-chain RAM OOM writeup (test/engineering writeup) |
 

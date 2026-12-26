@@ -18,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use qubit_network::{GossipIdentity, GossipNode, NodeId, NodeIdentity};
+use qubit_node::api;
 use qubit_node::observe::{self, registry::HealthRegistry};
 use qubit_node::peer_file::PeerFile;
 use qubit_node::rpc;
@@ -156,6 +157,7 @@ fn run_node() {
         Arc::clone(&registry),
         outbound_tx,
     );
+    api::spawn(config.api, Arc::clone(&consensus), Arc::clone(&store));
     observe::http::spawn(
         config.metrics,
         Arc::clone(&consensus),

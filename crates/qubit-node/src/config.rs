@@ -79,6 +79,8 @@ pub struct NodeConfig {
     pub checkpoint: Option<Checkpoint>,
     /// Always-on metrics/health HTTP endpoint (`/metrics`, `/healthz`).
     pub metrics: SocketAddr,
+    /// Read-only JSON API for explorers and tools.
+    pub api: SocketAddr,
     pub key_mode: KeyMode,
     pub network: NetworkOptions,
     /// This node is not a genesis validator. It follows the chain and takes a
@@ -109,6 +111,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut history = HistoryPolicy::default();
     let mut checkpoint: Option<Checkpoint> = None;
     let mut metrics: Option<SocketAddr> = None;
+    let mut api: Option<SocketAddr> = None;
     let mut dev_keys = false;
     let mut dev_validators = qubit_core::VALIDATOR_COUNT;
     let mut key_file: Option<PathBuf> = None;
@@ -192,6 +195,14 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --checkpoint value")?;
                 checkpoint = Some(raw.parse().map_err(|e| format!("--checkpoint: {e}"))?);
+            }
+            "--api-addr" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing --api-addr value")?;
+                api = Some(
+                    raw.parse()
+                        .map_err(|e| format!("invalid --api-addr: {e}"))?,
+                );
             }
             "--metrics-addr" => {
                 i += 1;
@@ -279,6 +290,10 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
 
     let bootstrap = resolve_bootstrap(validator_id, &bootstrap_raw, legacy_peers)?;
 
+    // This machine only: a tool runs beside the node or behind its operator's
+    // web server, and neither needs another port open to the world.
+    let api =
+        api.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], rpc.port().saturating_add(2000))));
     // Default the metrics port off the RPC port so a fresh node is always
     // scrapable without extra flags, while staying clear of the gossip/RPC ports.
     let metrics =
@@ -335,6 +350,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         history,
         checkpoint,
         metrics,
+        api,
         key_mode,
         network,
         join,
@@ -400,6 +416,7 @@ pub fn print_node_help() {
          --data-dir        Durable state directory (default ./qubit-data)\n  \
          --keep-blocks     Recent blocks to keep, at least 20000, or `all` (default 50000)\n  \
          --checkpoint      Block to start from, as height:hash, if peers no longer have older ones (default: agreed by the listed peers)\n  \
+         --api-addr        Read-only JSON API, see docs/API.md (default 127.0.0.1, rpc port + 2000)\n  \
          --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
