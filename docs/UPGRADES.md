@@ -1,6 +1,6 @@
 # How upgrades work
 
-Status: the policy is written. The mechanism for changing the rules of a running network is **not built yet** (see "What is missing").
+The first live upgrade is in development. **No activation is scheduled for qubit-testnet-1.** It is an unaudited testnet and may still be reset. Operators have nothing to change now.
 
 ## Two kinds of release
 
@@ -12,7 +12,21 @@ Status: the policy is written. The mechanism for changing the rules of a running
 
 Every block header carries a protocol version. A node accepts a block only if its version is the one the node's schedule assigns to that block's height. A rule change is a new version with a first height, announced far enough ahead for validators to install the release before it.
 
-A node that reaches a version it does not implement halts. It does not guess at the new rules and does not vote on them. That makes a validator that missed the upgrade fail safe: it stops, and its stake is untouched (downtime is counted, not punished).
+A node that knows the schedule stops voting at a version it cannot execute. A legacy v2 binary has no entry for the first live upgrade. It will still expect v2 and may keep voting for v2 blocks. Operators must coordinate the first switch.
+
+## First live upgrade
+
+The launch schedule determines the chain ID. The schedule in each snapshot also contributes to that block's state root. Changing either at startup would invalidate existing commitments.
+
+A future release can bind a first v3 height to the exact testnet chain ID. With 1,000 blocks per epoch, block 1,000 closes the first epoch and block 1,001 starts the next. The activation must be the first block of a later epoch. There is no local override or privileged node.
+
+1. Replay through the last v2 block using the original schedule. The epoch closes under v2.
+2. Propose and verify the next block as v3. Verify its parent commit against the previous validator set.
+3. Record the v3 entry on a copy of the state before processing that block's transactions. The migration itself changes only the schedule. Normal block effects still apply.
+4. Commit the copy only if the block passes all checks. A rejected block leaves the parent untouched.
+5. On restart or checkpoint sync, require the schedule appropriate to the finalized height. A node replaying from an older snapshot executes the same transition.
+
+This first migration preserves the snapshot format. Future changes to stored fields will need explicit decoders and migration tests. The release must retain the historical activation for replay.
 
 ## Notice
 
@@ -29,8 +43,10 @@ Compatible releases need no notice period. Security fixes may ship at once and b
 
 No one can force a validator to upgrade. A permissionless network follows the rules that more than two-thirds of the voting power runs. Qubit Labs publishes releases and proposes activation heights, and it has no way to impose them.
 
-## What is missing
+## Before activation
 
-The activation schedule is fixed at genesis and is part of the chain id. A running chain cannot add a new entry to it. Today, changing the rules means a new genesis, which is acceptable for the testnet and is not acceptable for a network holding real value. Before mainnet we must decide and build how an activation gets added to a live chain, for example an on-chain proposal that stake votes on, or a schedule entry included in a release and bound to the chain by a rule validators already run. State migration at an activation height is also not built, because no second rule set that needs one exists yet.
+Rehearse a rolling upgrade on a disposable network using separate test keys. Include an old validator, a late joiner, a restart on each side of the boundary, and a pruned peer. Verify matching finalized hashes, validator sets and balances. Check that insufficient upgraded stake cannot finalize the new version. Readiness is currently an operator check. There is no automatic cancellation if readiness falls after the release ships.
 
-Until that is built, the testnet may be reset with a new genesis and a new chain id when the rules change. Each reset is announced in advance.
+If operators lose quorum, stop and compare the last finalized height and hash before recovering. Never run a validator key on two machines or roll a signer back across a finalized upgrade. Preserve signing journals. Once v3 finalizes, recovery must follow that history.
+
+On-chain proposals, stake-weighted readiness signals and later migrations are separate work. Any reset will be announced in advance.

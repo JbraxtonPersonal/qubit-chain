@@ -82,7 +82,7 @@ impl StateMachine {
     }
 
     fn epoch_view(&self, height: u64) -> Option<ValidatorView> {
-        if self.protocol.version_at(height) < STAKING_VERSION {
+        if self.protocol_version_at(height) < STAKING_VERSION {
             return None;
         }
         let set = self.active_set_at(height)?;

@@ -312,3 +312,72 @@ fn a_checkpoint_block_without_a_quorum_is_refused() {
     let (checkpoint, block) = checkpointed(&sm, &[&kps[0], &kps[1]]);
     assert!(restore(&sm, checkpoint, &block, sm.export_snapshot()).is_err());
 }
+
+#[test]
+fn live_upgrade_is_atomic_and_replays_across_the_epoch() {
+    use crate::codec::Decode;
+    let (sm, _) = dev_genesis();
+    let mut sm = sm
+        .with_chain_id([0xad; 32])
+        .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 2)]).unwrap())
+        .with_staking_params(staking_params());
+    let mut parent = crate::genesis::genesis_block(&sm);
+    sm.apply_block(&parent).unwrap();
+    let keys = keypairs();
+    let signers: Vec<_> = keys[..4].iter().collect();
+    for height in 1..=22 {
+        let mut block = block_at(height);
+        block.header.prev_hash = parent.hash();
+        block.last_commit_precommits = parent.commit_precommits.clone();
+        let version = if height < 21 { 2 } else { 3 };
+        assert_eq!(sm.protocol_version_at(height), version);
+        if height == 21 {
+            assert!(matches!(
+                sm.preview_state_root_after_proposal(&block),
+                Err(CoreError::WrongProtocolVersion { .. })
+            ));
+            assert!(sm.validate_upgrade_history(21).is_err());
+        }
+        block.header.protocol_version = version;
+        let before = sm.export_snapshot();
+        block.header.state_root = sm.preview_state_root_after_proposal(&block).unwrap();
+        assert_eq!(sm.export_snapshot(), before);
+        if height == 21 {
+            let mut bad = block.clone();
+            bad.header.state_root[0] ^= 1;
+            certify(&sm, &mut bad, &signers);
+            assert!(matches!(
+                sm.apply_block(&bad),
+                Err(CoreError::InvalidStateRoot { .. })
+            ));
+            assert_eq!(sm.export_snapshot(), before);
+        }
+        certify(&sm, &mut block, &signers);
+        sm.apply_block(&block).unwrap();
+        if height == 21 {
+            let mut expected = before.clone();
+            expected.protocol = ProtocolSchedule::new(vec![(0, 2), (21, 3)]).unwrap();
+            assert_eq!(sm.export_snapshot(), expected);
+            assert!(sm.validate_upgrade_history(20).is_err());
+            assert!(sm.apply_block(&block).is_err());
+        }
+        if height >= 20 {
+            let mut bytes = Vec::new();
+            before.encode(&mut bytes);
+            let (snapshot, used) = StateSnapshot::decode(&bytes).unwrap();
+            assert_eq!(used, bytes.len());
+            let mut restarted =
+                StateMachine::from_snapshot(sm.validator_set.clone(), snapshot).unwrap();
+            restarted.validate_upgrade_history(height - 1).unwrap();
+            restarted.apply_block(&block).unwrap();
+            assert_eq!(restarted.export_snapshot(), sm.export_snapshot());
+            let checkpoint = crate::Checkpoint {
+                height,
+                block_hash: block.hash(),
+            };
+            let synced = restore(&sm, checkpoint, &block, sm.export_snapshot()).unwrap();
+            assert_eq!(synced.state_root(), sm.state_root());
+        }
+        parent = block;
+    }
+}
